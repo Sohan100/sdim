@@ -449,6 +449,21 @@ class EventDemSampler(CompiledDemSampler):
         """The seed of the sampler."""
         return self._model_args[1]
 
+    def _in_one_loop(self, task):
+        """
+        `task(events)` with the lock held, for a loop that draws from the `_EventRows` of the sampler and moves its place on.
+        If the task raises, the stream is where it was before.
+        """
+        def run():
+            before = self._events._next
+            try:
+                return task(self._events)
+            except BaseException:
+                self._events._next = before
+                raise
+
+        return alone_under_lock(self._lock, run)
+
     def _refuse_fast(self, what: str) -> None:
         """The events offer every call with fast=True."""
 

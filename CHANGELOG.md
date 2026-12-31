@@ -1094,6 +1094,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- shepherd: `collect` samples, decodes and counts in one C++ loop with `union_find`, and with `pymatching` at q = 2 once its
+  tables are made, for batches of at least 1,024 shots. The counts are the same for the same shots, and the memory of a batch
+  doesn't grow with its shots. With `num_workers=0` the loop uses all threads of sdim, in a worker process one. At d = 5 and
+  p = 0.001 a shot takes 27 ns instead of 380 with `pymatching` and four threads. The decoder `none` keeps its way through
+  dense rows, which is faster for it.
+- shepherd: Ctrl+C during such a batch leaves the sampler where it was before the batch. Before, the sampler had moved on if
+  the shots were already drawn.
+- shepherd: `union_find` takes 19 to 38 % less time with sdim's native module, with the same predictions.
 - **Samples for the same seed differ from 2.0.** The samplers of `Program` and of detector error models now draw the noise
   events of a shot directly. They no longer go through every noise gate or mechanism. The shots follow the same law as
   before. For the old samples, use sdim 2.0.2.
