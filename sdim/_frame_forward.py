@@ -26,7 +26,7 @@ from . import _backend, _streams
 from ._arrays import same_array
 from . import _frame_draws as rules
 from . import _poisson_plan as events
-from ._locks import alone_under_lock
+from ._locks import alone_under_lock, under_lock
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
@@ -392,7 +392,7 @@ class ForwardPlan:
         elif name == "n_blocks":
             value = self.native.block_count()
         elif name == "_lock":
-            value = threading.Lock()
+            value = threading.RLock()
         else:
             raise AttributeError(f"'ForwardPlan' object has no attribute {name!r}")
         return self.__dict__.setdefault(name, value)        # one lock, also if two threads ask for it at once
@@ -410,7 +410,7 @@ class ForwardPlan:
                     self._own = tuple([(column, constant) for which, column, constant in self.constants if which == observable]
                                       for observable in (0, 1))
                     self._rows = {}     # of _constant_rows
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         if kinds is None:
             self.per_word, self.fill_width = _digits(q)
             self.expected = native.prepare(self.per_word, self.fill_width, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
@@ -507,19 +507,21 @@ class ForwardPlan:
             sets (str | None): "places" or "bits" makes the table again with that kind of sets even if it is slower, for
                 tests. No other thread may use the plan then. The numba twin has no "bits".
         """
-        with self._lock:
-            if self._table is None or sets:
-                gates = len(self.arrays[0]) // 3 if self.native is None else self.native.gate_count()
-                most = min((1 << 31) - 1, _TABLE_SIZE + 32 * gates)
-                if sets:
-                    limits = 1 << 60, 1 << 32 if sets == "places" else 0, 1 << 60 if sets == "bits" else 0
-                else:
-                    limits = gates // _GATES_PER_FILL, _MEAN_PLACES if self.native is None else -1, _ROW_WORDS
-                if self.native is None:
-                    self._table = self.kernel_arrays().make_table(self, most, *limits[:2])
-                else:
-                    self._table = self.native.make_table(most, *limits)
-            return self._table
+        return under_lock(self._lock, self._make_table, sets)
+
+    def _make_table(self, sets):
+        if self._table is None or sets:
+            gates = len(self.arrays[0]) // 3 if self.native is None else self.native.gate_count()
+            most = min((1 << 31) - 1, _TABLE_SIZE + 32 * gates)
+            if sets:
+                limits = 1 << 60, 1 << 32 if sets == "places" else 0, 1 << 60 if sets == "bits" else 0
+            else:
+                limits = gates // _GATES_PER_FILL, _MEAN_PLACES if self.native is None else -1, _ROW_WORDS
+            if self.native is None:
+                self._table = self.kernel_arrays().make_table(self, most, *limits[:2])
+            else:
+                self._table = self.native.make_table(most, *limits)
+        return self._table
 
     def kernel_arrays(self):
         """The arrays of the numba twin."""
@@ -1169,16 +1171,12 @@ class CoreShots(ForwardShots):
 
 def _draw_seed() -> int:
     """_random.draw_seed, without the arrays that randint makes."""
-    native = _backend._native()
-    # Looked at first: np.random.anything loads numpy.random (see draw_seed). numpy.random is an attribute of numpy
-    # only once it has loaded in full, while sys.modules has it from the start of its load: a signal handler that
-    # samples then would ask numpy's __getattr__ for it, which asks itself again.
-    if native is not None and "random" in vars(np):
-        bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
-        if bit_generator is not None:
-            generator = bit_generator()
-            with generator.lock:
-                return native.next_uint64(generator.capsule)
+    # SmallCalls takes NumPy's lock, draws and releases it in one native call.
+    # Don't ask NumPy for its generator while numpy.random itself is loading (see _small_generator).
+    if "random" in vars(np):
+        seed = _next_seed or getattr(_small_calls(), "_seed", None)
+        if seed is not None:
+            return seed()
     return draw_seed()
 
 
@@ -1189,6 +1187,7 @@ def _small_facts(q: int) -> tuple:
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
+_next_seed = None                      # their `_seed`, kept since finding it costs a third of the draw
 
 
 def _small_generator():
@@ -1206,7 +1205,7 @@ _bit_generator = (None if "random" in vars(np) and not hasattr(np.random, "get_b
 
 def _small_calls():
     """The SmallCalls of the extension (native/src/frame_small.cpp), or None without it."""
-    global _made_calls
+    global _made_calls, _next_seed
     native = _backend._native()
     known, calls = _made_calls
     if known is not native:
@@ -1215,7 +1214,7 @@ def _small_calls():
         else:
             calls = native.SmallCalls(_backend.native_isa(), _plain_rate, _slow_count, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
                                       rules.MAX_BLOCK_EVENTS, _bit_generator, _backend.output_empty)
-        _made_calls = native, calls
+        _made_calls, _next_seed = (native, calls), getattr(calls, "_seed", None)
     return calls
 
 
@@ -1253,6 +1252,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
+    bit_packed = bool(bit_packed)
     calls = _small_calls()
     state = program.__dict__
     if calls is None or type(state.get("initial_tableau")) not in (PendingIdentity, PendingWeyl):
@@ -1320,10 +1320,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
         if type(plan) is _Refused:
             return False
         if plan is None:
-            from .program import _circuit_lock
+            from .program import _under_circuit
 
-            with _circuit_lock(circuit):
-                plan = _kept_plan(program, circuits, n, q, False, found)
+            plan = _under_circuit(circuit, _kept_plan, program, circuits, n, q, False, found)
         if plan is None:
             return False
         if plan.native is None:

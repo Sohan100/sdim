@@ -37,6 +37,8 @@
 #include <utility>
 #include <vector>
 
+#include "fork_lock.hpp"
+
 namespace sdim_native::matching {
 
 constexpr int64_t kInf = int64_t(1) << 50;       // `_certify._INF`
@@ -166,7 +168,7 @@ struct MatchTables {
     std::vector<uint64_t> labels;    // those of `near`, without a coboundary
     std::vector<int64_t> arc_start;
     std::vector<Arc> arcs;
-    mutable std::mutex lock;
+    mutable sdim_native::ForkLock lock;
     static constexpr std::size_t kSpare = 4;
     mutable std::vector<std::unique_ptr<Longer>> spare;    // has room for kSpare from the start
 
@@ -202,7 +204,7 @@ struct MatchTables {
     }
 
     std::unique_ptr<Longer> borrow() const {
-        std::lock_guard<std::mutex> guard(lock);
+        std::lock_guard<sdim_native::ForkLock> guard(lock);
         if (spare.empty()) return std::make_unique<Longer>();
         auto out = std::move(spare.back());
         spare.pop_back();
@@ -212,7 +214,7 @@ struct MatchTables {
     // memory itself, since `~Matcher` calls it.
     void give_back(std::unique_ptr<Longer> longer) const noexcept {
         if (!longer->whole) return;
-        std::lock_guard<std::mutex> guard(lock);
+        std::lock_guard<sdim_native::ForkLock> guard(lock);
         if (spare.size() < kSpare) spare.push_back(std::move(longer));
     }
 };

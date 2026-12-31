@@ -163,15 +163,19 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
     todo = deque(range(n_tasks))    # popleft and append need no lock, see `sdim._workers`
     failures = []
 
+    # Apart from `work`, whose `try` would not cover the jump back of the loop on Python 3.13.
+    def tasks(ended):
+        while not ended[0] and not failures:
+            try:
+                i = todo.popleft()
+            except IndexError:
+                return
+            task(i)
+            done[i] = 1
+
     def work(ended):
         try:
-            while not ended[0] and not failures:
-                try:
-                    i = todo.popleft()
-                except IndexError:
-                    return
-                task(i)
-                done[i] = 1
+            tasks(ended)
         except BaseException as e:
             failures.append(e)
 
