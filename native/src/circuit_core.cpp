@@ -468,7 +468,7 @@ struct Leave {};        // for the reader of sdim.stim_io
 
 struct Name {
     std::string_view text;
-    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, shift, repeat, product, feedback, output, decision, measure_product, nothing } what;
+    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, pauli_y, detector, observable, coordinates, shift, repeat, product, feedback, output, decision, measure_product, nothing } what;
     I32 id = 0;
     CoreShape shape = CoreShape::one;
     char channel = 0;
@@ -494,7 +494,7 @@ constexpr Name kNames[] = {
     {"TPP_INV", Name::product, kCoreTPPInv, CoreShape::product, 0, false}, {"SPP", Name::product, kCoreSPP, CoreShape::product, 0, false},
     {"SPP_DAG", Name::product, kCoreSPPInv, CoreShape::product, 0, false}, {"SPP_INV", Name::product, kCoreSPPInv, CoreShape::product, 0, false},
     {"CY", Name::feedback}, {"ZCY", Name::feedback}, {"I", Name::nothing, 0, CoreShape::none, 0, false}, {"OUTPUT_QUBITS", Name::output}, {"DECISION", Name::decision},
-    {"MPP", Name::measure_product}, {"Y_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'y'},
+    {"MPP", Name::measure_product}, {"Y_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'y'}, {"Y", Name::pauli_y},
 };
 
 constexpr std::size_t kSlots = 128;
@@ -976,7 +976,7 @@ private:
             return c_.append(kind(name.id, name.shape, tag), nullptr, 0);
         }
         qudits();
-        if (name.channel == 'y' && q_ != 2) throw Leave{};
+        if ((name.channel == 'y' || name.what == Name::pauli_y) && q_ != 2) throw Leave{};
         if (noise) {
             const auto q = static_cast<double>(q_);
             const double most = name.what == Name::noise2 ? 1.0 - 1.0 / (q * q * q * q) : name.channel == 'd' ? 1.0 - 1.0 / (q * q) : 1.0 - 1.0 / q;
@@ -993,11 +993,12 @@ private:
         }
         if (words_.empty()) return;
         if (measures && value != 0.0) return measure_noisily(name.id == kCoreMX, tag, value);
-        if (name.what == Name::reset_x) {       // each RESET with its H, in the order of the other reader
-            const I32 reset = kind(kCoreReset, CoreShape::one, tag), h = kind(5, CoreShape::one, tag);
+        if (name.what == Name::reset_x || name.what == Name::pauli_y) {     // RESET and H, or X and Z, in the order of the other reader
+            const bool reset = name.what == Name::reset_x;
+            const I32 first = kind(reset ? kCoreReset : 1, CoreShape::one, tag), second = kind(reset ? 5 : 3, CoreShape::one, tag);
             for (const I32 a : words_) {
-                c_.append(reset, &a, 1);
-                c_.append(h, &a, 1);
+                c_.append(first, &a, 1);
+                c_.append(second, &a, 1);
             }
             return;
         }
