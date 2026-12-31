@@ -275,6 +275,19 @@ def _known_call(gate_data, key, kwargs, dimension):
     upper-case string, the gate's own id, and the name from get_gate_name (the key of the first
     gate of the table with the id).
     """
+    if not _KNOWN_CALLS:
+        # These call shapes need only the arity and table checks below. Seed them
+        # on the first miss, not at import or when a circuit is only read.
+        # Paired gates must check repeated qudits before resolving a possibly
+        # shared gate id: the first add_gate error names the primary gate.
+        for primary, count, index, _ in gatedata._DEFAULT_TEMPLATES:
+            if (count > 1 or primary in _GATE_PARAMS or primary in _MAGIC_GATES
+                    or primary in _SKIPPED_ANNOTATIONS or primary == OBSERVABLE_PART):
+                continue
+            shape = (primary, count == 0, True)
+            if primary in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+                shape += ("expr",)
+            _KNOWN_CALLS.setdefault(shape, (primary, primary, index, primary, count, None))
     entry = _KNOWN_CALLS.get(key)
     if entry is None or type(gate_data) is not GateData or _lookups_replaced(gate_data):
         return None
