@@ -104,7 +104,8 @@ private:
             for (I64 i = from; i < r.end; ++i) core_.append(index, nullptr, 0);
             return true;
         }
-        const bool plain = r.param < 0 && !(r.kind & kRecordTerms);
+        // An empty dict says as much as no params. sdim._repeat.of_lists gives gates one that they share.
+        const bool plain = r.param < 0 ? !(r.kind & kRecordTerms) : is_empty_dict(PyList_GET_ITEM(view_.params, r.param));
         if (g == kCoreCCZ || g >= kCoreTPP) return other(r, from);
         const bool two = (g >= kCoreCnot && g <= kCoreSwap) || g == kCoreN2 || g == kCoreCS || g == kCoreCSInv || g == kCoreCH;
         if (!(r.kind & kHasQudits) || two != ((r.kind & kHasTargets) != 0)) return false;
@@ -153,6 +154,8 @@ private:
         room_->words.clear();
         kind_ = -1;
     }
+
+    static bool is_empty_dict(PyObject* value) { return PyDict_CheckExact(value) && PyDict_GET_SIZE(value) == 0; }
 
     static bool is(PyObject* key, const char* name) {
         return PyUnicode_CheckExact(key) && PyUnicode_CompareWithASCIIString(key, name) == 0;

@@ -643,6 +643,40 @@ d = 5 and 100,000 rounds matching needed more memory before than this machine ha
 Stim with PyMatching is still faster than matching at 100 rounds on the repetition code. There the first calls of Python
 code take most of the time. Circuits of fewer than 100,000 operations are written out, as the way by passes has more to load than it saves.
 
+### From a study
+
+`LogicalErrorRate.build` makes the first round, then one more as the body of a loop, and the final readout. From the second round
+on the text of a round is always the same, as its detectors count their records from the end. `NoiseModel.apply` puts the noise on
+the body once. That is right for a closed loop, one with a TICK or the start of the circuit right before it and a TICK at the end of
+its body. Three things go from one instruction to the next while the noise is put on: the gates that are copied together, the qudits
+touched in the layer, and whether the layer measures. A TICK ends all three, so every pass starts with nothing carried over and gets
+the same noise. Loops inside loops follow the same rule. For all other loops, for fewer than 8 passes, for circuits read from Stim
+text with observables, and for a subclass of `NoiseModel` the circuit is written out as before.
+
+Written out, which reading `circuit.operations` does, the circuit has the instructions of before. The gates of a round that shared
+one params dict share it still, and no two rounds do. `sdim._repeat.of_lists` takes care of that.
+
+The study below has surface codes with d = 3 and 5, 10,000 rounds, `circuit_level` noise at p = 0.0005, 0.001 and 0.002, q = 2, and
+union-find and matching with 1,000 shots each, in one process. It ran once on each side.
+
+| | before | after |
+| :-- | --: | --: |
+| circuits, noise and error models (`Study.points`) | 40,178 ms | 42 ms |
+| ids of the 12 tasks | 3,478 ms | 1,027 ms |
+| the rest of `run_study` | 91.3 s | 5.8 s |
+| growth of the peak memory | 10,270 MiB | 178 MiB |
+
+Circuit, noise and id of one task at p = 0.001, medians in ms:
+
+| d | rounds | before | after |
+| --: | --: | --: | --: |
+| 3 | 10 | 4.4 | 2.6 |
+| 3 | 30 | 11.7 | 3.6 |
+| 3 | 100 | 39.1 | 7.3 |
+| 5 | 10 | 8.0 | 4.9 |
+| 5 | 30 | 23.5 | 7.2 |
+| 5 | 100 | 72.6 | 17.6 |
+
 ## Where the time goes today
 
 Times are in milliseconds and memory is the peak above the start in MiB. Base commit 495ad40c, one

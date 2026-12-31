@@ -99,6 +99,8 @@ from sdim.gatedata import PAULI_PRODUCT_GATES, GateData, parse_pauli_product
 from sdim.dem import _class_split
 from sdim.pauli_channel import STAR, canonical_pauli_probs, format_pauli_key
 
+from shepherd._loops import closed_parts, join
+
 try:
     from sdim._gc import while_paused as _while_paused
 except ImportError:             # sdim 2.0
@@ -913,7 +915,9 @@ class NoiseModel:
         same gate and equal parameters form a group, each group and each of its noise instructions
         goes in through one `Circuit.add_gates` call, and the results are put back in circuit
         order. A stretch whose gates mostly differ in their parameters is copied gate by gate.
-        The time and memory are linear in the number of operations.
+        The time and memory are linear in the number of operations. A loop that the circuit keeps, such as
+        the rounds of the "ler" experiment, gets its noise once if a TICK stands right before it and at the
+        end of its body. The noisy circuit keeps the loop then, and it has the same operations.
 
         The cyclic garbage collector is switched off for the call, because the copy allocates
         millions of objects and no reference cycle. The switch is process-wide. On return the
@@ -942,11 +946,51 @@ class NoiseModel:
 
     def _apply(self, circuit: Circuit) -> Circuit:
         """The body of `apply`, which has checked the dimension."""
-        n = circuit.num_qudits
-        out = Circuit(n, circuit.dimension)
-        out_ops = out.operations
+        # A subclass may count its calls, say, so only this class puts the noise on a loop once.
+        parts = closed_parts(circuit) if type(self) is NoiseModel else None
+        out = None if parts is None else join(circuit.num_qudits, self.dimension,
+                                              self._apply_by_parts(circuit.num_qudits, parts, True))
+        if out is not None:
+            return out
         ops = circuit.operations
-        use_idle = bool(self.idle.contexts) and any(op.name == "TICK" for op in ops)
+        out = self._apply_to(circuit.num_qudits, ops, any(op.name == "TICK" for op in ops), True)
+        if "_ancilla" in getattr(circuit, "__dict__", ()):      # only from an sdim that has the module
+            from sdim import _ancilla
+            _ancilla.carry(circuit, out)
+        if any(op.name == "LOGICAL_OBSERVABLE" and hasattr(op, "_stim_index") for op in ops):
+            from sdim import _observable_sums
+            _observable_sums.carry(circuit, out)
+        return out
+
+    def _apply_by_parts(self, n: int, parts: list, is_end: bool) -> list:
+        """
+        The pairs (passes, items) of `closed_parts` with their noise, which is put on the body of each loop once.
+
+        Every pass gets the same noise, whatever stands around the loop. `_apply_to` carries three things from one instruction
+        to the next: the stretch of gates it copies together, the qudits touched in the layer, and whether the layer
+        measures. A TICK ends all three. A closed loop starts right after a TICK or at the start of the circuit, where they
+        are empty too, and each of its passes ends with a TICK. So each pass, and what follows the loop, starts with
+        nothing carried over. The idle noise of a layer needs only the touched qudits, whether it measures, and the number of qudits of
+        the circuit, which is the same for all parts. There is no rule for the first use of a qudit or for the first or last pass.
+        What `_apply_to` does at the end of the circuit it does for the last part only.
+        """
+        done = []
+        for k, (passes, items) in enumerate(parts):
+            last = is_end and k == len(parts) - 1
+            if items and type(items[0]) is tuple:
+                done.append((passes, self._apply_by_parts(n, items, False)))
+            elif items or last:
+                done.append((passes, self._apply_to(n, items, True, last).operations))
+        return done
+
+    def _apply_to(self, n: int, ops: Iterable, ticks: bool, is_end: bool) -> Circuit:
+        """
+        The noisy circuit of instructions that start a layer. `ticks` says whether the whole circuit has a TICK, and `is_end`
+        whether the last layer of the circuit ends with them.
+        """
+        out = Circuit(n, self.dimension)
+        out_ops = out.operations
+        use_idle = bool(self.idle.contexts) and ticks
         touched: set[int] = set()
         measures = False
         params_of = self._noise_params
@@ -1096,13 +1140,8 @@ class NoiseModel:
                 out.add_gate(name, None, op.target_index, **dict(op.params))
         if segment:
             flush(segment)
-        end_layer()
-        if "_ancilla" in getattr(circuit, "__dict__", ()):      # only from an sdim that has the module
-            from sdim import _ancilla
-            _ancilla.carry(circuit, out)
-        if any(op.name == "LOGICAL_OBSERVABLE" and hasattr(op, "_stim_index") for op in ops):
-            from sdim import _observable_sums
-            _observable_sums.carry(circuit, out)
+        if is_end:
+            end_layer()
         return out
 
     # -- standard models used by the memory experiments ----------------------------

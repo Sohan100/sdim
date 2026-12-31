@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
 - shepherd: `Task`, `collect` and `run_batch` no longer write out the rounds of a circuit with a long `REPEAT` for `union_find` at every prime q and `pymatching` at q = 2. The ids and the predictions stay the same.
+- shepherd: the `ler` experiment and `NoiseModel.apply` keep the rounds of a memory circuit as a loop, and the decoders of a study's point share one folded error model. So a study of many rounds no longer writes them out. The operations, ids and results files stay the same.
 - shepherd: matching at q = 2 on the graph of a few rounds decodes a tie there too and no longer builds the graph of all rounds for it.
 - A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
 - `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.

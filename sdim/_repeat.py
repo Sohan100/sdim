@@ -679,6 +679,74 @@ def append_repeat(circuit: Circuit, block: CircuitRepeatBlock) -> None:
     append(circuit, block)
 
 
+def _store_of_list(ops: list, gate_data) -> _OperationStore:
+    """
+    The rows of a list of instructions. Instructions that share their params dict share it in the rows too, also where others
+    stand between them, and so they do in each round of a loop of these rows once it is written out. They get `gate_data`.
+    """
+    calls, slots, dicts, last = [], [], [], None
+    known: dict[int, int] = {}
+    for op in ops:
+        params = {} if op.params is None else op.params
+        q, t = op.qudit_index, op.target_index
+        slot = known.setdefault(id(params), len(dicts))
+        if slot == len(dicts):
+            dicts.append(params)        # which also keeps the id from being used again
+        key = (slot, op.gate_id, op.name, op.gate_name, q is None, t is None)
+        if key == last and q is not None:
+            calls[-1][0].append(q)
+            if t is not None:
+                calls[-1][1].append(t)
+            continue
+        last = key
+        slots.append(slot)
+        calls.append(([q] if q is not None else (None,), None if t is None else [t], op.gate_id,
+                      (q is not None) | (t is not None) << 1, params, gate_data, op.gate_name, op.name))
+    store = _OperationStore()
+    for call in calls:
+        store.append(call)
+    store._packed()
+    if store.odd:
+        return store        # rows that are kept as tuples have the dicts themselves
+    rows = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE).copy()
+    slots = np.array(slots, dtype=np.int64)
+    texts = rows["param"] <= -2         # sums over records, which are numbers here
+    rows["param"] = np.where(texts, rows["param"], slots)
+    # The head of a row says which params are not in a dict, which is none of them now.
+    rows["head"] = np.where(texts, rows["head"], np.array([store._head(call) for call in calls], dtype=np.int64))
+    store.rows, store.params = bytearray(rows.tobytes()), dicts
+    return store
+
+
+def of_lists(num_qudits: int, dimension: int, parts: list) -> Circuit | None:
+    """
+    The circuit of `parts`, pairs (count, items), where the items are instructions or such pairs again, with a loop for each
+    part whose count is above 1. Written out it is the list that has every part `count` times, each round with params of its own
+    and what is shared inside a round shared as in the items. No other code may have the instructions, which are of circuits with
+    the gate data of every new circuit. None if a round has lists or
+    arrays among its params, whose gates would not share their params.
+    """
+    circuit = _new_circuit(num_qudits, dimension, None)
+    store = _store_of_parts(circuit, parts)
+    if store is None:
+        return None
+    _append_store(circuit.__dict__["operations"], store, circuit.__dict__, num_qudits, None)
+    return circuit
+
+
+def _store_of_parts(circuit: Circuit, parts: list) -> _OperationStore | None:
+    out = _OperationStore()
+    fields = {"num_qudits": circuit.num_qudits}
+    for count, items in parts:
+        if not items or not count:
+            continue
+        store = _store_of_parts(circuit, items) if type(items[0]) is tuple else _store_of_list(items, circuit.gate_data)
+        if store is None or count > 1 and (any(map(_holds_list, store.params)) or store.odd):
+            return None
+        _append_store(out, store, fields, circuit.num_qudits, None if count == 1 else count)
+    return out.folded_store()
+
+
 # For Circuit.__repr__ of a circuit with loops, which shows its instructions without making its list.
 
 def _written_out(items: list) -> list:

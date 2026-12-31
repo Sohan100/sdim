@@ -27,7 +27,9 @@ _PIECES = 1024
 # A loop of fewer passes than so many times those of the short model is written out, which takes no longer.
 _FEWEST = 4
 # A circuit of fewer operations than this goes the way without loops, before anything is loaded for the way by passes. Loading
-# takes longer there than writing out the model.
+# takes longer there than writing out the model. From `Task` to the end of a first batch of 1,000 shots, union-find, q = 2, 4 cores,
+# Python 3.13, a new process each time, written out and by passes in ms: surface d = 3 41.1 and 44.7 at 89,000 operations, 48.0 and
+# 39.2 at 111,000, repetition d = 9 31.5 and 33.0 at 98,000, 37.7 and 36.6 at 113,000.
 _SMALLEST = 100_000
 # With fewer lines than this a run of many shots for matching starts with the written-out model. At 20,000 shots, d = 3 and 9 and
 # 37,000 and 59,000 lines the two set-ups cost 15 to 30 % of the run. With 87,000 to 140,000 lines the other way was faster or as fast.
@@ -42,6 +44,7 @@ class LoopModel:
     def __init__(self, circuit: Any, core: Any, folded: Any, block: int, short: int):
         self._circuit, self._core, self._folded = circuit, core, folded
         self._block, self._short = block, short
+        self._shared = False
         self.dimension = folded.dimension
         # The model with a few passes. It has the gates, the tables and the observables of the whole one.
         self.few = folded.with_passes(block, short)
@@ -56,6 +59,18 @@ class LoopModel:
             from shepherd.task import circuit_model
             model = circuit_model(self._circuit)
         return self._folded.unroll() if model is None else model
+
+    def share(self) -> None:
+        """From now on every task with this LoopModel gets the same written-out model, as with a model given to all of them."""
+        self._shared = True
+
+    def shared_or_written(self) -> Any:
+        """`written()`, or the model that another task got from here after `share`."""
+        if not self._shared:
+            return self.written()
+        model = self.__dict__.get("_model")
+        # Two threads may both write it out here, and then both get the one that was ready first.
+        return self.__dict__.setdefault("_model", self.written()) if model is None else model
 
     def _is_current(self) -> bool:
         """Whether the circuit is still the one that this was made from."""

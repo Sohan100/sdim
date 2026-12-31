@@ -600,3 +600,29 @@ def test_memory_does_not_grow_with_the_rounds():
     out = subprocess.run([sys.executable, "-c", MEMORY_CHECK], capture_output=True, text=True, env=env, timeout=300)
     assert out.returncode == 0, out.stderr
     assert float(out.stdout) < 60
+
+
+@native
+def test_a_study_of_circuits_with_loops(always, tmp_path, monkeypatch):
+    """The decoders of a point share the loop, with the ids, the rows and the plan of a study that writes the model out."""
+    from shepherd.codes.css import surface_code
+    from shepherd.noise_model import NoiseModel
+    from shepherd.study import Study, plan, run_study
+    monkeypatch.setattr(NoiseModel, "apply", lambda self, circuit: random_circuit(6, 2, 60))
+    study = Study("s", "", "ler", lambda: [surface_code(3, 2)], NoiseModel.circuit_level, [0.001, 0.002],
+                  experiment_params={"rounds": 2}, decoders=[*DECODERS, "none"], max_shots=200, max_errors=None)
+    points = study.points()
+    assert len({id(p.task._model()) for p in points[:3]}) == 1 and isinstance(points[0].task._model(), LoopModel)
+    assert [p.task.strong_id() for p in points] == [id_before(p.task) for p in points]
+    want = str(DetectorErrorModel.from_circuit(points[0].task.circuit))
+    model = points[0].task.dem()
+    assert str(model) == want and points[1].task.detector_error_model is model and points[3].task.dem() is not model
+    with monkeypatch.context() as patch:            # a results file from before
+        patch.setattr(_loop_task, "_SMALLEST", 1 << 60)
+        assert type(study.points()[0].task._model()) is DetectorErrorModel
+        run_study(study, results_dir=tmp_path, num_workers=0, print_progress=False)
+        before = plan(study, results_dir=tmp_path)
+    assert plan(study, results_dir=tmp_path) == before and all(row["done"] for row in before)
+    found = run_study(study, results_dir=tmp_path, num_workers=0, max_shots=500, print_progress=False)
+    assert len(found) == 6 and all(s.shots == 500 for s in found)
+    assert len(read_stats_file(study.results_path(tmp_path))) == 6

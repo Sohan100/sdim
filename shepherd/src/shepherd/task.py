@@ -434,10 +434,23 @@ class _WrittenOnDemand:
         loops = None if task is None else task.__dict__.get("_loops")
         if loops is None:
             return None if task is None else task.__dict__.get("detector_error_model")
-        model = task.__dict__.setdefault("detector_error_model", loops.written())
+        model = task.__dict__.setdefault("detector_error_model", loops.shared_or_written())
         task.__dict__.pop("_loops", None)
         return model
 
 
 # After the class, so that the dataclass still has None for its default.
 Task.detector_error_model = _WrittenOnDemand()
+
+
+def share_model(tasks: list) -> None:
+    """Gives tasks of one circuit, none of which has a model yet, one model between them, as the circuit is now."""
+    model = tasks[0]._model()
+    if isinstance(model, LoopModel):
+        model.share()
+    for task in tasks[1:]:
+        if isinstance(model, LoopModel):
+            task.__dict__["_loops"] = model
+            task.__dict__.pop("detector_error_model", None)
+        else:
+            task.__dict__["detector_error_model"] = model
