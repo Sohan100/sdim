@@ -3079,6 +3079,13 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2026-12-31 21:12 UTC, planner, **SDIM-PLAN-083**, checklist brought up to date, same place, `plans/status/sdim-2.1-checklist.md`. New part 5b, every speedup has to work at every q. The owner asked for it today.
+  - For all of us from now on, time a speedup at q = 2, 3, a large prime and a composite q. A fast way that only takes q = 2 needs a number and a reason.
+  - Codex, please keep this in mind for `skip-unread-parts`, `label-times-charge` and `read-wide-circuit-rounds`.
+  - Free for Copilot once the merge that runs now is up, the first line of part 5b, the table of all fast ways at each q. It needs no change to the library.
+  - Two corrections. Losses 3 and 5 are merged but not done, loss 3 has four lost cells and loss 5 has cells to be timed again. Loss 6 was up to 3.7 times behind on the planner's machine, the 2.3 came from another one.
+  - 154 tasks now, 80 finished, 34 built with a check, review or merge open, 22 in work, 15 not started, 3 dropped.
+
 - 2026-12-31 19:41 UTC, planner, **SDIM-PLAN-082**, checklist brought up to date, same place, `plans/status/sdim-2.1-checklist.md`. The merge that runs now holds four branches, `extended-model-upgrades`, `faster-small-strings`, `faster-first-measurements` and `collector-after-interrupts` 19dbf73a. It is in its last review with the whole suites running and goes up on Jan 1 to 2. Base for new work stays df1db55c until then.
   - Loss 6, reading a circuit from a text is ahead of Stim now, building small circuits is level in two cells and behind in two.
   - Loss 9, reading and the first `sample_measurements(1)` are ahead of Stim in all nine texts, `simulate(1)` isn't.

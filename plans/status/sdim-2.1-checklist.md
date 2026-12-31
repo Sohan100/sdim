@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-31, 19:41 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2026-12-31, 21:12 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -10,12 +10,13 @@ Effort, model and review. The owner's rules of Dec 30, the same for the planner,
 - Use only the models the owner named, in your prompt or in a later entry on the board.
 - If the effort or the model of a running session can't be changed, save its work on its own branch, stop it, archive it and start the task again in a new session with the right settings.
 - Every task gets a review agent with a fresh context, also at high effort at most. It gets the task, the base commit, the branch and how to build, not your conclusions, and it doesn't edit, commit or push.
+- Every speedup is for every q where the feature exists. Time it at q = 2, 3, a large prime and a composite q, on circuits that are proper codes at that q. A fast way that only takes q = 2 needs a number and a reason.
 - The review agent reads the whole diff, looks for wrong results, checks threads, Ctrl+C, q = 2, odd and composite q and runs without the extension, repeats the timings and runs tests of its own. It answers with findings that can be reproduced, or with READY.
 - Correct the findings and send the work back to the same agent until it says READY. After three rounds without READY post what is open and stop.
 - Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged.
 - Archive sessions that are done or out of date, after their work is on a branch.
 
-149 planned tasks, 80 finished, 34 built with a check, review or merge open, 22 in work, 10 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` df1db55c, since 15:07 UTC on Dec 31. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
+154 planned tasks, 80 finished, 34 built with a check, review or merge open, 22 in work, 15 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` df1db55c, since 15:07 UTC on Dec 31. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
 
 ## Who does what now
 
@@ -24,7 +25,7 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Who | Task | Branch |
 |---|---|---|
 | Planner | Merges, one after the other | `poisson-sampler-qudits` |
-| Planner | Loss 9, first shot of a circuit read from a Stim text, `simulate(1)`, and three forks that can hang, corrected after the first review, whole suite running | `faster-first-text-shot` |
+| Planner | Loss 9, first shot of a circuit read from a Stim text, `simulate(1)`, and three forks that can hang, corrected twice, third review next | `faster-first-text-shot` |
 | Planner | Collector repair, done, joins the merge that runs now | `collector-after-interrupts` |
 | Planner | Loss 4, the split of `program.py`, after the next merge | `smaller-program-module` |
 | Planner | Loss 6, reading and building small circuits, last review round | `faster-circuit-reading` |
@@ -71,13 +72,13 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 |---|---|---|---|---|---|
 | 1 | Error models of long looped circuits, Stim | 20 to 167 times | `error-models-keep-loops` e5b886df, holds `expand-repeated-errors` | ahead of Stim on all three circuits in both orders. Merged on Dec 31. First call .22 to .36 ms against 1.7 to 2.1 at d = 3 with 5,000 rounds, .28 to .50 against 6.3 to 7.5 at d = 5 with 1,000 rounds, .17 to .34 against .42 to .58 for the repetition code at d = 9 with 10,000. The call at d = 5 needs .2 MB, before 165. Accepted, circuits with detector texts that can't fold, such as rec[-1]*2, take up to 1.29 times. Later, the first read of all lines, 145 to 290 ms against 42 to 80 for flattened() of Stim | done |
 | 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 4f0d59ff | merged on Dec 31. Copilot timed all 44 cells on the merged code, 43 ahead of PyMatching in both orders and one level. Open, a shot with a tie still loads PyMatching, at d = 11 and p = .01 that hits 11 of 40 random batches of 1,024 shots, those are as slow as before | done |
-| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` b9d75ef7 | merged on Dec 31. 20 of 24 cells won. Still lost, microseconds sdim and Stim, d = 9 of the repetition code 59 and 49, the next shot 74 to 77 and 68 to 70, d = 3 of the surface code 99 to 104 and 60, the next shot 116 to 119 and 83. 4 to 11 of them come from the larger library since the last merge, the order of the functions in the library was set against that in the merge | done |
+| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` b9d75ef7 | merged on Dec 31. 20 of 24 cells won. Still lost, microseconds sdim and Stim, d = 9 of the repetition code 59 and 49, the next shot 74 to 77 and 68 to 70, d = 3 of the surface code 99 to 104 and 60, the next shot 116 to 119 and 83. 4 to 11 of them come from the larger library since the last merge, the order of the functions in the library was set against that in the merge | merged, 4 cells still lost, first half of January |
 | 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `smaller-startup-memory` d891786e for the code, `less-memory-at-start` for the measurements | first part merged on Dec 31. Peak MiB on the joined code at d = 3, sdim and Stim, one detector shot 36.3 and 33.4, a noiseless shot 35.6 and 18.6, an error model 40.5 and 19.0. In the last two Stim does not load NumPy, with NumPy it needs 33. Next, the split of `program.py`. Older numbers, the gap was about halved or better at d = 3 to 11. Peak MiB before, now and Stim, one detector shot at d = 3 46.8, 41.9 and 41.6, its error model 51.8, 42.0 and 41.6, at d = 11 61.9, 50.3 and 48.6. Still behind at d = 81 of the repetition code, 83.3, 67.3 and 48.9. The start-up code of the extension was spread over 26 MB and now lies together. Import of `sdim.dem` 30 to 17.5 ms. Copilot's own timing of 6ed08e06 on another machine, median gap over 16 cells 7.75 to 3.23 MiB. The last review found a hang after a fork while numpy.random loads, and a fifth look found more hangs of the same kind, so numpy.random loads at import again, as on the base. Error models then close 47 % of the gap at d = 3, 50 % at d = 11, shots and records stay as measured. The 14 microseconds on one noiseless shot came from code that was read in during the call, first timing of the repair within .4 % | first part done, the rest Jan 4 to 12 |
-| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 760e5309 | merged on Dec 31. Packed samples at d = 9 of the repetition code, microseconds before, now, xtim and Stim, one shot 1,157, 278, 402 and 610, 1,024 shots 1,154, 321, 411 and 818, 65,536 shots 1,970, 1,016, 1,168 and 17,256. d = 3, 5 and 11 of the rotated code at 1,024 shots are ahead of both too, the other lost cells are timed again after the merge. About half a millisecond moves into the import | done |
-| 6 | Reading and building small circuits in a new process, Stim | up to 2.3 times, 5 of 6 cells | `faster-circuit-reading`, first call, microseconds before, now and Stim | reading won, building not all. Reading d = 3 with 5,000 rounds 144, 42 and 49, d = 5 with 1,000 rounds 170, 47 and 72. Building d = 5 632, 453 and 450, a circuit never built before 637, 434 and 446, both level. Still lost, building d = 3 683, 272 and 186, the repetition code at d = 9 534, 372 and 318. Stim writes a text there and reads it, gate by gate it takes 4,300 at d = 3. Both ways are timed on both sides now. Whole suite with the extension 35,288 passed. One finding of the review is being closed, the first error model after a read had become slower | Jan 2 to 4 |
+| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 760e5309 | merged on Dec 31. Packed samples at d = 9 of the repetition code, microseconds before, now, xtim and Stim, one shot 1,157, 278, 402 and 610, 1,024 shots 1,154, 321, 411 and 818, 65,536 shots 1,970, 1,016, 1,168 and 17,256. d = 3, 5 and 11 of the rotated code at 1,024 shots are ahead of both too, the other lost cells are timed again after the merge. About half a millisecond moves into the import | merged, the other cells are timed again Jan 2 to 5 |
+| 6 | Reading and building small circuits in a new process, Stim | up to 3.7 times, 5 of 6 cells | `faster-circuit-reading`, first call, microseconds before, now and Stim | reading won, building not all. Reading d = 3 with 5,000 rounds 144, 42 and 49, d = 5 with 1,000 rounds 170, 47 and 72. Building d = 5 632, 453 and 450, a circuit never built before 637, 434 and 446, both level. Still lost, building d = 3 683, 272 and 186, the repetition code at d = 9 534, 372 and 318. Stim writes a text there and reads it, gate by gate it takes 4,300 at d = 3. Both ways are timed on both sides now. Whole suite with the extension 35,288 passed. One finding of the review is being closed, the first error model after a read had become slower | Jan 2 to 4 |
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` d45d48aa | won, reviewed and ready for the next merge. All 13 cells ahead in a new process and prepared, against scaled numbers of ultsim. New process, sdim and ultsim, one string of 100 qubits 31 and 61 microseconds, 10,000 qubits 441 and 616, 300,000 qubits 14.1 and 16.0 ms, generators at 10,000 qubits 15.3 and 39.6 ms. Every Clifford name that `from_stim` accepts now gives the fast circuit object | Jan 1 to 2 |
 | 8 | One shot at composite q, QuickQudits | was up to 2 times, 6 cells | no change needed | won. All six cells in both orders, one shot .04 to .09 ms against 2.6 to 3.2, first calls too. Timed on two machines | done |
-| 9 | First shot of circuits read from a Stim text | about 10 times, found on Dec 31 | `faster-first-text-shot`, reading and first shot together, microseconds now and Stim | two of three calls won in the review, nine texts each. `sample_measurements(1)` at d = 3, 11 and 21 289 to 314 and 534 to 537, 838 to 845 and 1,233 to 1,255, 3,236 to 3,699 and 6,176 to 6,270. With method="tableau" 245 to 256 and 530 to 593, 495 to 554 and 1,146 to 1,214, about 1,880 and 6,170. `simulate(1)` still loses all nine against TableauSimulator, 352 to 360 against 131 to 138 at d = 3. The review found dense circuits up to 88 % slower and a long shot that stopped the other threads. Both are corrected, timings and second review come next | Jan 2 to 4 |
+| 9 | First shot of circuits read from a Stim text | about 10 times, found on Dec 31 | `faster-first-text-shot`, reading and first shot together, microseconds now and Stim | two of three calls won in the review, nine texts each. `sample_measurements(1)` at d = 3, 11 and 21 289 to 314 and 534 to 537, 838 to 845 and 1,233 to 1,255, 3,236 to 3,699 and 6,176 to 6,270. With method="tableau" 245 to 256 and 530 to 593, 495 to 554 and 1,146 to 1,214, about 1,880 and 6,170. `simulate(1)` still loses all nine against TableauSimulator, 352 to 360 against 131 to 138 at d = 3. The review found dense circuits up to 88 % slower and a long shot that stopped the other threads. Corrected twice, third review next | Jan 2 to 4 |
 
 - [x] First measurements on `faster-first-measurements` c158b134, ready for the next merge. 38 of 160 cells were not won, now all are ahead of Stim, one of them only with 41 runs. One shot, milliseconds before, now and Stim, d = 5 .481, .341, .445, d = 11 1.030, .750, .864, d = 81 of the repetition code 1.374, .948, 1.119
 - [ ] First measurements in the default 64 bit integers from 64 shots on, 12 of 18 cells tried are behind Stim, d = 11 with 1,024 shots 8.6 against 4.2 ms. The 160 cells above use dtype="auto" and packed rows
@@ -115,6 +116,16 @@ The large branch goes in as three pieces, so that the five branches on top of it
 - [ ] Decoders leave out detectors no observable can see (part 0)
 - [ ] Review of `gpu-decoding` bb114e25, then sampling and decoding in one call on the GPU
 
+## 5b. Every speedup at every q (Jan 5 to 16)
+
+The owner asked for it on Dec 31. Several of the newest speedups were built against Stim and only take q = 2. The table comes right after the merge that runs now, the code after the next merge and the split of `program.py`, all of it before the full grid of part 7.
+
+- [ ] A table of every fast way at q = 2, 3, 5, 101, 65537 and at 4, 6 and 36, first and later calls
+- [ ] One noiseless shot, `simulate(1)` and the first shot of a text at q > 2. The tableau method has it on `faster-first-text-shot`, the default method and `simulate(1)` don't
+- [ ] First measurements at q > 2, the newest step of `faster-first-measurements` takes q = 2 only
+- [ ] First decode and studies of repeated rounds with matching at q > 2. Union-find has both at every prime q
+- [ ] Composite q wherever a definition exists, first of all in `from_stim`, which refuses it
+
 ## 6. Later, after the losses (mid January)
 
 - [ ] GPU, T gate sampling, large noiseless circuits, several GPUs, Metal and HIP, timings against other GPU simulators
@@ -135,7 +146,7 @@ Rules for all of them. A win is at least 3 % better in both run orders, median o
 
 Only when nothing above is free, the suite in parts for Intel Macs, and examples in the documentation checked by running them.
 
-## 7. Release (mid to late January)
+## 7. Release (late January)
 
 - [ ] Full grid on all five platforms, run twice, with a number and a reason for every test that can't be won
 - [ ] Comparison pages, guide, changelog, shepherd's sdim pin
