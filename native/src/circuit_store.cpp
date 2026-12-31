@@ -181,7 +181,7 @@ bool is_other_store(PyObject* store) {
     return false;
 }
 
-bool StoreView::read(PyObject* store) {
+SDIM_HOT bool StoreView::read(PyObject* store) {
     if (!is_store(store)) return false;
     PyObject* r = store_slot(store, store_slots.rows);
     PyObject* q = store_slot(store, store_slots.qudits);
@@ -699,7 +699,7 @@ nb::object numpy_vector(std::vector<T>&& values) {
 
 }  // namespace
 
-void check_store(nb::handle store) {
+SDIM_HOT void check_store(nb::handle store) {
     if (!is_store(store.ptr())) throw nb::python_error();
 }
 
@@ -1101,6 +1101,41 @@ static nb::object texts_and_params(nb::handle store) {
         if (!p.is_valid() || PyList_Append(params.ptr(), p.ptr()) < 0) throw nb::python_error();
     }
     return params;
+}
+
+// Whether a value can be a table of class keys, such as {("*", 0): p}, going by its first key.
+static bool like_class_table(PyObject* value) {
+    Py_ssize_t pos = 0;
+    PyObject *key, *prob;
+    if (!PyDict_CheckExact(value) || !PyDict_Next(value, &pos, &key, &prob) || !PyTuple_CheckExact(key)) return false;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(key); ++i)
+        if (PyUnicode_CheckExact(PyTuple_GET_ITEM(key, i))) return true;
+    return false;
+}
+
+bool plain_rows(nb::handle store, const bool* forbidden, std::size_t n_gates) {
+    check_store(store);
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    for (std::int64_t b = 0; b < view.count; ++b) {
+        const std::int64_t gate = view.rows[b].gate;
+        if (gate < 0 || static_cast<std::size_t>(gate) >= n_gates || forbidden[gate]) return false;
+    }
+    for (Py_ssize_t slot = 0; slot < PyList_GET_SIZE(view.params); ++slot) {
+        PyObject* held = PyList_GET_ITEM(view.params, slot);
+        if (PyDict_CheckExact(held)) {
+            Py_ssize_t pos = 0;
+            PyObject *key, *value;
+            while (PyDict_Next(held, &pos, &key, &value))
+                if (!plain_value(value) && !like_class_table(value)) return false;
+        } else if (PyTuple_CheckExact(held)) {
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(held); ++i)
+                if (!plain_value(PyTuple_GET_ITEM(held, i)) && !like_class_table(PyTuple_GET_ITEM(held, i))) return false;
+        } else if (!plain_value(held)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,

@@ -6,6 +6,7 @@
 // detector, goes through the records with up to 512 shots at a time, and turns the records back into rows of shots.
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 #include "frame_small.hpp"
 #include "poisson_rows.hpp"
 #include "record_draw.hpp"
@@ -25,7 +26,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -35,6 +35,7 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_RR_INLINE inline __attribute__((always_inline))
 #if defined(__x86_64__)
+#include <immintrin.h>
 #define SDIM_RR_X86 1
 #define SDIM_RR_TARGET(x) __attribute__((target(x)))
 #endif
@@ -200,6 +201,100 @@ Blocks::Blocks(const Plan& plan) : block(columns_in_block(plan.q)), records(plan
     this->slots = size;
 }
 
+// For long runs of detector[k] or detector[k] + record[k - lag] at q > 2.
+// Each run fits entirely after its inputs. This also makes overlapping final vectors safe.
+struct AdditionRun {
+    uint32_t end, lag;
+};
+
+std::vector<AdditionRun> addition_runs(const Plan& p) {
+    const uint32_t lanes = value_bytes(p.q) == 4 ? 8u : 16u;
+    if (p.q <= 2 || p.columns < kFewestRecords || p.fills || p.detectors != p.columns ||
+        p.slots != p.columns || p.records.size() != static_cast<size_t>(p.columns)) return {};
+    std::vector<AdditionRun> runs;
+    uint32_t next = 0, begin = 0;
+    for (uint32_t i = 0; i < p.records.size(); ++i) {
+        const Record& r = p.records[i];
+        if (r.constant || r.radix != 1 || r.detector != static_cast<int32_t>(i) || r.slot != r.detector) return {};
+        uint32_t lag = 0;
+        if (next != r.terms) {
+            const Term& t = p.terms[next++];
+            if (next != r.terms || t.factor != 1 || t.slot >= i) return {};
+            lag = i - t.slot;
+        }
+        if (!i || runs.back().lag != lag || (lag && i - begin == lag)) {
+            if (i && i - begin < lanes) return {};
+            begin = i;
+            runs.push_back({0, lag});
+        }
+        runs.back().end = i + 1;
+    }
+    if (runs.back().end - begin < lanes) return {};
+    return runs;
+}
+
+#ifdef SDIM_RR_X86
+// Use sixteen lanes for 1- or 2-byte residues, eight for 4 bytes. A duplicated upper half
+// on bytes lets the same loop work on runs shorter than 32 without a padded input.
+template <class T>
+SDIM_RR_TARGET("avx2,bmi,bmi2")
+SDIM_RR_INLINE __m256i load_group(const void* p) {
+    if constexpr (sizeof(T) == 1) return _mm256_broadcastsi128_si256(_mm_loadu_si128(static_cast<const __m128i*>(p)));
+    else return _mm256_loadu_si256(static_cast<const __m256i*>(p));
+}
+
+// Detectors and output may overlap. Finish the whole row in the usual scratch before writing any of it.
+template <class T>
+SDIM_RR_TARGET("avx2,bmi,bmi2")
+bool add_runs(const std::vector<AdditionRun>& runs, const uint8_t* det, T* row, int q) {
+    constexpr uint32_t lanes = sizeof(T) == 4 ? 8 : 16;
+    __m256i modulus;
+    if constexpr (sizeof(T) == 1) modulus = _mm256_set1_epi8(static_cast<char>(q));
+    else if constexpr (sizeof(T) == 2) modulus = _mm256_set1_epi16(static_cast<short>(q));
+    else modulus = _mm256_set1_epi32(q);
+    auto largest = _mm256_setzero_si256();
+    uint32_t i = 0;
+    for (const auto& run : runs) {
+        for (;;) {
+            // A short tail repeats the end of the preceding vector, never crossing the start of this run.
+            i = std::min(i, run.end - lanes);
+            auto v = load_group<T>(det + size_t{i} * sizeof(T));
+            if constexpr (sizeof(T) == 1) largest = _mm256_max_epu8(largest, v);
+            else if constexpr (sizeof(T) == 2) largest = _mm256_max_epu16(largest, v);
+            else largest = _mm256_max_epu32(largest, v);
+            if (run.lag) {
+                const auto earlier = load_group<T>(row + (i - run.lag));
+                if constexpr (sizeof(T) == 1) {
+                    const auto sum = _mm256_add_epi8(v, earlier);
+                    v = _mm256_min_epu8(sum, _mm256_sub_epi8(sum, modulus));
+                } else if constexpr (sizeof(T) == 2) {
+                    const auto sum = _mm256_add_epi16(v, earlier);
+                    v = _mm256_min_epu16(sum, _mm256_sub_epi16(sum, modulus));
+                } else {
+                    const auto sum = _mm256_add_epi32(v, earlier);
+                    v = _mm256_min_epu32(sum, _mm256_sub_epi32(sum, modulus));
+                }
+            }
+            if constexpr (sizeof(T) == 1) {
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(row + i), _mm256_castsi256_si128(v));
+            } else {
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(row + i), v);
+            }
+            i += lanes;
+            if (i == run.end) break;
+        }
+    }
+    // Preserve the original operations even for a supplied detector outside [0, q).
+    if constexpr (sizeof(T) == 1) {
+        return !_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(largest, modulus), modulus));
+    } else if constexpr (sizeof(T) == 2) {
+        return !_mm256_movemask_epi8(_mm256_cmpeq_epi16(_mm256_min_epu16(largest, modulus), modulus));
+    } else {
+        return !_mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_min_epu32(largest, modulus), modulus));
+    }
+}
+#endif
+
 struct Job {
     uint64_t start, gamma;
     int64_t first, count;
@@ -213,6 +308,7 @@ struct Job {
     const ShiftRows* shifts = nullptr;      // sums the records in rows, for more than 8 shots at q > 2
     const uint64_t* columns = nullptr;      // in place of `det` for up to 512 shots at q = 2: their 8 words, column_words from detector to detector
     int64_t column_words = 0;
+    const std::vector<AdditionRun>* runs = nullptr;
 };
 
 struct Scratch {
@@ -406,6 +502,71 @@ SDIM_RR_INLINE void take_values(T* v, const T* b, int64_t n, T q) {
     if (i < n) part(n - i);
 }
 
+#ifdef SDIM_RR_X86
+// Each lane holds sixteen columns. Interleave pairs of rows, then groups
+// of four, eight and sixteen, without moving values between lanes.
+template <int Width>
+SDIM_RR_TARGET("avx2")
+SDIM_RR_INLINE void interleave_rows(const __m256i* from, __m256i* to) {
+    for (int k = 0; k < 8; ++k) {
+        const int i = (k / Width) * (2 * Width) + (k % Width);
+        const auto a = from[i], b = from[i + Width];
+        if constexpr (Width == 1) {
+            to[2*k] = _mm256_unpacklo_epi8(a, b);
+            to[2*k+1] = _mm256_unpackhi_epi8(a, b);
+        } else if constexpr (Width == 2) {
+            to[2*k] = _mm256_unpacklo_epi16(a, b);
+            to[2*k+1] = _mm256_unpackhi_epi16(a, b);
+        } else if constexpr (Width == 4) {
+            to[2*k] = _mm256_unpacklo_epi32(a, b);
+            to[2*k+1] = _mm256_unpackhi_epi32(a, b);
+        } else {
+            to[2*k] = _mm256_unpacklo_epi64(a, b);
+            to[2*k+1] = _mm256_unpackhi_epi64(a, b);
+        }
+    }
+}
+
+// Only between separate arrays. A short edge repeats the last full
+// tile, so neither the last shot nor the last column needs padding.
+SDIM_RR_TARGET("avx2")
+void transpose_bytes(const uint8_t* from, int64_t fs, int64_t n, int64_t w, uint8_t* to, int64_t ts) {
+    for (int64_t j = 0; j < w; j += 32) {
+        j = std::min(j, w - 32);
+        for (int64_t i = 0; i < n; i += 16) {
+            i = std::min(i, n - 16);
+            __m256i a[16], b[16];
+            for (int k = 0; k < 16; ++k) {
+                a[k] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from + (i + k) * fs + j));
+            }
+            interleave_rows<1>(a, b);
+            interleave_rows<2>(b, a);
+            interleave_rows<4>(a, b);
+            interleave_rows<8>(b, a);
+            for (int k = 0; k < 16; ++k) {
+                auto* p = to + (j + k) * ts + i;
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(p), _mm256_castsi256_si128(a[k]));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(p + 16 * ts), _mm256_extracti128_si256(a[k], 1));
+            }
+        }
+    }
+}
+#endif
+
+template <class T>
+SDIM_RR_INLINE void turn_values(const T* from, int64_t fs, int64_t n, int64_t w, T* to, int64_t ts, [[maybe_unused]] Isa isa) {
+#ifdef SDIM_RR_X86
+    if constexpr (std::is_same_v<T, uint8_t>) {
+        if (isa == Isa::avx2 && n >= 16 && w >= 32) {
+            transpose_bytes(from, fs, n, w, to, ts);
+            return;
+        }
+    }
+#endif
+    transpose_rows(from, fs, n, w, to, ts);
+}
+
+
 // q > 2, for the shots of `groups` groups of 64. Up to 8 shots take kColumns columns, 1 or 8, in place of the 64 of a group. The
 // first 8 values of a fill are those of the first step of its generators, whatever the others are.
 // More shots of a long circuit take their detectors and write their columns in blocks (Blocks), so that the values stay in the
@@ -444,7 +605,7 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
             return;
         }
         if (direct) {
-            transpose_rows(from, S, w, count, reinterpret_cast<T*>(job.out) + done * n + begin, n);
+            turn_values(from, S, w, count, reinterpret_cast<T*>(job.out) + done * n + begin, n, job.isa);
             return;
         }
         if (stream) {
@@ -452,7 +613,7 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
             constexpr auto size = static_cast<int64_t>(sizeof(T));
             for (int64_t at = 0; at < count; at += 64) {
                 const int64_t now = std::min<int64_t>(count - at, 64);
-                transpose_rows(from + at, S, w, now, rows, w);
+                turn_values(from + at, S, w, now, rows, w, job.isa);
                 for (int64_t i = 0; i < now; ++i) {
                     write_residues(reinterpret_cast<const uint8_t*>(rows + i * w), static_cast<int>(size), w * size, 1, 0, w, job.item,
                                    job.out + ((done + at + i) * n + begin) * item, job.how, job.isa);
@@ -460,7 +621,7 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
             }
             return;
         }
-        transpose_rows(from, S, w, count, rows, w);
+        turn_values(from, S, w, count, rows, w, job.isa);
         const auto widen = [&](auto* to) {
             for (int64_t i = 0; i < count; ++i) {
                 for (int64_t k = 0; k < w; ++k) {
@@ -523,7 +684,7 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
                 d = given + r.detector;         // the row is the column
             } else {
                 const int64_t at = kBlocks ? r.detector & inside : r.detector;
-                if (at == 0) transpose_rows(given + r.detector, given_stride, count, std::min(block, p.detectors - r.detector), det, S);
+                if (at == 0) turn_values(given + r.detector, given_stride, count, std::min(block, p.detectors - r.detector), det, S, job.isa);
                 d = det + at * S;
             }
             if constexpr (kColumns != 0) {
@@ -625,7 +786,13 @@ SDIM_RR_INLINE void shifted_rows(const Plan& p, const Job& job, int64_t done, in
     const bool stream = job.how == Write::stream && job.item >= size;
     for (int64_t i = 0; i < count; ++i) {
         const T* det = job.det ? reinterpret_cast<const T*>(job.det + (done + i) * job.det_stride) : nullptr;
-        const T* const row = shifts.run(det, fills + before + i * stride, room);
+        const T* row = nullptr;
+#ifdef SDIM_RR_X86
+        if (job.runs && det && add_runs(*job.runs, reinterpret_cast<const uint8_t*>(det), room, static_cast<int>(p.q))) {
+            row = room;
+        }
+#endif
+        if (!row) row = shifts.run(det, fills + before + i * stride, room);
         uint8_t* const out = job.out + (done + i) * n * job.item;
         const auto widen = [&](auto* to) {
             for (int64_t k = 0; k < n; ++k) to[k] = static_cast<std::remove_pointer_t<decltype(to)>>(row[k]);
@@ -852,8 +1019,12 @@ public:
         const Isa kernel = Isa::scalar;
 #endif
         job.shifts = q == 2 || count < kFewestShifted ? nullptr : shifts_for(kernel);
+        // Only the automatically chosen AVX2 reader has addition runs.
+        // shifts_for has finished initializing it before we inspect that data.
+        job.runs = job.shifts && kernel == Isa::avx2 && way_.load(std::memory_order_relaxed) < 0 && !shifts_[0].runs.empty()
+                       ? &shifts_[0].runs : nullptr;
         if (!job.shifts && q != 2 && count > 8 && plan_.slots * std::min<int64_t>((count + 63) / 64, 4) * 64 * value_bytes(q) > kPlainBytes) {
-            std::call_once(made_, [this] { blocks_ = std::make_unique<const Blocks>(plan_); });
+            made_.call([this] { blocks_ = std::make_unique<const Blocks>(plan_); });
             job.blocks = blocks_.get();
         }
         ScratchLease<Scratch> scratch;
@@ -932,7 +1103,7 @@ private:
             return nullptr;
         }
         Shifts& own = shifts_[wide];
-        std::call_once(own.made, [&] {
+        own.made.call([&] {
             std::vector<ShiftRows::Record> all;
             all.reserve(plan_.records.size());
             for (const Record& r : plan_.records) {
@@ -943,19 +1114,21 @@ private:
             terms.reserve(plan_.terms.size());
             for (const Term& t : plan_.terms) terms.push_back({t.slot, t.factor});
             own.rows = std::make_unique<const ShiftRows>(plan_.q, plan_.detectors, item, kernel, all, terms);
+            if (!wide && own.rows->worth()) own.runs = addition_runs(plan_);
         });
         return own.rows && (way > 0 || own.rows->worth()) ? own.rows.get() : nullptr;
     }
 
     Plan plan_;
     struct Shifts {
-        std::once_flag made;
+        sdim_native::Once<> made;
         std::unique_ptr<const ShiftRows> rows;
+        std::vector<AdditionRun> runs;
     };
     mutable Shifts shifts_[2];      // for avx2 and avx512
     std::atomic<int> way_{-1};
     // Made by the first call that takes blocks.
-    mutable std::once_flag made_;
+    mutable sdim_native::Once<> made_;
     mutable std::unique_ptr<const Blocks> blocks_;
 };
 

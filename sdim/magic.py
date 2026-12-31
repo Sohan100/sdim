@@ -215,6 +215,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._arrays import same_array
+from ._gc import while_paused as _while_paused
 from ._locks import FORKING as _FORKING, IN_A_CALL, let_fork as _let_fork
 from ._signals import interrupt_behind, whole_tuple
 from ._lazy_jit import _kernel, njit
@@ -227,7 +228,7 @@ from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
                   _BlockStream, _LOG_KEEP_CACHE, _cached_log_keep, _log_keep, _canonical_line, _class_rows, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
-                  _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
+                  _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _pairwise_sum, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _sample_threads, _scale_lines,
                   _segments, _store_resolver, is_store)
@@ -2125,8 +2126,7 @@ def analyze(circuit: Circuit, *, compress: bool = True, drop_gates: bool = False
         TypeError: If `circuit` is not a `Circuit`.
     """
     circuit = one_added_up(circuit)
-    with _gc_paused():
-        return _analyze(circuit, compress, drop=bool(drop_gates))
+    return _while_paused(functools.partial(_analyze, circuit, compress, drop=bool(drop_gates)))
 
 
 def _gauge_rows(sweep: _Sweep, events, ptr, tgt, val, rep, gauge_end: int, compress: bool, n_real: int) -> tuple:
@@ -3038,10 +3038,14 @@ class _FaultTable:
                                  f"and mechanism {m}{name} is one. A general Pauli channel is not a subgroup, so it "
                                  "has no basis of lines. Pass approximate=True for first-order lines, at most one "
                                  "per row of the table.")
-        with _gc_paused():
+
+        def build():
             mechanisms, origin, rotating = self._line_mechanisms(n_real)
             dem = DetectorErrorModel(int(an.dimension), an.num_detectors, an.num_observables, mechanisms,
                                      list(an.detector_labels), list(an.observable_labels))
+            return dem, origin, rotating
+
+        dem, origin, rotating = _while_paused(build)
         lines = dem.to_generator_lines(approximate=bool(approximate))
         lines.line_mechanism = [origin[i] for i in lines.line_mechanism]
         lines.approximate = lines.approximate or rotating
@@ -3851,12 +3855,16 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_g
 
 def _model(circuit: Circuit, merge: bool, compress: bool, drop_gates: bool, compiled: _CompiledCircuit | None) -> MagicModel:
     """`model` of a circuit that `_native_compile` has tried."""
-    with _gc_paused():
-        made, written, clash = (None, None if drop_gates else (), False) if compiled is None else compiled.parts()
-        if made is not None:
-            return made
-        analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))
-        return _build_model(analysis, faults, merge)
+    return _while_paused(_model_paused, circuit, merge, compress, drop_gates, compiled)
+
+
+def _model_paused(circuit: Circuit, merge: bool, compress: bool, drop_gates: bool, compiled: _CompiledCircuit | None) -> MagicModel:
+    """The body of `_model`."""
+    made, written, clash = (None, None if drop_gates else (), False) if compiled is None else compiled.parts()
+    if made is not None:
+        return made
+    analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))
+    return _build_model(analysis, faults, merge)
 
 
 # ------------------------------------------------------------------------------ the exported model
@@ -4297,8 +4305,7 @@ class MagicDetectorErrorModel(_FaultTable):
             ValueError: If a source has a line break or a space at either end, or a label has a
                 lone surrogate pair: they would not read back unchanged.
         """
-        with _gc_paused():
-            return self._text()
+        return _while_paused(self._text)
 
     def _text(self) -> str:
         """The body of `__str__`."""
@@ -4462,8 +4469,7 @@ class MagicDetectorErrorModel(_FaultTable):
                 line names an unknown table or does not have one row per coordinate. Also as
                 the constructor raises.
         """
-        with _gc_paused():
-            return cls._parse(text)
+        return _while_paused(cls._parse, text)
 
     @classmethod
     def _parse(cls, text: str) -> "MagicDetectorErrorModel":
@@ -6181,11 +6187,13 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
     # `_state` is private: circuits whose T gates do not commute go to the state engine.
     from . import _magic_engine
     if compiled is not None:
-        with _gc_paused():
+        def look():
             _, written, clash = compiled.parts()
             # When two T gates do not commute even after every merge, `model` refuses the circuit for sure.
             sweep = _Sweep(source, written=written) if clash else None
-            quiet = _magic_engine.clashing(sweep) if clash else None
+            return sweep, _magic_engine.clashing(sweep) if clash else None
+
+        sweep, quiet = _while_paused(look)
         if quiet is not None:
             return _magic_engine.StateSampler(source, seed, dtype, strict=True, _sweep=sweep, _quiet=quiet)
     try:
@@ -6418,8 +6426,7 @@ class ExactCorrector:
         """
         if self._reading is not None:
             return self._reading
-        with _gc_paused():
-            self._reading = self._build_reading_map()
+        self._reading = _while_paused(self._build_reading_map)
         return self._reading
 
     def _build_reading_map(self) -> tuple:
@@ -6466,30 +6473,33 @@ class ExactCorrector:
         """
         if self._rest is not None:
             return self._rest
-        with _gc_paused():
-            model, d, lines = self._model, self.dimension, self.lines
-            rptr, rrow, rcoef = (a.tolist() for a in self._reading_map())
-            gptr = np.asarray(model.generator_ptr, dtype=np.int64)
-            of_line = np.asarray(lines.line_mechanism, dtype=np.int64)
-            of_row = np.repeat(np.arange(len(gptr) - 1, dtype=np.int64), np.diff(gptr))
-            ptr, targets, values = [0], [], []
-            for i, mechanism in enumerate(lines.mechanisms):
-                rest = dict(mechanism.generators[0])
-                for r, c in zip(rrow[rptr[i]:rptr[i + 1]], rcoef[rptr[i]:rptr[i + 1]]):
-                    for t, y in model.f(r).items():
-                        rest[t] = (rest.get(t, 0) - c * y) % d
-                kept = sorted((t, y) for t, y in rest.items() if y)
-                targets.extend(t for t, _ in kept)
-                values.extend(y for _, y in kept)
-                ptr.append(len(targets))
-            sure = np.full(len(of_line), -1, dtype=np.int64)
-            if d == 2:
-                one = np.diff(gptr)[of_line] == 1
-                one &= self._row_rotates[np.minimum(gptr[of_line], max(len(of_row) - 1, 0))].astype(bool)
-                sure[one] = gptr[of_line[one]]
-            self._rest = (np.array(ptr, dtype=np.int64), np.array(targets, dtype=np.int64),
-                          np.array(values, dtype=np.int64), of_line, of_row, sure)
+        self._rest = _while_paused(self._build_rest_map)
         return self._rest
+
+    def _build_rest_map(self) -> tuple:
+        """The body of `_rest_map`."""
+        model, d, lines = self._model, self.dimension, self.lines
+        rptr, rrow, rcoef = (a.tolist() for a in self._reading_map())
+        gptr = np.asarray(model.generator_ptr, dtype=np.int64)
+        of_line = np.asarray(lines.line_mechanism, dtype=np.int64)
+        of_row = np.repeat(np.arange(len(gptr) - 1, dtype=np.int64), np.diff(gptr))
+        ptr, targets, values = [0], [], []
+        for i, mechanism in enumerate(lines.mechanisms):
+            rest = dict(mechanism.generators[0])
+            for r, c in zip(rrow[rptr[i]:rptr[i + 1]], rcoef[rptr[i]:rptr[i + 1]]):
+                for t, y in model.f(r).items():
+                    rest[t] = (rest.get(t, 0) - c * y) % d
+            kept = sorted((t, y) for t, y in rest.items() if y)
+            targets.extend(t for t, _ in kept)
+            values.extend(y for _, y in kept)
+            ptr.append(len(targets))
+        sure = np.full(len(of_line), -1, dtype=np.int64)
+        if d == 2:
+            one = np.diff(gptr)[of_line] == 1
+            one &= self._row_rotates[np.minimum(gptr[of_line], max(len(of_row) - 1, 0))].astype(bool)
+            sure[one] = gptr[of_line[one]]
+        return (np.array(ptr, dtype=np.int64), np.array(targets, dtype=np.int64),
+                np.array(values, dtype=np.int64), of_line, of_row, sure)
 
     def read_lines(self, shot_ptr, line, power) -> Hypothesis:
         """

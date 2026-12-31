@@ -34,6 +34,11 @@ VALUE_BITS = 32
 # The streams of the seeding sequence: rows from a model, frame rows, T-gate circuits, fired lists.
 DEM_STREAM, FRAME_STREAM, MAGIC_STREAM, FIRED_STREAM = range(4)
 
+# Starting threads and handing them their ranges costs more than they save up to about this many ns of work.
+SERIAL_NS = 1_000_000
+# The time to write a byte of a dense sample.
+BYTE_NS = 0.05
+
 # The count of a block is looked up from the top GUIDE_BITS bits of its word, then by stepping. This is
 # a matter of speed only.
 GUIDE_BITS = 10
@@ -55,6 +60,14 @@ def value_bytes(q: int) -> int:
 def row_bytes(n: int, q: int) -> int:
     """The bytes of a packed row of n detectors and observables: bits at q = 2, small integers otherwise."""
     return (n + 7) // 8 if q == 2 else n * value_bytes(q)
+
+
+def tile_ns(shots: int, row_size: int, blocks: int, events: float) -> float:
+    """
+    About the time to draw a tile, in ns: 0.05 for each byte, 20 for each block and 6 for each event. `row_size` is the bytes
+    of a packed row and `events` the mean number of events of a shot.
+    """
+    return 0.05 * shots * row_size + 20 * blocks + 6 * shots * events
 
 
 def tile_shots(n: int, q: int) -> int:

@@ -158,6 +158,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/circuit_core_calls.cpp
     src/chp_core.cpp
     src/core_of_store.cpp
+    src/core_string.cpp
     src/noisy_shot.cpp
     src/kept_rows.cpp
     src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp
@@ -252,6 +253,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
+# The code of a first call in one place, so that a process holds less of the extension in memory.
+include("${CMAKE_CURRENT_LIST_DIR}/load_order.cmake")
 # No -march: the extension targets the baseline of its architecture, and the kernels choose
 # their instruction set at run time (see src/cpu.cpp).
 

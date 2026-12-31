@@ -361,8 +361,6 @@ at small q.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from pathlib import Path
 import array
 import copy
 import dis
@@ -375,11 +373,12 @@ import operator
 import os as _os
 import re
 import stat
+import sys
 import threading
 import types
 import warnings
 import weakref
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
@@ -393,17 +392,19 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
-from ._model_store import ModelStore as _ModelStore
+from ._circuit_object import core_of_store as _core_of_store, held_core as _held_core
+from ._model_store import FoldedLines as _FoldedLines, ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
 from . import _backend, _streams
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._random import unread_draws
+from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr, _whole_repr
 from ._tasks import _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
-from .circuit import Circuit, _OperationStore, _copy_with_operations
-from .gatedata import ObservablePartsError
+from .circuit import Circuit, _OperationStore, _copy_with_operations, operations_of as _operations_of
+from .gatedata import ObservablePartsError, _is_prime_dimension
 from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
 from .pauli_channel import (STAR, MixedTableError, _MixedProbs, canonical_pauli_probs, format_pauli_key,
@@ -416,6 +417,10 @@ from ._observable_sums import one_added_up
 from ._locks import FORKING as _FORKING, IN_A_CALL, alone_under_lock, let_fork as _let_fork, under_lock
 from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
+
+if TYPE_CHECKING:
+    from dataclasses import field
+    from pathlib import Path        # see _file_path
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -451,8 +456,6 @@ _BACKWARD = True
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
 # same law, which only tests turn on. It goes before the noise events of `sdim._streams.EVENTS`.
 _CHAIN_STREAM = False
-# `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
-_EVENT_START = None
 
 
 def _sample_threads(blocks: int, shots: int, cost: float, threads: int | None = None) -> int:
@@ -514,7 +517,7 @@ def _lazy_labels(name: str) -> property:
 
 
 # A high surrogate followed by a low one: JSON decodes their two escapes as one character.
-_SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+_SURROGATE_PAIR = _pauli_channel._LazyPattern(globals(), "_SURROGATE_PAIR", "[\ud800-\udbff][\udc00-\udfff]")
 # The first line of a file written by format v1, which wrote labels verbatim, contains this.
 _V1_HEADER_TAG = "(format: qdem v1)"
 
@@ -750,7 +753,7 @@ def _merge_other(a, b) -> float:
     return merge_subgroup_probabilities(a, b)
 
 
-@dataclass(frozen=True, eq=False)
+@_as_dataclass(frozen=True, eq=False)
 class PauliTable:
     """
     The alternatives of a general Pauli channel, shared by the mechanisms that use it.
@@ -788,6 +791,16 @@ class PauliTable:
     num_coords: int
     coefficients: np.ndarray
     probabilities: np.ndarray
+
+    def __init__(self, num_coords: int, coefficients: np.ndarray, probabilities: np.ndarray):
+        object.__setattr__(self, "num_coords", num_coords)
+        object.__setattr__(self, "coefficients", coefficients)
+        object.__setattr__(self, "probabilities", probabilities)
+        self.__post_init__()
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("PauliTable", ("num_coords", "coefficients", "probabilities"), generated=True)
 
     def __post_init__(self):
         n = _plain_int(self.num_coords)
@@ -1035,7 +1048,7 @@ def _has_mixed_table(mechs) -> bool:
     return type(mechs) is not _ModelStore and any(type(m.table) is _MixedPauliTable for m in mechs)
 
 
-@dataclass
+@_as_dataclass()
 class ErrorMechanism:
     """
     One independent error mechanism in a `DetectorErrorModel`.
@@ -1075,6 +1088,34 @@ class ErrorMechanism:
     generators: list
     source: str = ""
     table: PauliTable | None = None
+
+    def __init__(self, probability: float, generators: list, source: str = "", table: PauliTable | None = None):
+        self.probability = probability
+        self.generators = generators
+        self.source = source
+        self.table = table
+
+    __init__.__annotations__["return"] = None
+
+    @_whole_repr
+    def __repr__(self):
+        return (f"{self.__class__.__qualname__}(probability={self.probability!r}, generators={self.generators!r}, "
+                f"source={self.source!r}, table={self.table!r})")
+
+    if sys.version_info >= (3, 13):     # as `_dataclass_eq`, written out because models compare long lists of mechanisms
+        def __eq__(self, other):
+            if self is other:
+                return True
+            if other.__class__ is self.__class__:
+                return (self.probability == other.probability and self.generators == other.generators
+                        and self.source == other.source and self.table == other.table)
+            return NotImplemented
+    else:
+        def __eq__(self, other):
+            if other.__class__ is self.__class__:
+                return ((self.probability, self.generators, self.source, self.table)
+                        == (other.probability, other.generators, other.source, other.table))
+            return NotImplemented
 
     @property
     def rank(self) -> int:
@@ -1162,6 +1203,17 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
 _LARGE_FILE = 1 << 20
 
 
+def _file_path(path: str | Path):
+    """`path` for `open`, with the meaning and the errors of Path(path). `pathlib` is not loaded for a str."""
+    if type(path) is str and _os.name == "posix":
+        slashes = len(path) - len(path.lstrip("/"))
+        root = "//" if slashes == 2 else "/" if slashes else ""
+        return root + "/".join([part for part in path.split("/") if part not in ("", ".")]) or "."
+    from pathlib import Path
+
+    return Path(path)
+
+
 def _read_dem_file(cls, file, check_dimension_prime: bool):
     """
     The model in a large text file, read by sdim._native's read_dem_file without the whole text in
@@ -1203,7 +1255,12 @@ def _model_read(cls, first_line: str, out: tuple):
     return dem
 
 
-@dataclass
+# Not an argument of dataclass, which is what type checkers take _as_dataclass for.
+_MODEL_FACTORIES: Any = {"factories": {"mechanisms": list, "detector_labels": list, "observable_labels": list}}
+_LINE_MODEL_FACTORIES: Any = {"factories": {"line_mechanism": list}}
+
+
+@_as_dataclass(**_MODEL_FACTORIES)
 class DetectorErrorModel:
     """
     A detector error model made of independent `ErrorMechanism`s.
@@ -1261,10 +1318,38 @@ class DetectorErrorModel:
     dimension: int
     num_detectors: int = 0
     num_observables: int = 0
-    mechanisms: list = field(default_factory=list)
-    detector_labels: list = field(default_factory=list)
-    observable_labels: list = field(default_factory=list)
+    if TYPE_CHECKING:
+        mechanisms: list = field(default_factory=list)
+        detector_labels: list = field(default_factory=list)
+        observable_labels: list = field(default_factory=list)
+    else:
+        mechanisms: list
+        detector_labels: list
+        observable_labels: list
     approximate: bool = False
+
+    def __init__(self, dimension: int, num_detectors: int = 0, num_observables: int = 0, mechanisms: list = _FACTORY,
+                 detector_labels: list = _FACTORY, observable_labels: list = _FACTORY, approximate: bool = False):
+        self.dimension = dimension
+        self.num_detectors = num_detectors
+        self.num_observables = num_observables
+        self.mechanisms = [] if mechanisms is _FACTORY else mechanisms
+        self.detector_labels = [] if detector_labels is _FACTORY else detector_labels
+        self.observable_labels = [] if observable_labels is _FACTORY else observable_labels
+        self.approximate = approximate
+        self.__post_init__()
+
+    __init__.__annotations__["return"] = None
+
+    @_whole_repr
+    def __repr__(self):
+        return (f"{self.__class__.__qualname__}(dimension={self.dimension!r}, num_detectors={self.num_detectors!r}, "
+                f"num_observables={self.num_observables!r}, mechanisms={self.mechanisms!r}, "
+                f"detector_labels={self.detector_labels!r}, observable_labels={self.observable_labels!r}, "
+                f"approximate={self.approximate!r})")
+
+    __eq__ = _dataclass_eq("DetectorErrorModel", ("dimension", "num_detectors", "num_observables", "mechanisms",
+                              "detector_labels", "observable_labels", "approximate"))
 
     # The method that makes approximate models of this class, for the message of `_refuse_sampling`.
     _approximated_by = "to_lines or to_generator_lines"
@@ -1307,6 +1392,14 @@ class DetectorErrorModel:
         becomes up to 3 (N1) or 15 (N2) ordinary subgroup mechanisms, its
         exact split (see "Channels of class keys" in the module docstring),
         at a cost that does not depend on q.
+
+        The model of a circuit with loops can keep equal rounds once and
+        write all lines out when they are first read: by `mechanisms`,
+        `str`, `write_to_file`, a sampler, a decoder, a copy or a pickle, for
+        example. That first read then takes most of the time and memory, and
+        the lines are the same. All checks are made in this call, and later
+        changes of the circuit don't change the model.
+
         Negative qudit indices count back from the end of the circuit's
         qudits, as in `Program`.
 
@@ -1370,6 +1463,8 @@ class DetectorErrorModel:
                 compiled = None
             if compiled is None:
                 compiled = _compile_parts(circuit)
+            if type(compiled) is DetectorErrorModel:
+                return compiled
             if cls is DetectorErrorModel:
                 # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
                 dem = object.__new__(cls)
@@ -2114,8 +2209,7 @@ class DetectorErrorModel:
         if _streams.EVENTS and _streams.events_at(self.dimension):
             if bit_packed:
                 _check_bit_packed(self.dimension)
-            from ._dem_event_sampler import sample_model
-            result = sample_model(self, shots, seed, dtype, postselect, bit_packed)
+            result = _dem_event_sampler.sample_model(self, shots, seed, dtype, postselect, bit_packed)
             if result is not None:
                 return result
         if bit_packed:
@@ -2450,7 +2544,10 @@ class DetectorErrorModel:
             ]
         if comment:
             header += ["# " + line for line in comment.splitlines()]
-        Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8", newline="\n")
+        path = _file_path(path)
+        text = "\n".join(header) + "\n#\n" + str(self)
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
 
     @classmethod
     def read_from_file(cls, path: str | Path, check_dimension_prime: bool = True) -> "DetectorErrorModel":
@@ -2494,7 +2591,7 @@ class DetectorErrorModel:
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        with Path(path).open(encoding="utf-8") as file:
+        with open(_file_path(path), encoding="utf-8") as file:
             read = _read_dem_file(cls, file, check_dimension_prime)
             if read is not None:
                 return read
@@ -3340,10 +3437,7 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
-            global _EVENT_START
-            if _EVENT_START is None:
-                from ._dem_event_sampler import start as _EVENT_START
-            if _EVENT_START(self, dem, seed, dtype, fast):
+            if _dem_event_sampler.start(self, dem, seed, dtype, fast):
                 self._model_ref = weakref.ref(dem)
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
@@ -5182,7 +5276,7 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
 # Unit-response compilation
 
 
-@dataclass
+@_as_dataclass()
 class NoiseLocation:
     """
     One N1 or N2 gate and the detector responses of its unit faults.
@@ -5220,8 +5314,51 @@ class NoiseLocation:
     source: str
     table: PauliTable | None = None
 
+    def __init__(self, ir_index: int, gate_id: int, qudits: tuple, channel: str, probability: float,
+                 subgroup_probability: float, responses: list, source: str, table: PauliTable | None = None):
+        self.ir_index = ir_index
+        self.gate_id = gate_id
+        self.qudits = qudits
+        self.channel = channel
+        self.probability = probability
+        self.subgroup_probability = subgroup_probability
+        self.responses = responses
+        self.source = source
+        self.table = table
 
-@dataclass
+    __init__.__annotations__["return"] = None
+
+    # Written out, as in ErrorMechanism: a circuit has many of them.
+    @_whole_repr
+    def __repr__(self):
+        return (f"{self.__class__.__qualname__}(ir_index={self.ir_index!r}, gate_id={self.gate_id!r}, "
+                f"qudits={self.qudits!r}, channel={self.channel!r}, probability={self.probability!r}, "
+                f"subgroup_probability={self.subgroup_probability!r}, responses={self.responses!r}, "
+                f"source={self.source!r}, table={self.table!r})")
+
+    if sys.version_info >= (3, 13):
+        def __eq__(self, other):
+            if self is other:
+                return True
+            if other.__class__ is self.__class__:
+                return (self.ir_index == other.ir_index and self.gate_id == other.gate_id
+                        and self.qudits == other.qudits and self.channel == other.channel
+                        and self.probability == other.probability
+                        and self.subgroup_probability == other.subgroup_probability
+                        and self.responses == other.responses and self.source == other.source
+                        and self.table == other.table)
+            return NotImplemented
+    else:
+        def __eq__(self, other):
+            if other.__class__ is self.__class__:
+                return ((self.ir_index, self.gate_id, self.qudits, self.channel, self.probability,
+                         self.subgroup_probability, self.responses, self.source, self.table)
+                        == (other.ir_index, other.gate_id, other.qudits, other.channel, other.probability,
+                            other.subgroup_probability, other.responses, other.source, other.table))
+            return NotImplemented
+
+
+@_as_dataclass()
 class CompiledResponses:
     """
     Output of `compile_unit_responses`.
@@ -5239,6 +5376,21 @@ class CompiledResponses:
     detector_labels: list
     observable_labels: list
     locations: list
+
+    def __init__(self, num_detectors: int, num_observables: int, detector_labels: list, observable_labels: list,
+                 locations: list):
+        self.num_detectors = num_detectors
+        self.num_observables = num_observables
+        self.detector_labels = detector_labels
+        self.observable_labels = observable_labels
+        self.locations = locations
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("CompiledResponses", ("num_detectors", "num_observables", "detector_labels",
+                              "observable_labels", "locations"), generated=True)
+    __eq__ = _dataclass_eq("CompiledResponses", ("num_detectors", "num_observables", "detector_labels", "observable_labels",
+                              "locations"))
 
 
 # A product of two polynomials is only expanded when their numbers of terms multiply to at most
@@ -5501,7 +5653,7 @@ def _opcodes(names) -> bytes:
 # `_is_straight_line_arithmetic` reads co_code itself: an opcode byte and an argument byte per
 # instruction, with the inline caches after some instructions as zero bytes (CACHE). Opcodes
 # differ between Python versions, so they are looked up by name, and the BINARY_OP arguments of
-# the operators above are read off this Python's own bytecode for them.
+# the operators above are read off the table that dis takes their symbols from.
 _ARITHMETIC_OPCODES = _opcodes(_ARITHMETIC_OPNAMES)
 _CALL_OR_ARITHMETIC_OPCODES = _opcodes(_ARITHMETIC_OPNAMES | _CALL_OPNAMES)
 _BINARY_OP = dis.opmap.get("BINARY_OP")
@@ -5515,8 +5667,7 @@ _INT_COMMON_CONSTANTS = frozenset(
     i for i, value in enumerate(getattr(opcode, "_common_constants", ())) if type(value) is int)
 _ARGUMENT_OPCODES = frozenset({_BINARY_OP, _LOAD_CONST, _EXTENDED_ARG, _LOAD_COMMON_CONSTANT})
 _ARITHMETIC_BINARY_OP_ARGS = frozenset(
-    ins.arg for ins in dis.get_instructions(compile("a + a, a - a, a * a, a ** a, a % a, a[a]", "<ops>", "eval"))
-    if ins.opname == "BINARY_OP" and ins.argrepr in _ARITHMETIC_BINARY_OPS)
+    arg for arg, (_, symbol) in enumerate(getattr(opcode, "_nb_ops", ())) if symbol in _ARITHMETIC_BINARY_OPS)
 
 
 def _is_straight_line_arithmetic(fn) -> bool:
@@ -6793,31 +6944,42 @@ _CLASS_SPLITS: dict = {}
 _MAX_CLASS_SPLITS = 1024
 
 
-def _cached_class_split(pauli_probs, d: int, num_qudits: int):
+def _class_cache_key(pauli_probs, d: int, num_qudits: int):
+    """Share only immutable built-in entries whose equality preserves validation.
+
+    For example, ("*", False) and ("*", 0.0) compare equal to ("*", 0), but
+    are invalid exponent tuples. A scalar subclass can also change how it
+    converts to a probability while its dictionary key stays the same.
     """
-    The split that `_table_of_pauli_probs` returns for a dict of class keys, from _CLASS_SPLITS,
-    or None when it holds no entry for the table (or the table is not a dict with hashable entries).
-    """
-    if type(pauli_probs) is not dict:
+    if type(pauli_probs) is not dict or len(pauli_probs) > 15:
         return None
-    try:
-        return _CLASS_SPLITS.get((d, num_qudits, tuple((k, type(v), v) for k, v in pauli_probs.items())))
-    except TypeError:
-        return None
+    entries = []
+    width = 2 * num_qudits
+    for key, value in pauli_probs.items():
+        if type(value) is not float and type(value) is not int:
+            return None
+        if type(key) is tuple:
+            if len(key) != width:
+                return None
+            for digit in key:
+                if type(digit) is not int and type(digit) is not str:
+                    return None
+        elif type(key) is not str:
+            return None
+        entries.append((key, type(value), value))
+    return d, num_qudits, tuple(entries)
 
 
 def _split_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str):
     """`_table_of_pauli_probs`, with the split of a table of class keys kept in _CLASS_SPLITS."""
-    split = _cached_class_split(pauli_probs, d, num_qudits)
-    if split is not None:
-        return split
+    key = _class_cache_key(pauli_probs, d, num_qudits)
+    if key is not None:
+        split = _CLASS_SPLITS.get(key)
+        if split is not None:
+            return split
     table = _table_of_pauli_probs(pauli_probs, d, num_qudits, name)
-    if type(table) is tuple and type(pauli_probs) is dict:
-        try:
-            key = (d, num_qudits, tuple((k, type(v), v) for k, v in pauli_probs.items()))
-            hash(key)
-        except TypeError:
-            return table
+    # Validation may run Python that changes a live table. Do not cache its new split under the old entries.
+    if type(table) is tuple and key is not None and key == _class_cache_key(pauli_probs, d, num_qudits):
         if len(_CLASS_SPLITS) >= _MAX_CLASS_SPLITS:
             _CLASS_SPLITS.clear()
         _CLASS_SPLITS[key] = table
@@ -6838,22 +7000,19 @@ def _class_rows(d: int):
     kept by its entries (with their types), as its split is in _CLASS_SPLITS.
     """
     known = _CLASS_ROWS
+    cache_key = getattr(_backend._native(), "dem_class_cache_key", _class_cache_key)
 
     def class_rows(pauli_probs, num_qudits):
-        key = None
-        if type(pauli_probs) is dict:
-            try:
-                key = (d, num_qudits, tuple([(k, type(v), v) for k, v in pauli_probs.items()]))
-                rows = known.get(key)
-            except TypeError:
-                key = rows = None
+        key = cache_key(pauli_probs, d, num_qudits)
+        if key is not None:
+            rows = known.get(key)
             if rows is not None:
                 return rows
         split = _split_of_pauli_probs(pauli_probs, d, num_qudits, "pauli_probs")
         if type(split) is not tuple:
             return None
         rows = tuple((_CLASS_CODE_NAMES[code], code, float(pi)) for code, pi in split)
-        if key is not None:
+        if key is not None and key == _class_cache_key(pauli_probs, d, num_qudits):
             if len(known) >= _MAX_CLASS_SPLITS:
                 known.clear()
             known[key] = rows
@@ -7497,7 +7656,8 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
     (the steps of `_store_split` and of `_compile` after it, in one call), or None, with nothing
     done that `_compile` leaves undone, where those take another path or raise.
     With a bool `merge`, try the blocks directly, returning counts, labels and mechanisms
-    when the response arrays need not escape the native call.
+    when the response arrays need not escape the native call. False in place of None then says that the
+    call without `merge` gives None as well.
     """
     native = _backend._native()
     if native is None or not is_store(operations):
@@ -7523,7 +7683,7 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
                                        circuit.dimension, d, _store_resolver(d), _N1, *den,
                                        _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
                                        _class_rows(d))
-    if out is None or len(out) == 5:
+    if out is None or out is False or len(out) == 5:
         return out
     compiled = _Compiled(d, *out)
     compiled.no_tables = True
@@ -7535,7 +7695,16 @@ def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
     split = _split_noise(operations, n_qudits, d)
     kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
 
-    built = _copy_with_operations(circuit, kept) if plain else circuit
+    built = circuit
+    if plain and is_store(kept):
+        # copy.copy, which a subclass or a circuit with an ancilla gets, would make the circuit's instructions and lose its loops.
+        # So would setting `operations`, where a mark counts the uses of the ancilla.
+        built = object.__new__(type(circuit))
+        built.__dict__.update(circuit.__dict__)
+        built.__dict__["operations"] = kept
+        built._unread = False
+    elif plain:
+        built = _copy_with_operations(circuit, kept)
     # _build_ir also samples one shot of noise, which is not used.
     ir_array, _, detector_info = Program._build_ir([built], 1, rng=unread_draws())
     return ir_array, detector_info, noise, plain
@@ -7552,7 +7721,7 @@ def _compile_parts(circuit: Circuit, gauges: bool = False) -> _Compiled:
 
 
 def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = False,
-             clean: int | None = None) -> _Compiled:
+             clean: int | None = None, refused: bool = False) -> _Compiled:
     """
     Computes the unit-fault responses of every noise gate. See `compile_unit_responses`.
 
@@ -7572,6 +7741,8 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
     random part. sdim._native's sweeps stop at a random detector, so the kernels here run instead.
 
     `clean` is a qudit whose Z frame RESET and M do not make random (see sdim._observables).
+
+    `refused` says that sdim._native has refused the circuit already, so it isn't asked again.
     """
     # Before any other work: T and T_INV are not Clifford gates (see sdim.magic).
     _refuse_non_clifford_gates([circuit], "sdim.dem")
@@ -7584,7 +7755,7 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     operations = _backend.compile_operations(circuit)
-    if backward and not gauges and clean is None:
+    if backward and not gauges and clean is None and not refused:
         compiled = _store_compiled(operations, circuit, n_qudits, d)
         if compiled is not None:
             return compiled
@@ -7876,7 +8047,230 @@ def _random_states() -> tuple:
     return random.getstate(), state[0], state[1].tobytes(), state[2:]
 
 
-def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | tuple:
+# At most one walk's lines, only on a second request for the same core and merge.
+# Like _SHARED_COMPILE, retain nothing from a circuit used just once.
+_REPEATED_LINES = [None]
+
+
+def _forget_repeated(ref):
+    entry = _REPEATED_LINES[0]
+    if entry is not None and entry[0][1] is ref:
+        _REPEATED_LINES[0] = None
+
+
+# (the kept_core of a store with labels, qudits, dimension, `known`) of the last such circuit. The object with its labels is
+# made in the call, so nothing else could remember that a call came before.
+_LABELLED = [None]
+
+# The walk looks for alike rounds only in loops of so many rounds (kFewestRounds in native/src/error_walk.hpp).
+_FEWEST_ROUNDS = 8
+
+# From so many calls on, loops written out, the folded walk takes circuits with labels or class keys. For shorter ones the
+# modules that read these params take longer to load than the walk saves.
+_LONG_ODD = 6144
+
+# A circuit is walked folded if its loops save at least so many calls for each entry of its params. The walk reads every entry
+# in Python, while the way without it reads arrays.
+_CALLS_PER_PARAM = 8
+
+# And at least so many calls in all. The walk and the later writing have a fixed cost, which circuits of up to about 120 calls did
+# not earn back when both ways were timed.
+_FEWEST_SAVED = 128
+
+
+def _is_class_table(table) -> bool:
+    """Whether a stored table has class keys, which are tuples of powers with "*". A ModelStore holds the mechanisms of no other."""
+    key = next(iter(table), None) if type(table) is dict else None
+    return type(key) in (str, tuple) and STAR in key
+
+
+# The number in front of a record in a detector text.
+_COEFFICIENT = re.compile(r"([0-9]+) *\*")
+
+
+def _odd_text(text: str, d: int) -> bool:
+    """Whether the folded walk can't take a detector text, as it isn't a plain sum of records with factors that are not 0 mod d."""
+    if "rec[" not in text:
+        return False
+    if "(" in text or text.rstrip()[-1:] != "]":
+        return True
+    return "*" in text and ("]*" in text or "] *" in text
+                            or any(len(c) > 18 or not int(c) % d for c in _COEFFICIENT.findall(text)))
+
+
+def _folds(store, d: int) -> bool:
+    """Whether the folded walk is the faster way for a store with loops, going by its rows and params alone."""
+    native = _backend._native()
+    if native is None or type(d) is not int or d < 2:
+        return False
+    short = store.short
+    rows = store.rows if short is None else short[0]
+    rounds, calls = native.loop_totals(rows)
+    if rounds < _FEWEST_ROUNDS or calls - (len(rows) >> 5) < max(_FEWEST_SAVED, _CALLS_PER_PARAM * len(store.params)):
+        return False
+    keys = set().union(*[head[4] for head in store.heads])
+    if "prob_dist" in keys or calls < _LONG_ODD and not keys.isdisjoint(("label", "pauli_probs")):
+        return False
+    for p in store.params:
+        if type(p) is dict:
+            # Reading a row can expose a dict without changing the version. Editing that
+            # dict changes the written-out rows but can leave the loop body unchanged.
+            return False
+        for value in p if type(p) is tuple else (p,):
+            if type(value) is str:
+                if ("*" in value or "(" in value or value[-1:] != "]") and _odd_text(value, d):
+                    return False
+            elif type(value) is dict and "pauli_probs" in keys and not _is_class_table(value):
+                return False
+    return True
+
+
+def _class_table_rows(core, objects: list) -> list | None:
+    """The rows of the noise gates with a table for the walk of a circuit object, or None if a table has no class keys."""
+    if not core.tables():
+        return []
+    if not all(_is_class_table(objects[slot].get("pauli_probs")) for slot, _ in core.tables()):
+        return None
+    from ._core_errors import _table_rows
+    read = _table_rows(core, objects, core.dimension)
+    return None if read is None or read[1] else read[0]
+
+
+def _walked_lines(core, objects: list, table_rows: list, merge: bool) -> tuple | None:
+    """
+    (lines, detector labels, observable labels) of the folded walk of _core_errors, the labels None where no line has one. None
+    for a circuit that the walk doesn't take. Where the walk kept a loop the lines are not written out yet.
+    """
+    # A copy, since the lines can be written out after an edit of the params.
+    labels = [{"label": params.get("label")} for params in objects]
+    # No text is read here, so the walk gives up where a detector is no plain sum of records.
+    walk = core.error_walk(objects, lambda _: None, table_rows, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, True, 0)
+    if walk is None:
+        return None
+    named = None, None
+    if any(each["label"] is not None for each in labels):
+        named = walk.labels(labels)
+        if named is None:
+            return None
+    lines = _FoldedLines(walk, labels, _CLASS_NAME_LIST, merge)
+    if not walk.blocks():
+        lines.columns()
+    return lines, *named
+
+
+def _table_entries(tables: list) -> list:
+    """The tables, each with its keys and values behind it, to see later by identity whether the owner has edited one."""
+    entries = []
+    for table in tables:
+        entries.append(table)
+        entries.extend(itertools.chain.from_iterable(table.items()))
+    return entries
+
+
+def _model_of_lines(d: int, nd: int, no: int, lines, det, obs) -> DetectorErrorModel:
+    """A model of its own. Only the read-only lines are shared, as the caller can change each store and each list of labels."""
+    model = object.__new__(DetectorErrorModel)
+    model.dimension, model.num_detectors, model.num_observables = d, nd, no
+    model.mechanisms = _ModelStore.folded(lines)
+    model.detector_labels = _Unlabelled(nd) if det is None else det[:]
+    model.observable_labels = _Unlabelled(no) if obs is None else obs[:]
+    model.approximate = False
+    return model
+
+
+def _kept_model(circuit: Circuit, store, merge: bool, unread) -> DetectorErrorModel | None:
+    """The model of the lines in _REPEATED_LINES, if they are those of this circuit as it is now. This reads no param but the tables."""
+    entry = _REPEATED_LINES[0]
+    if entry is None:
+        return None
+    seen, n, tables, entries, lines = entry
+    if seen[0] is not merge or seen[1]() is not circuit or type(circuit.num_qudits) is not int or type(circuit.dimension) is not int:
+        return None
+    if (circuit.num_qudits, circuit.dimension) != (n, lines[0]):
+        return None
+    if unread is not None:
+        known = unread[1][2]
+    else:
+        # As in held_core, which puts another tuple there after a change.
+        kept, last = store.kept_core, _LABELLED[0]
+        if kept is None or kept[:2] != (store.version, len(store.rows)) or store.pending:
+            return None
+        if kept[2] is not None:
+            known = kept[2][2]
+        elif last is not None and last[0] is kept:
+            known = last[3]
+        else:
+            return None
+        if dict in map(type, store.params):     # handed out by a read, so that it can change
+            return None
+    if known.get("flat_dem") is not seen:
+        return None
+    if tables:
+        now = _table_entries(tables)
+        if len(now) != len(entries) or not all(map(operator.is_, now, entries)):
+            return None
+    return _model_of_lines(*lines)
+
+
+def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel | None:
+    """Walk alike rounds once and keep them for the first reader of the lines, or leave the circuit to _compile."""
+    n, d = circuit.num_qudits, circuit.dimension
+    if type(n) is not int or type(d) is not int or _backend._native() is None:
+        return None
+    if not 2 <= d < 2 ** 31 or not _is_prime_dimension(d):
+        return None
+    if unread is not None:
+        core, objects, known = unread[1]
+        if core.num_qudits != n or core.dimension != d:
+            return None
+    else:
+        held = _held_core(circuit)
+        if held is None:
+            # The object that the circuit keeps for its samplers has no labels, so this call makes one of its own.
+            store = _operations_of(circuit)
+            if type(store) is not _OperationStore or not any("label" in head[4] for head in store.heads):
+                return None
+            # A change of the store makes held_core put another tuple there.
+            kept, last = store.kept_core, _LABELLED[0]
+            if last is None or kept is None or last[0] is not kept or last[1:3] != (n, d):
+                last = _LABELLED[0] = kept, n, d, {}
+            held = None, None, last[3]
+        core, objects, known = held
+    # The store replaces known with the core on any change of its packed rows.
+    # A weak reference lets both the circuit and the core's other plans go away.
+    seen = known.get("flat_dem")
+    again = seen is not None and seen[0] is merge and seen[1]() is circuit
+    if objects and unread is not None and core.totals()[0] < _LONG_ODD:
+        return None
+    if core is None:
+        made = _core_of_store(store, n, d, True)
+        if made is None:
+            return None
+        core, objects = made
+    rows, _, _, nd, no = core.totals()
+    # The largest model that the walk writes out. It is asked here, since no reader of the lines can go another way.
+    if rows > 2 ** 27 or nd + no > 2 ** 25:
+        return None
+    # The owner can edit a table in place, which the store doesn't see. So the lines are kept with what the tables held.
+    tables = [objects[slot].get("pauli_probs") for slot, _ in core.tables()] if again else []
+    again = again and all(type(table) is dict and all([isinstance(p, (int, float, np.number)) for p in table.values()])
+                          for table in tables)
+    entries = _table_entries(tables) if again else None
+    table_rows = _class_table_rows(core, objects)
+    if table_rows is None:
+        return None
+    made = _walked_lines(core, objects, table_rows, merge)
+    if made is None:
+        return None
+    lines = d, nd, no, *made
+    if again:
+        _REPEATED_LINES[0] = seen, n, tables, entries, lines
+    else:
+        known["flat_dem"] = merge, weakref.ref(circuit, _forget_repeated)
+    return _model_of_lines(*lines)
+
+
+def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | tuple | DetectorErrorModel:
     """
     _compile(circuit), the one of the call before when that was on the same circuit held as a store,
     with the same blocks and params (compared with copies of them, as for the frame samplers' cache).
@@ -7892,14 +8286,26 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
     entry = _SHARED_COMPILE[0]
     if entry is not None and entry[1] == backward and entry[0].same_circuits([circuit]):
         return entry[2]
+    if backward and merge is not None:
+        # count() would write out every round. On a text, even reading folded would
+        # parse the text a second time, losing the numeric lookbacks the object holds.
+        unread = store.unread
+        model = _kept_model(circuit, store, merge, unread)
+        if model is not None:
+            return model
+        if unread is not None or (store.folded or store.short is not None) and not store.open_loops and _folds(store, circuit.dimension):
+            model = _repeated_model(circuit, merge, unread)
+            if model is not None:
+                return model
     # The store only grows by appending blocks. len(store) would materialize its arrays
     # even on the first call, where neither they nor the responses need to be retained.
     if not program._seen_again(_LAST_COMPILE, circuit, store.count()):
-        if backward and merge is not None and store._cache is None and store.count() <= program._SMALL_ID_SCAN:
+        compiled = None
+        if backward and merge is not None and store._cache is None:
             compiled = _store_compiled(store, circuit, circuit.num_qudits, circuit.dimension, merge)
-            if compiled is not None:
+            if compiled:
                 return compiled
-        return _compile(circuit, backward)
+        return _compile(circuit, backward, refused=compiled is False)
     before = _random_states()
     snapshot = program._FrameCache.snapshot_before([circuit])
     compiled = _compile(circuit, backward)
@@ -10841,7 +11247,7 @@ def _projective_points(d: int, k: int):
 
 
 # ------------------------------------------------------------ generator lines
-@dataclass
+@_as_dataclass(**_LINE_MODEL_FACTORIES)
 class GeneratorLineModel(DetectorErrorModel):
     """
     The result of `DetectorErrorModel.to_generator_lines`: one line per basis vector of each mechanism.
@@ -10866,7 +11272,30 @@ class GeneratorLineModel(DetectorErrorModel):
             `merge_lines` empties it, since a merged line has several sources.
     """
 
-    line_mechanism: list = field(default_factory=list)
+    if TYPE_CHECKING:
+        line_mechanism: list = field(default_factory=list)
+    else:
+        line_mechanism: list
+
+    def __init__(self, dimension: int, num_detectors: int = 0, num_observables: int = 0, mechanisms: list = _FACTORY,
+                 detector_labels: list = _FACTORY, observable_labels: list = _FACTORY, approximate: bool = False,
+                 line_mechanism: list = _FACTORY):
+        self.dimension = dimension
+        self.num_detectors = num_detectors
+        self.num_observables = num_observables
+        self.mechanisms = [] if mechanisms is _FACTORY else mechanisms
+        self.detector_labels = [] if detector_labels is _FACTORY else detector_labels
+        self.observable_labels = [] if observable_labels is _FACTORY else observable_labels
+        self.approximate = approximate
+        self.line_mechanism = [] if line_mechanism is _FACTORY else line_mechanism
+        self.__post_init__()
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("GeneratorLineModel", ("dimension", "num_detectors", "num_observables", "mechanisms",
+                              "detector_labels", "observable_labels", "approximate", "line_mechanism"), generated=True)
+    __eq__ = _dataclass_eq("GeneratorLineModel", ("dimension", "num_detectors", "num_observables", "mechanisms",
+                              "detector_labels", "observable_labels", "approximate", "line_mechanism"))
 
     _approximated_by = "to_generator_lines"
 
@@ -11560,3 +11989,8 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     n_lines, n_entries, approximate = whole_tuple(_generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
                                                                          line_mech, lptr, ltgt, lval))
     return (line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries], bool(approximate))
+
+
+# The first sampler would spend most of its time on this import. It is the last line because that module imports this one, and
+# it imports the module and not a name of it, for a program that imports that module first.
+from . import _dem_event_sampler  # noqa: E402

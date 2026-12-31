@@ -1,6 +1,7 @@
 // The lock of an object that lives longer than a call and that a thread can hold without the GIL.
 #pragma once
 
+#include <atomic>
 #include <mutex>
 
 #ifndef _WIN32
@@ -78,6 +79,29 @@ private:
     std::mutex at_;
     ForkLock *before_ = nullptr, *after_ = nullptr;
 #endif
+};
+
+// Runs the first `make` that it is given and no other, as a std::call_once. When `make` throws, the next call runs its own.
+//
+// A std::once_flag won't do for a thread without the GIL. In libc++, the C++ library of macOS, a flag that another thread
+// had taken at a fork stays taken in the child, whose next call on it waits forever. All flags also share one lock there,
+// which the child can find held. So each object has a lock of its own here. `Mutex` is a ForkLock, whose rules hold for
+// `make`, or a std::mutex for an object of one call alone, which no child sees.
+template <class Mutex = ForkLock>
+class Once {
+public:
+    template <class Make>
+    void call(Make&& make) {
+        if (done_.load(std::memory_order_acquire)) return;
+        const std::lock_guard<Mutex> guard(at_);
+        if (done_.load(std::memory_order_relaxed)) return;
+        make();
+        done_.store(true, std::memory_order_release);
+    }
+
+private:
+    Mutex at_;
+    std::atomic<bool> done_{false};
 };
 
 }  // namespace sdim_native

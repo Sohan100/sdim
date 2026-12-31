@@ -10,6 +10,7 @@
 #include "numpy_out.hpp"
 #include "poisson_lanes.hpp"
 #include "poisson_sparse.hpp"
+#include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -412,15 +413,16 @@ public:
     // With arrays of its own.
     EventRows(EventArrays&& own, nb::object slow_counts, int64_t shots, int64_t stride, uint64_t start, uint64_t gamma,
               uint64_t stream, uint64_t q, uint64_t nprime, int64_t per_word)
-        : own_(std::move(own)), parts_(std::move(own_.later)), n_blocks_(static_cast<int64_t>(own_.n_blocks())),
-          at_{own_.blocks.data(), own_.cells.get(), own_.counts.data(), own_.guide.data(),
-              q == 2 ? own_.short_entries.data() : own_.entries.get(),
-              q == 2 ? static_cast<const void*>(own_.entry.get()) : own_.wide_entry.get(), own_.choice.data(), nullptr,
-              nullptr, own_.mean.get()},
-          n_entries_(static_cast<int64_t>(own_.n_entries)), slow_counts_(std::move(slow_counts)), shots_(shots),
+        : own_(std::move(own)), parts_(std::move(own_.later)), n_blocks_(static_cast<int64_t>(own_.view().n_blocks())),
+          at_{own_.view().blocks.data(), own_.view().cells.get(), own_.view().counts.data(), own_.view().guide.data(),
+              q == 2 ? own_.view().short_entries.data() : own_.view().entries.get(),
+              q == 2 ? static_cast<const void*>(own_.view().entry.get()) : own_.view().wide_entry.get(), own_.view().choice.data(), nullptr,
+              nullptr, own_.view().mean.get()},
+          n_entries_(static_cast<int64_t>(own_.view().n_entries)), slow_counts_(std::move(slow_counts)), shots_(shots),
           stride_(stride), start_(start), gamma_(gamma), stream_(stream), q_(q), nprime_(nprime), per_word_(per_word) {
+        events_ = sum_events();
         wide_ = q != 2;
-        ready_ = !own_.guide.empty() || n_blocks_ == 0;
+        ready_ = !own_.view().guide.empty() || n_blocks_ == 0;
     }
 
     EventRows(Table blocks, Cells cells, Array<uint64_t> counts, Array<int32_t> guide, Array<int64_t> entries,
@@ -449,6 +451,8 @@ public:
         if (shots < 1 || shots > 1024 || (shots & (shots - 1)) != 0 || stride < 1 || stride > INT64_MAX / shots) {
             throw std::invalid_argument("shots must be a power of two up to 1024, and stride positive and not too large");
         }
+        // The external mean needs a row for every block before sum_events can read it.
+        events_ = sum_events();
         ready_ = guide.shape(0) != 0 || blocks.shape(0) == 0;
     }
 
@@ -522,7 +526,7 @@ public:
             Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64))) {
             return nb::none();
         }
-        const auto item = nb::cast<int64_t>(dtype.attr("itemsize"));
+        const int64_t item = dtype.ptr() == np.u8 ? 1 : dtype.ptr() == np.i64 ? 8 : nb::cast<int64_t>(dtype.attr("itemsize"));
         if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item || (packed && item != 1)) {
             return nb::none();
         }
@@ -562,16 +566,21 @@ public:
             throw std::invalid_argument("the type does not hold the residues");
         }
         const bool marks = way ? way == 1 : marks_pay();
-        // The buffers of a thread stay from call to call, since new pages for them cost more than a small call.
-        static thread_local SparseOut out;
+        // The buffers of a thread stay from call to call, since new pages for them cost more than a small call. A count
+        // callback or a NumPy allocation can enter sparse again on this thread, so each call holds buffers of its own.
+        struct Scratch : SparseOut {
+            void trim() {
+                if (bytes() > kSparseBytes) *this = Scratch{};
+            }
+        };
+        ScratchLease<Scratch> held;
+        SparseOut& out = *held;
         out.clear();
         out.counts.reserve(static_cast<size_t>(n));
         if (n > 0) {
             sparse_shots(first, n, detectors, detectors + observables, marks, isa, out);
         }
-        nb::object made = sparse_arrays(out, n, dtype, item, observables);
-        if (out.bytes() > kSparseBytes) out = SparseOut();
-        return made;
+        return sparse_arrays(out, n, dtype, item, observables);
     }
 
     int64_t dimension() const override { return static_cast<int64_t>(q_); }
@@ -1008,7 +1017,7 @@ private:
     SparseOut kept_sparse_;
     std::vector<int64_t> kept_offsets_;
     int64_t kept_sparse_tile_ = kNoTile, kept_detectors_ = 0;
-    double events_ = sum_events();
+    double events_ = 0;
     int64_t quick_tiles_ = 0;   // the tiles that calls took without count tables
     int64_t begun_tile_ = -1;   // the last tile of which a few shots were drawn alone
 };

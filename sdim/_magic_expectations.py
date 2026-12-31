@@ -46,7 +46,7 @@ import numpy as np
 
 from .circuit import Circuit, _own_operations
 from .circuit_io import Snapshot
-from .dem import _gc_paused
+from ._gc import while_paused
 from ._magic_decisions import _random_targets
 from .magic import (MagicCircuitError, _analyze, _build_model, _expand, _law_chain, _seen_rows, _target_name,
                     _true_kappa, to_dem)
@@ -783,9 +783,11 @@ def expectation_model(circuit: Circuit, expectations=None) -> ExpectationModel:
     circuit = one_added_up(circuit)
     if not isinstance(circuit, Circuit):
         raise TypeError(f"expectation_model takes an sdim Circuit, not {type(circuit).__name__}")
-    with _gc_paused():
+    def build():
         plain, decl = _declarations(circuit, expectations)
         kept = Snapshot(plain)
         out = ExpectationModel(plain, decl)
         out._source = kept                      # `to_dem` reads the circuit again
         return out
+
+    return while_paused(build)

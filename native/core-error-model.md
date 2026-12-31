@@ -37,6 +37,10 @@ entries or the walk more than 2^24 steps, which a loop that never repeats would 
 Comparing states reads every map and every record back to the last one that waits, after every round. The walk counts that, and
 when it is far more than the walk's own steps and set entries it stops looking and walks the rounds.
 
+Where the body of a loop names fewer qudits than the circuit has, a comparison reads only the maps of those. The rounds don't
+change the others. If one of the others names a detector, which the walk looks up once for each loop, two states are equal only if
+no detector lies between them. Where all gates of a circuit name far fewer qudits than it has, nothing goes over the rest.
+
 The walk and `unroll()` run without the GIL. The walk and the writing out of its gates ask for pending signals every few
 milliseconds, so Ctrl+C stops them. Merging them into lines afterwards, in `model_columns_of_rows` as for `from_circuit`, does not
 ask, and a signal that comes then is heard when the model is made.
@@ -44,6 +48,41 @@ ask, and a signal that comes then is heard when the model is made.
 `FoldedErrorModel` keeps the walk in that form, and `unroll()` writes it out. What it keeps are noise gates with their responses,
 not lines: a line can merge gates of different rounds, and one that names only observables merges all of them. `unroll()` raises a
 ValueError for more than 2^25 detectors and observables or 2^27 operations.
+
+## Lines written out when they are read
+
+`DetectorErrorModel.from_circuit` runs this walk itself (`_repeated_model` in `sdim/dem.py`) for a circuit that still has its
+loops, and for a text that nobody has read into instructions. The dimension has to be prime. If the walk found a block, the
+model holds the walk instead of its lines. `FoldedLines` in `sdim/_model_store.py` has the walk, and a `ModelStore` made by
+`ModelStore.folded` has no arrays until one of them is read. The first read calls `columns`, which gives the lines in the order
+of the circuit. Without a block the lines are written out in the call.
+
+- The walk makes all checks, so an error comes in the call. The call also refuses what `columns` would refuse later, more than
+  2^27 operations or 2^25 detectors and observables, and leaves such a circuit to the way without folding.
+- The walk holds its own circuit object, and a change of the circuit makes a new object. Later edits of the circuit or its
+  params therefore don't reach the model. Labels are copied in the call.
+- The arrays go into the store only when all of them are there. A read that Ctrl+C or missing memory stops leaves the walk in
+  place for the next read. Threads that read at the same time get the same arrays.
+- A second call on the same circuit keeps the walk for the calls after it. The first call keeps nothing. A later call takes the
+  kept walk only if the store of the circuit has not changed, and if every table still has the same keys and values. It checks
+  that before it reads anything else (`_kept_model`).
+
+Circuits with labels or with noise tables of class keys take this way too from 6,144 calls on, loops written out. Below that
+the modules that read these params take longer to load than the walk saves. The object that a circuit keeps for its samplers
+has no labels, so a call for a circuit with labels makes one of its own, up to the call that keeps the walk.
+
+These go the way without folding:
+
+- a short circuit without a loop of 8 rounds or more, as no loop of it can fold
+- a built circuit whose loops save fewer than 128 calls, since the walk and the later writing have a fixed cost
+- a built circuit whose loops save fewer than 8 calls for each entry of its params, such as one with a label or a rate of its own
+  for each gate in front of a loop. The walk reads each entry in Python, and that would take longer than the loops save.
+- a table of Pauli keys or a `prob_dist`, as a `ModelStore` can't hold its mechanism
+- a label that is not a `str`
+- a detector text that is no plain sum of records, such as `rec[-1]*2`, or has a factor of 0 mod q, since its loops are walked
+  round by round
+- a circuit whose instructions somebody has read, since the caller can change their params in place
+- everything under "Left to `from_circuit`" below
 
 ## Lines of a folded model
 

@@ -17,6 +17,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -1201,6 +1202,12 @@ NB_MODULE(_native, m) {
 
     m.def("best_isa", [] { return std::string(sdim_native::isa_name(sdim_native::best_isa())); },
           "The instruction set the kernels use by default on this CPU.");
+    // best_isa, or None if SDIM_NATIVE_ISA is set. os.environ writes the variables of the process, and reading them here is faster.
+    m.def("default_isa", []() -> nb::object {
+        if (std::getenv("SDIM_NATIVE_ISA") != nullptr) return nb::none();
+        const std::string_view name = sdim_native::isa_name(sdim_native::best_isa());
+        return nb::str(name.data(), name.size());
+    });
 
     m.def("supported_isas", [] {
         std::vector<std::string> out;

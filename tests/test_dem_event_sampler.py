@@ -180,6 +180,7 @@ def test_threads_do_not_change_the_rows(q, monkeypatch):
     want = _expected(dem, 6, 50_000)
     from sdim import _poisson_kernel
     monkeypatch.setattr(_poisson_kernel, "_SERIAL_NS", 0)
+    monkeypatch.setattr("sdim._poisson_plan.SERIAL_NS", 0)
     monkeypatch.setattr(_poisson_kernel, "_THREAD_NS", 1)
     monkeypatch.setattr(_poisson_kernel, "thread_count", lambda: 4)
     sampler = dem.compile_sampler(6, "auto")
