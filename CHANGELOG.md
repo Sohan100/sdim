@@ -1366,8 +1366,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The first call of `Program.sample_measurements` on a circuit with `REPEAT` blocks writes the gates and the noise of a block once and copies them for the other rounds. On a surface code of distance 21 it takes about 0.6 ms less. The rows are the same.
 - The first `Program.sample_measurements` of a new process takes about 10 to 33 % less time for up to 64 shots with the C++ extension. On one core of
   a Xeon the first shot of a rotated surface code takes 0.43 ms instead of 0.58 at d = 7, and 1.30 ms instead of 1.81 at d = 15. Some set-up
-  and memory that it no longer needs waits for later calls. The second call can take 0.06 ms more, and the call that makes the table for
+  and memory that it no longer needs waits for later calls. The second call can take up to 0.08 ms more, and the call that makes the table for
   the later ones up to 0.3 ms more at d = 21. All calls together take less time. The rows are the same.
+- The first `Program.simulate(1)` of a circuit without noise from Stim's text takes about 0.3 to 0.7 times as long with the C++ extension when
+  the text has a Y, a square root of X or Y or another gate that sdim writes as several. The second and third call take as long as before.
+  The outcomes are the same.
 - The first `Program.sample_measurements` of large circuits without noise at q = 2 takes less time where the search for relations ends
   with thousands of open sums, about 15 to 35 % on most of the circuits tried. How much depends on where the compiler puts the loops.
   The relations and the rows are the same.

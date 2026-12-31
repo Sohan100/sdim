@@ -3,6 +3,8 @@
 #include "core_engines.hpp"
 #include "core_errors.hpp"
 #include "circuit_store.hpp"
+#include "column_shot.hpp"
+#include "cpu.hpp"
 #include "flows.hpp"
 #include "time_reverse.hpp"
 #include "frame_small.hpp"
@@ -57,6 +59,7 @@ struct Handle {
     mutable I64 noiseless = 0, forms_at = 4;
     mutable nb::object forms;
     mutable std::shared_ptr<std::vector<I64>> measured;     // CoreRecords::measured, once there are forms
+    mutable std::shared_ptr<const FlatOps> ops;             // what a shot on columns reads, until there are forms
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
@@ -67,6 +70,7 @@ struct Handle {
         forms_at = 4;
         forms.reset();
         measured.reset();
+        ops.reset();
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
         std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
         return *core;
@@ -304,6 +308,30 @@ bool worth_arrays(const CircuitCore& core, I64 left_out, I64 times) {
     return operations <= I64{1} << 20 && operations <= times * (operations - left_out);
 }
 
+// Whether a noiseless shot runs on columns of values, as sdim._symbol_run does below the same number of qudits. Symbols are faster for
+// many rounds, of which they run a few.
+bool on_columns(const CircuitCore& core) {
+    return core.dimension() == 2 && core.qudits() > 0 && core.qudits() < 256 && core.totals().operations <= 12 * core.word_count();
+}
+
+// Whether the operations that such a shot has read are worth their memory until the next one.
+bool worth_operations(const FlatOps& ops) { return ops.count <= I64{1} << 20; }
+
+// The records of that shot, or false for a circuit that it can't run. `ops` are the operations that an earlier shot has read, or null.
+bool column_records(const CircuitCore& core, Isa isa, SymbolDraws& draws, std::shared_ptr<const FlatOps>& ops, CoreRecords& out) {
+    if (!ops) {
+        auto made = std::make_shared<FlatOps>();
+        if (!made->read(core)) return false;
+        if (made->n > kSmallColumns) made->live = column_liveness(*made);
+        ops = std::move(made);
+    }
+    ColumnDraw draw{[](void* from) { return static_cast<int>(static_cast<SymbolDraws*>(from)->next()); }, &draws};
+    out.values.reserve(static_cast<std::size_t>(ops->measurements));
+    out.deterministic.reserve(static_cast<std::size_t>(ops->measurements));
+    column_shot(*ops, ops->live.data(), isa, has_fast_pext(), draw, out.values, out.deterministic);
+    return true;
+}
+
 // The CoreRecords of the same shot, with the flags. None also for a circuit with noise.
 nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
@@ -320,9 +348,11 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
         return nb::cast(std::move(out), nb::rv_policy::move);
     }
     bool done = false;
+    std::shared_ptr<const FlatOps> ops = self.ops;
     without_gil([&] {
-        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         SymbolDraws draws(static_cast<std::uint32_t>(core.dimension()), seed, 0);
+        if (on_columns(core) && (done = column_records(core, isa, draws, ops, out))) return;
+        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         MarkedDraws source(draws, out.deterministic);
         std::vector<std::uint32_t> values;
         done = core_records(core, isa, source, values, out.left_out);
@@ -331,6 +361,8 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     if (!done) return nb::none();
     if (out.values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
     ++self.noiseless;
+    // While other threads ran, the circuit may have changed or got its forms.
+    if (ops && self.core == out.core && !self.forms.is_valid() && worth_operations(*ops)) self.ops = std::move(ops);
     if (!worth_arrays(core, out.left_out, 8)) self.forms_at = 0;
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
@@ -844,6 +876,7 @@ void bind_circuit_core(nb::module_& m) {
         .def("keep_forms", [](const Handle& h, nb::object forms, I64 next) {
             h.forms = forms.is_none() ? nb::object() : std::move(forms);
             h.forms_at = next;
+            if (h.forms.is_valid()) h.ops.reset();
         }, nb::arg("forms").none(), nb::arg("next"))
         .def("worth_arrays", [](const Handle& h, I64 left_out) { return worth_arrays(*h.core, left_out, 2); })
         .def("pauli_string", [](const Handle& self, HeldArray<std::uint8_t> state, bool inverse, bool letters, const char* isa) {
