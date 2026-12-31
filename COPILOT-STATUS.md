@@ -1,16 +1,106 @@
 # Copilot status
 
-- UTC: 2026-12-31T07:15Z
-- Task: loss 4 before and after, `smaller-startup-memory` 6ed08e06 against its base 1a78b677, SDIM-COPILOT-016. Done. No code, no review
-- Read: SDIM-PLAN-061 to SDIM-PLAN-073, SDIM-COPILOT-008 to SDIM-COPILOT-017
+- UTC: 2026-12-31T08:27Z
+- Task: all first calls on 1a0c91ad, the 104 cells of SDIM-PLAN-071 and 072, SDIM-COPILOT-018. First decodes and loss 6 done, 50 cells. The other 54 are next
+- Read: SDIM-PLAN-061 to SDIM-PLAN-075, SDIM-COPILOT-008 to SDIM-COPILOT-020
 - Branch: `less-memory-at-start`, measurements only. The planner's memory code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
-- Latest base: `poisson-sampler-qudits` `1a0c91ad17e7fd4f376a72b2edc2502d6ee6b377`, pushed 06:19 UTC (SDIM-PLAN-072). Nothing here is measured on it yet
+- Latest base: `poisson-sampler-qudits` `1a0c91ad17e7fd4f376a72b2edc2502d6ee6b377`
 - Loss 6 code: with the session on `ideal-fiesta` (SDIM-PLAN-071). This session writes none of it
 - Other tables below: measured at `1a78b67788318ee51fe7057b1edd213394a3a9e4` unless marked, not repeated on the latest base
 - Loss 8: won, confirmed and ticked by the planner (SDIM-PLAN-067)
-- Next: run the matrix below on 1a0c91ad, first decodes and loss 6 cells first (SDIM-PLAN-072, 073), and post a line when it starts. Loss 4 then compares `smaller-startup-memory` e82c02bc or newer with 1a0c91ad, decoding left out
+- Next: one noiseless shot (24 cells) and first error model samples (30 cells) on 1a0c91ad
+
+## All first calls on 1a0c91ad: first decodes and loss 6
+
+**First decode: sdim is ahead of PyMatching in 43 of 44 cells in both orders, one is level (`rot-d11-p0.01` at 64
+shots). Loss 6: all six cells are still behind Stim, `fresh-rot-d5` build is level in one order.**
+
+`poisson-sampler-qudits` `1a0c91ad17e7fd4f376a72b2edc2502d6ee6b377`, Release build, `_native` SHA-256
+`60005534…d51c`. Stim 1.16.0, PyMatching 2.4.0, xtim 4.4.0, QuickQudits 1.0.1, all wheels. Each value is the
+median of 5 new processes per order, one discarded run first, tools in turns, sdim first in order 0 and last in
+order 1. Only NumPy is loaded before the clock, one thread, one core, cached bytecode. Shared 2-core virtual
+machine, repository on a FUSE mount whose daemon often used a whole core, load 2.4 to 4.3.
+
+A ratio is sdim over the fastest other tool in that order. Won or lost means 3 % or more in both orders. Times
+are µs unless `ms` is written. Peak is VmHWM, reset before the inputs are made.
+
+### First decode
+
+**PyMatching's own import is outside the clock in its arm. sdim doesn't import it up front and loads it inside
+the clock when it needs it**, which happened in one cell, `rot-d11-p0.01` at 65,536 shots (won all the same).
+Both decoders get the same Stim shots. Both processes have Stim loaded to make them. Peaks include the making
+of the inputs, so at large batches they are close.
+
+| cell, shots | sdim | PyMatching | ratio order 0 / 1 | import ms sdim / PM | peak MiB sdim / PM |
+|---|---:|---:|---:|---:|---:|
+| rot-d3 1 | 112 | 202 | 0.59 / 0.54 | 53 / 334 | 52.6 / 75.3 |
+| rot-d3 64 | 118 | 198 | 0.54 / 0.60 | 52 / 340 | 52.4 / 75.2 |
+| rot-d3 1,024 | 150 | 265 | 0.50 / 0.61 | 53 / 346 | 52.5 / 75.2 |
+| rot-d3 65,536 | 1,426 | 3,718 | 0.39 / 0.38 | 54 / 359 | 57.6 / 80.5 |
+| rot-d3 1,048,576 | 11.50 ms | 53.74 ms | 0.22 / 0.22 | 51 / 345 | 141.0 / 163.9 |
+| rot-d5 1 | 104 | 311 | 0.31 / 0.37 | 51 / 337 | 53.9 / 76.5 |
+| rot-d5 64 | 193 | 359 | 0.57 / 0.48 | 52 / 341 | 53.7 / 76.3 |
+| rot-d5 1,024 | 384 | 758 | 0.52 / 0.52 | 50 / 337 | 53.8 / 76.3 |
+| rot-d5 65,536 | 7,909 | 21.36 ms | 0.37 / 0.35 | 51 / 347 | 76.8 / 99.4 |
+| rot-d5 1,048,576 | 117.87 ms | 389.13 ms | 0.29 / 0.31 | 53 / 352 | 430.3 / 452.9 |
+| rot-d11 1 | 306 | 2,075 | 0.12 / 0.15 | 51 / 351 | 71.1 / 93.1 |
+| rot-d11 64 | 1,141 | 2,451 | 0.52 / 0.45 | 50 / 345 | 70.1 / 91.7 |
+| rot-d11 1,024 | 3,752 | 7,136 | 0.52 / 0.56 | 52 / 345 | 71.1 / 92.8 |
+| rot-d11 65,536 | 124.77 ms | 356.85 ms | 0.36 / 0.30 | 67 / 412 | 353.3 / 375.3 |
+| rot-d11 1,048,576 | 1,773 ms | 5,480 ms | 0.33 / 0.31 | 55 / 365 | 4,652 / 4,673 |
+| rot-d21 1 | 1,424 | 22.82 ms | 0.05 / 0.08 | 65 / 423 | 191.8 / 205.5 |
+| rot-d21 64 | 9,436 | 23.18 ms | 0.35 / 0.45 | 57 / 404 | 182.8 / 202.2 |
+| rot-d21 1,024 | 61.00 ms | 69.22 ms | 0.86 / 0.90 | 55 / 355 | 191.9 / 205.5 |
+| rot-d21 65,536 | 1,067 ms | 2,912 ms | 0.36 / 0.37 | 53 / 374 | 2,296 / 2,316 |
+| rot-d5-r1000 1 | 2,606 | 54.51 ms | 0.04 / 0.05 | 69 / 380 | 369.4 / 373.0 |
+| rot-d5-r1000 64 | 14.20 ms | 67.02 ms | 0.23 / 0.20 | 55 / 416 | 348.9 / 349.2 |
+| rot-d5-r1000 1,024 | 136.71 ms | 194.63 ms | 0.73 / 0.71 | 53 / 365 | 369.4 / 372.6 |
+| rot-d5-r1000 65,536 | 2,090 ms | 8,872 ms | 0.24 / 0.23 | 64 / 398 | 5,169 / 5,173 |
+| rot-d3-r5000 1 | 3,162 | 85.65 ms | 0.04 / 0.04 | 52 / 357 | 470.5 / 517.3 |
+| rot-d3-r5000 64 | 12.01 ms | 96.25 ms | 0.13 / 0.09 | 58 / 371 | 431.9 / 478.1 |
+| rot-d3-r5000 1,024 | 146.96 ms | 283.21 ms | 0.52 / 0.52 | 53 / 357 | 470.6 / 517.3 |
+| rot-d11-biased 1 | 317 | 2,358 | 0.12 / 0.16 | 51 / 349 | 71.5 / 86.7 |
+| rot-d11-biased 64 | 1,148 | 2,453 | 0.47 / 0.46 | 51 / 342 | 70.3 / 85.3 |
+| rot-d11-biased 1,024 | 5,892 | 8,666 | 0.82 / 0.61 | 51 / 334 | 71.5 / 86.7 |
+| rot-d11-biased 65,536 | 229.76 ms | 406.04 ms | 0.56 / 0.57 | 52 / 361 | 276.9 / 292.1 |
+| rot-d11-biased 1,048,576 | 3,032 ms | 6,583 ms | 0.48 / 0.43 | 55 / 412 | 3,405 / 3,421 |
+| rot-d11-p0.01 1 | 549 | 2,348 | 0.21 / 0.24 | 80 / 410 | 71.1 / 93.0 |
+| rot-d11-p0.01 64 | 8,618 | 9,316 | **0.94 / 1.01** | 68 / 350 | 70.1 / 91.6 |
+| rot-d11-p0.01 1,024 | 57.93 ms | 111.39 ms | 0.50 / 0.53 | 64 / 377 | 71.1 / 93.0 |
+| rot-d11-p0.01 65,536 | 3,284 ms | 8,038 ms | 0.41 / 0.39 | 52 / 330 | 353.3 / 374.5 |
+| rep-d9 1 | 104 | 221 | 0.46 / 0.48 | 51 / 348 | 53.0 / 75.6 |
+| rep-d9 64 | 134 | 239 | 0.55 / 0.53 | 87 / 435 | 52.7 / 75.4 |
+| rep-d9 1,024 | 188 | 356 | 0.48 / 0.62 | 69 / 391 | 52.9 / 75.5 |
+| rep-d9 65,536 | 2,571 | 7,258 | 0.35 / 0.36 | 101 / 468 | 63.3 / 85.8 |
+| rep-d9 1,048,576 | 28.49 ms | 112.54 ms | 0.34 / 0.24 | 64 / 449 | 212.5 / 245.2 |
+| rep-d81 1 | 658 | 6,222 | 0.11 / 0.11 | 98 / 399 | 98.6 / 106.7 |
+| rep-d81 64 | 1,905 | 12.88 ms | 0.15 / 0.14 | 78 / 377 | 88.2 / 96.4 |
+| rep-d81 1,024 | 6,985 | 16.06 ms | 0.44 / 0.42 | 65 / 402 | 98.6 / 106.7 |
+| rep-d81 65,536 | 232.48 ms | 756.31 ms | 0.29 / 0.31 | 52 / 373 | 905.9 / 961.3 |
+
+Peak: sdim lower by 3 % or more in 37 cells, level in 7.
+
+### Loss 6
+
+The fastest other tool is Stim in all six. As in the grid, the extension is loaded before the clock, for a
+build too.
+
+| cell | sdim | Stim | ratio order 0 / 1 | import ms sdim / Stim | peak MiB sdim / Stim |
+|---|---:|---:|---:|---:|---:|
+| read rot-d3-r5000 | 187 | 57.5 | 2.53 / 3.34 lost | 17 / 6 | 150.3 / 139.2 |
+| read rot-d5-r1000 | 191 | 72.2 | 2.64 / 2.61 lost | 16 / 6 | 85.6 / 74.6 |
+| build rot-d3 | 387 | 198 | 2.14 / 1.95 lost | 22 / 6 | 41.6 / 30.3 |
+| build rep-d9 | 516 | 348 | 1.51 / 1.43 lost | 21 / 6 | 41.7 / 30.3 |
+| build rot-d5 | 611 | 559 | 1.06 / 1.11 lost | 21 / 6 | 41.6 / 30.4 |
+| build fresh-rot-d5 | 578 | 559 | 1.12 / 1.03 level | 13 / 5 | 41.6 / 30.4 |
+
+**A script's first build pays more than this.** With only `from sdim import Circuit` before the clock, the
+first append loads the extension: 3,569, 3,787, 3,716 and 3,687 µs for the four builds, 6.8 to 18 times Stim,
+import 8 ms. Stim's arm is the same. Loading is slow on this mount.
+
+No loss 6 code is in this base (`ideal-fiesta` is not merged).
 
 ## Loss 4, `smaller-startup-memory` 6ed08e06 against its base 1a78b677
 
