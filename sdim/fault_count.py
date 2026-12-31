@@ -175,6 +175,7 @@ import threading
 from typing import NamedTuple
 
 import numpy as np
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 
 from . import _backend
 from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
@@ -186,7 +187,6 @@ from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLE
 from ._arrays import same_array
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from ._signals import whole_tuple
-from ._tasks import _stream_key
 
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
 # own children the words 0, 1, 2, ..., so only its child number 1178029652 would get the same key.
@@ -1067,14 +1067,6 @@ def _fault_count_seed(seed: np.random.SeedSequence, attempt: int = 0) -> np.rand
     return np.random.SeedSequence(entropy=seed.entropy, spawn_key=key, pool_size=seed.pool_size)
 
 
-def _fault_count_stream(seed, attempt: int = 0, ahead: int = 0) -> _BlockStream:
-    """The stream of `_fault_count_seed` for a SeedSequence, or for the one that an int >= 0 makes, without making it."""
-    if type(seed) is not int:
-        return _BlockStream(_fault_count_seed(seed, attempt), ahead=ahead)
-    key = (_FAULT_COUNT_SPAWN_WORD, attempt) if attempt else (_FAULT_COUNT_SPAWN_WORD,)
-    return _BlockStream._keyed(_stream_key(seed, *key), ahead)
-
-
 def _batch_blocks(n_chunks: int, n_threads: int, per: int) -> int:
     """
     How many blocks of 256 shots one task takes, for a call of n_chunks blocks with `per` fired mechanisms per shot.
@@ -1146,7 +1138,7 @@ class _FaultCountDraws:
     one pass over the packed arrays for it.
     """
 
-    def __init__(self, dimension, num_detectors, num_observables, flat, seed: np.random.SeedSequence | int,
+    def __init__(self, dimension, num_detectors, num_observables, flat, seed: np.random.SeedSequence,
                  dtype=np.int64, num_coefficients=None):
         # A model without mechanisms samples zeros whatever its dimension, as `sample` does, so the
         # dimension is converted only when there are mechanisms (`_sampler_arrays` has checked it then).
@@ -1392,7 +1384,7 @@ class _FaultCountDraws:
             def draw():
                 plan = self._plan_for(k)
                 if self._stream is None:
-                    self._stream = _fault_count_stream(self._seed, ahead=64)
+                    self._stream = _BlockStream(_fault_count_seed(self._seed), ahead=64)
                 if self._blocks is None:
                     prob, counted, always, _, _ = self._counted()
                     _, (_, _, _, info, _, always_off, pack, d, thresh, nprime, *tables) = arrays
@@ -1471,7 +1463,7 @@ class _FaultCountDraws:
                 if attempt not in retry:
                     stream = self._retry_streams.get(attempt)
                     if stream is None:
-                        stream = self._retry_streams[attempt] = _fault_count_stream(self._seed, attempt)
+                        stream = self._retry_streams[attempt] = _BlockStream(_fault_count_seed(self._seed, attempt))
                     retry[attempt] = np.ascontiguousarray(stream.states(first_block, 2 * n_chunks)[0::2])
                 return retry[attempt]
 

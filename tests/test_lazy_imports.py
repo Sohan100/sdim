@@ -773,7 +773,8 @@ def test_shots_without_a_seed_do_not_load_numpy_random(monkeypatch, switches, me
         "from sdim import _backend",
         "print(_backend._native() is None)",
     ]))
-    # sdim.dem loads numpy.random in a process that has Program, and without the extension the start loads it.
+    # sdim.dem loads numpy.random itself, for the draws of a DetectorErrorModel, and without the extension the
+    # frame sampler draws with it too.
     assert lines[:2] == [str(method == "dem" or lines[2] == "True"), "True"]
 
 
@@ -805,108 +806,6 @@ def test_the_start_leaves_numpy_random_unloaded():
         "from sdim.stim_io import from_stim",
         "print('numpy.random' in sys.modules)",
     ])) == ["False"]
-
-
-# An error model needs numpy.random only for a seed that is no int, and none of the modules of a shot.
-_SHOT_MODULES = ("sdim._composite_records", "sdim._form_shots", "sdim._frame_forward", "sdim._measurement_records",
-                 "sdim._pauli_run", "sdim._symbol_run", "sdim.tableau.tableau_runner")
-_MODEL = "\n".join([
-    "import sys",
-    "from sdim import Circuit",
-    "from sdim.dem import DetectorErrorModel, _SAMPLE_CHUNK",
-    "import numpy as np",
-    f"shot_modules = {_SHOT_MODULES!r}",
-    "c = Circuit(2, 3)",
-    "c.add_gate('N1', [0, 1], prob=0.2, noise_channel='d')",
-    "c.add_gate('M', [0, 1])",
-    "c.add_gate('DETECTOR', expr='rec[-1]')",
-    "c.add_gate('DETECTOR', expr='rec[-2]')",
-    "model = DetectorErrorModel.from_circuit(c)",
-])
-
-
-@pytest.mark.skipif(_numpy_loads_random() or _without_extension(), reason="the start loads numpy.random")
-@pytest.mark.parametrize("seed", ["None", "5", "1 << 100", "1 << 200"])
-def test_an_error_model_and_its_first_rows_load_neither_numpy_random_nor_the_modules_of_a_shot(seed):
-    assert _run("\n".join([
-        _MODEL,
-        f"model.sample(100, seed={seed})",
-        f"sampler = model.compile_sampler(seed={seed})",
-        "sampler.sample(100)",
-        "sampler.sample_with_fault_count(1, 10)",
-        "DetectorErrorModel.from_circuit(c)",
-        "print([m for m in shot_modules if m in sys.modules], 'numpy.random' in sys.modules)",
-    ])) == ["[] False"]
-
-
-@pytest.mark.skipif(_without_extension(), reason="needs the extension")
-def test_the_first_rows_of_an_error_model_load_only_the_modules_of_their_sampler():
-    lines = _run("\n".join([_MODEL, "before = set(sys.modules)", "model.sample(1, seed=5)",
-                            "print(*sorted(set(sys.modules) - before))"]))
-    assert lines == ["sdim._dem_event_sampler sdim._poisson_kernel sdim._poisson_rows"]
-
-
-@pytest.mark.parametrize("statement", [
-    "from sdim import Program", "import sdim; sdim.Program", "import sdim.magic", "from sdim.program import Program",
-    "import sdim.program; sdim.program.Program"])
-def test_a_program_after_an_error_model_loads_the_modules_of_its_first_shot(statement):
-    assert _run("\n".join([
-        _MODEL, "print('sdim._pauli_run' in sys.modules)", statement,
-        "print([m for m in (*shot_modules, 'numpy.random') if m not in sys.modules])",
-        "import sdim.program as p; print(type(p) is type(sys), p.Program.__name__)"])) == ["False", "[]", "True Program"]
-
-
-def test_the_program_of_a_module_that_an_error_model_loaded_can_be_replaced():
-    assert _run("\n".join([
-        _MODEL, "import sdim.program as p", "p.Program = 5", "print(p.Program, type(p) is type(sys))"])) == ["5 True"]
-
-
-def test_the_program_of_a_module_that_an_error_model_loaded_can_be_deleted_and_read_from_anywhere():
-    assert _run("\n".join([
-        _MODEL, "import atexit, sdim.program as p", "exec('from sdim.program import Program', {'__name__': None})",
-        "print(type(p) is type(sys)); del p.Program; print(hasattr(p, 'Program'))"])) == ["True", "False"]
-    assert _run("\n".join([_MODEL, "import atexit, sdim.program as p", "del p.Program; print(hasattr(p, 'Program'))",
-                            "print(type(p) is type(sys))"])) == ["False", "True"]
-    # atexit calls getattr with no Python frame below it, and prints what it raises.
-    assert _run("\n".join([
-        _MODEL, "import atexit, sdim.program as p", "atexit.register(lambda: print(type(p) is type(sys)))",
-        "atexit.register(getattr, p, 'Program')"])) == ["True"]
-
-
-def test_an_error_model_after_a_program_leaves_the_modules_of_its_first_shot():
-    assert _run("\n".join([
-        "from sdim import Program", _MODEL,
-        "print([m for m in (*shot_modules, 'numpy.random') if m not in sys.modules])"])) == ["[]"]
-
-
-@pytest.mark.skipif(_without_extension(), reason="needs the extension")
-def test_common_first_calls_of_an_error_model_leave_numpy_random_and_pathlib(tmp_path):
-    """Loading them there would take milliseconds. Each of these calls once did."""
-    assert _run("\n".join([
-        _MODEL, f"path = {str(tmp_path / 'm.dem')!r}",
-        "for seed in ([1, 2], (3,), range(3), np.int64(5), np.arange(3)):",
-        "    model.sample(1, seed=seed); s = model.compile_sampler(seed); s.sample(1); s.sample_with_fault_count(1, 1)",
-        "c.add_gate('N1', 0, pauli_probs={'X': 0.1, 'Z': 0.05}); c.add_gate('N1', 0, pauli_probs={'X*': 0.1})",
-        "c.add_gate('N2', 0, 1, prob_dist=[1 - 80 / 8100] + [1 / 8100] * 80); c.add_gate('N2', 0, 1, prob=0.1)",
-        "tables = DetectorErrorModel.from_circuit(c)",
-        "model.write_to_file(path); print(DetectorErrorModel.read_from_file(path) == model); model.fault_count_distribution(3)",
-        "print(*({'numpy.random', 'pathlib', 'dataclasses'} & set(sys.modules)))"])) == ["True", ""]
-
-
-@pytest.mark.parametrize("native", [True, False])
-@pytest.mark.parametrize("seed", ["7", "(1 << 64) + 3", "(1 << 128) + 3", "(1 << 256) - 1", "1 << 256", "1 << 3000"])
-def test_the_rows_of_an_int_seed_do_not_depend_on_numpy_random(native, seed):
-    """An int seed gives the rows of its SeedSequence, whether numpy.random is loaded or not."""
-    def rows(first: str, given: str) -> list[str]:
-        return _run("\n".join([
-            "import os", "" if native else "os.environ['SDIM_NO_NATIVE'] = '1'", first, _MODEL,
-            f"seed = {given}",
-            "sampler = model.compile_sampler(seed=seed)",
-            "print(model.sample(9, seed=seed)[0].tolist(), sampler.sample(9)[0].tolist())",
-            "print(sampler.sample_with_fault_count(1, 9)[0].tolist())",
-        ]))
-
-    assert rows("", seed) == rows("import numpy.random", seed) == rows("import numpy.random", f"np.random.SeedSequence({seed})")
 
 # Patterns that a short script needs for nothing, compiled at their first use.
 _PATTERNS_NOT_COMPILED = {

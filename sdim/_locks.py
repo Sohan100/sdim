@@ -22,47 +22,14 @@ IN_A_CALL = ("the sampler is in the middle of another call of this thread, so a 
 # passed this point already has its frame, where the look finds the lock.
 FORKING = []
 
-# The idents of the threads that load modules inside a call. A child that is forked in the middle of a load waits forever
-# when it needs the module too, since the thread that would finish it is not there. So a fork waits for these threads.
-LOADING = []
-
 
 def let_fork() -> None:
     """Waits while another thread prepares a fork, which takes about a millisecond."""
     until = monotonic() + 1.0
-    while FORKING and get_ident() not in FORKING and get_ident() not in LOADING:
+    while FORKING and get_ident() not in FORKING:
         if monotonic() > until:
             # A fork handler of other code waits, maybe for this thread. Or Ctrl+C has ended the handler that clears this.
             FORKING.clear()
-            return
-        sleep(0.0002)
-
-
-def load_first(load) -> None:
-    """`load()`, which imports modules that a call is the first to need. A fork of another thread waits until it is done."""
-    me = get_ident()
-    try:
-        LOADING.append(me)
-        while FORKING and me not in FORKING:
-            LOADING.remove(me)      # the fork came first
-            let_fork()
-            LOADING.append(me)
-        load()
-    finally:
-        try:
-            LOADING.remove(me)
-        except ValueError:          # interrupted before the append, or a fork has waited too long
-            pass
-
-
-def wait_for_loads() -> None:
-    """Waits, before a fork, for the modules that other threads load through `load_first`."""
-    until = monotonic() + 1.0
-    me = get_ident()
-    while any(ident != me for ident in LOADING):
-        if monotonic() > until:
-            # The load waits, maybe for this thread, which can be in the middle of an import itself.
-            LOADING.clear()
             return
         sleep(0.0002)
 

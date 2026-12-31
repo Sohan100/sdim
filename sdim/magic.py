@@ -213,7 +213,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 
 from ._arrays import same_array
 from ._locks import FORKING as _FORKING, IN_A_CALL, let_fork as _let_fork
@@ -237,7 +236,7 @@ from ._magic_feedback import splice as _splice_feedback
 from ._magic_feedback import insert_ops as _insert_ops
 from .dem import _fired_rows, _join_fired, _native_magic_walk, _native_walk, _native_walk_plan, _no_fired
 from ._sampling import _bit_packed_rows
-from .program import Program, _load_after_dem
+from .program import Program
 from ._observable_sums import one_added_up, refuse
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis",
@@ -7189,8 +7188,6 @@ from ._magic_columns import DemWarning  # noqa: E402
 from ._magic_reject import (DemWithReject, PostselectFault, absorbed_faults, canonical_report,  # noqa: E402
                             detector_error_model_with_reject)
 from ._magic_xdem import XdemLaw, XdemModel, read_provenance, read_xdem, xdem_from_circuit  # noqa: E402
-
-_load_after_dem()        # a first magic shot needs them, and `sdim.dem` leaves them out
 
 __all__ += ["CliffordRecord", "DemWarning", "DemWithReject", "LineForm", "PostselectFault", "absorbed_faults", "canonical_report",
             "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",

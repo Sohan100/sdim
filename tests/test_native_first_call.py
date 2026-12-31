@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program
-from sdim import _backend, _tasks
+from sdim import _backend
 from sdim.program import _open_store
 from sdim.tableau.tableau_prime import ExtendedTableau
 from tests._jit_mode import JIT
@@ -1827,34 +1827,6 @@ def test_fused_dem_compile_fields_match_the_python_compile(q, monkeypatch):
                 assert getattr(got, name).dtype == np.int64
                 np.testing.assert_array_equal(getattr(got, name), getattr(python, name))
     assert hits >= 5
-
-
-def test_the_int_of_a_seed_gives_the_stream_of_its_seed_sequence():
-    """The key of any seed, with and without a spawn key, is that of np.random.SeedSequence(seed), and so are the errors."""
-    rng, made = random.Random(5), 0
-    seeds = [[], [0], [0] * 4, [5, 0, 0, 0, 0], [5, 0, 0, 0, 7], (1, 2), range(9), np.arange(6), np.arange(3, dtype=np.uint32),
-             np.uint64(2 ** 64 - 1), np.int8(5), [np.int64(4), 2 ** 70], [True, 2], [1.5], ["1"], [-1], np.int64(-3), "5",
-             np.array([[1, 2], [3, 4]]), 5.0, True, np.bool_(True), [[1, 2], [3, 4]], list(range(65))]
-    seeds += [[rng.getrandbits(rng.choice([1, 8, 32, 33, 64, 100])) for _ in range(rng.randrange(8))] for _ in range(500)]
-
-    def answer(call):
-        try:
-            return call()
-        except (TypeError, ValueError) as error:
-            return type(error), str(error)
-
-    for seed in seeds:
-        plain = _tasks._plain_seed(seed)
-        assert (answer(lambda: _tasks._stream_key(seed))
-                == answer(lambda: _tasks._stream_key(np.random.SeedSequence(seed)))), seed
-        if type(plain) is int and plain >= 0:
-            made += 1
-            for spawn_key in ((), (9,), (9, 1)):
-                pool = np.random.SeedSequence(seed, spawn_key=spawn_key).pool.tolist()
-                assert _tasks._pool_of(plain, *spawn_key) == pool, seed
-    assert made > 300
-    assert type(_tasks._plain_seed(list(range(1, 9)))) is int and type(_tasks._plain_seed(list(range(1, 10)))) is list
-
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")

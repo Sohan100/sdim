@@ -381,6 +381,7 @@ import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._dem_primality import (
@@ -398,7 +399,7 @@ from . import _backend, _streams
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._random import unread_draws
 from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr, _whole_repr
-from ._tasks import _fresh_seed, _is_sequence, _plain_seed, _run_tasks, _stream_key
+from ._tasks import _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
 from .circuit import Circuit, _OperationStore, _copy_with_operations
@@ -407,18 +408,12 @@ from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
 from .pauli_channel import (STAR, MixedTableError, _MixedProbs, canonical_pauli_probs, format_pauli_key,
                             is_class_table)
-
-# A process that also has `Program` loads what its first shots need: here if that came first, else in sdim.program.
-if f"{__package__}.program" in sys.modules:
-    import numpy.random as _numpy_random  # noqa: F401
 from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
                       _detector_caches, _refuse_non_clifford_gates, _store_detectors,
                       _store_ir)
 from . import program as _program_module
-from . import _poisson_plan, _poisson_rates  # noqa: F401  (loaded here so that a first sample does not pay for them)
 from ._observable_sums import one_added_up
-from ._locks import (FORKING as _FORKING, IN_A_CALL, alone_under_lock, let_fork as _let_fork, load_first as _load_first,
-                     under_lock)
+from ._locks import FORKING as _FORKING, IN_A_CALL, alone_under_lock, let_fork as _let_fork, under_lock
 from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
 
@@ -462,11 +457,6 @@ _BACKWARD = True
 _CHAIN_STREAM = False
 # `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
 _EVENT_START = None
-
-
-def _load_event_start() -> None:
-    global _EVENT_START
-    from ._dem_event_sampler import start as _EVENT_START
 
 
 def _sample_threads(blocks: int, shots: int, cost: float, threads: int | None = None) -> int:
@@ -1215,11 +1205,11 @@ _LARGE_FILE = 1 << 20
 
 
 def _file_path(path: str | Path):
-    """`path` for `open`, with the meaning and the errors of Path(path). A str that Path keeps as it is needs no `pathlib`."""
+    """`path` for `open`, with the meaning and the errors of Path(path). `pathlib` is not loaded for a str."""
     if type(path) is str and _os.name == "posix":
-        parts = path.removeprefix("/").split("/")
-        if "" not in parts and "." not in parts:
-            return path
+        slashes = len(path) - len(path.lstrip("/"))
+        root = "//" if slashes == 2 else "/" if slashes else ""
+        return root + "/".join([part for part in path.split("/") if part not in ("", ".")]) or "."
     from pathlib import Path
 
     return Path(path)
@@ -3439,8 +3429,9 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
+            global _EVENT_START
             if _EVENT_START is None:
-                _load_first(_load_event_start)
+                from ._dem_event_sampler import start as _EVENT_START
             if _EVENT_START(self, dem, seed, dtype, fast):
                 self._model_ref = weakref.ref(dem)
                 return
@@ -3472,17 +3463,15 @@ class CompiledDemSampler:
         # The DemWalkPlan of `_arrays` (False where dem_walk does not take them), made on the first draw.
         self._walk = [None]
         # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
-        # sdim._native and the fault-count draws make it on first use. Any other seed without such an int is made into one
-        # SeedSequence for both streams now. For seed=None both take the same fresh int.
-        seed = _fresh_seed() if seed is None else _plain_seed(seed)
+        # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
+        # SeedSequence for both streams now, so that with seed=None they come from the same fresh entropy.
         core = self._core
         key = core.key if core is not None else None
         if key is None and type(seed) is int and 0 <= seed < 1 << 64:
             native = _backend._native()
             key = native.seed_stream_key(seed) if native is not None else None
         if key is None:
-            if type(seed) is not int or seed < 0:
-                seed = seed if _is_sequence(seed) else np.random.SeedSequence(seed)
+            seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
             self._stream = _BlockStream(seed, ahead=64)
             if core is not None:
                 core.set_key(*self._stream._key)
@@ -3530,8 +3519,8 @@ class CompiledDemSampler:
                     dimension, num_detectors, num_observables, seed, dtype = args
                     items = self._flat()
                     flat, coefficients = (items[0], items[1][2]) if items else (None, None)
-                    if type(seed) is not int or seed < 0:
-                        seed = seed if _is_sequence(seed) else np.random.SeedSequence(seed)
+                    if not isinstance(seed, np.random.SeedSequence):
+                        seed = np.random.SeedSequence(seed)
                     draws = _FaultCountDraws(dimension, num_detectors, num_observables, flat, seed, dtype,
                                              coefficients)
                     # Published whole: a thread that reads it without the lock sees None or this. The
@@ -8033,9 +8022,6 @@ _LAST_COMPILE = [None]
 
 def _random_states() -> tuple:
     import random
-    # Loading it for its state would take milliseconds. While it loads, `np.random` of a signal handler is an error.
-    if "random" not in vars(np):
-        return random.getstate(), None
     state = np.random.get_state()
     return random.getstate(), state[0], state[1].tobytes(), state[2:]
 
@@ -8873,15 +8859,8 @@ def _own_seed(seed):
     """
     if seed is None or type(seed) is int:
         return seed
-    seed = _plain_seed(seed)
-    if type(seed) is int:
-        return seed
     try:
-        if type(seed) is list or type(seed) is np.ndarray and seed.dtype.kind in "iu":
-            own = seed.copy()
-            if type(own) is np.ndarray or set(map(type, own)) == {int}:
-                return np.random.SeedSequence(own)      # as the deep copy below, in less time
-        seq = seed if _is_sequence(seed) else np.random.SeedSequence(seed)
+        seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
     except (TypeError, ValueError):
         return seed
     return seq if seq.entropy is None or type(seq.entropy) is int else copy.deepcopy(seq)

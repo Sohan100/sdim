@@ -3,7 +3,7 @@ from .gatedata import (IDENTITY_ERROR_IDS, IDENTITY_ERRORS, OBSERVABLE_PART, SWE
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        parse_pauli_product)
 from . import _ancilla
-from ._locks import FORKING as _FORKING, LOADING as _LOADING, let_fork as _let_fork, under_lock as _under_lock, wait_for_loads as _wait_for_loads
+from ._locks import FORKING as _FORKING, let_fork as _let_fork, under_lock as _under_lock
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .pauli_channel import _LazyPattern, _is_bool, _numpy_type, _reuse_or_canonical
 from typing import Union, Optional, List
@@ -4124,7 +4124,6 @@ def _frames_of(ident, frame) -> list:
 def _before_fork() -> None:
     found, namespaces, me = [], set(), get_ident()
     _FORKING.append(me)         # before the look: from here on no other thread takes a lock (see sdim._locks)
-    _wait_for_loads()
     programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
     try:
         # All frames before anything else is read, which takes longer.
@@ -4171,7 +4170,6 @@ def _after_fork_in_child() -> None:
     found = _FORK_FOUND.pop(get_ident(), ())
     _FORK_FOUND.clear()
     _FORKING.clear()
-    _LOADING.clear()
     held = set()
     for entry in (*_FORK_MODULE_LOCKS, *found):
         lock = entry[0] if type(entry) is tuple else entry
