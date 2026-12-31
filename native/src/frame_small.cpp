@@ -94,7 +94,7 @@ public:
     }
 
 private:
-    // What `with store` does (sdim.circuit._OperationStore): its lock, and one more reader.
+    // What sdim.circuit._OperationStore.held does: its lock, and one more reader.
     class Reader {
     public:
         Reader(const SmallCalls& names, nb::handle store) : names_(names), store_(store) {

@@ -46,6 +46,7 @@
 #include <utility>
 #include <vector>
 
+#include "fork_lock.hpp"
 #include "numpy_out.hpp"
 
 namespace nb = nanobind;
@@ -1829,12 +1830,12 @@ class Decoder {
 // Tables with the decoders of earlier calls, since a new one copies all arcs.
 struct Graph {
     Tables tables;
-    std::mutex lock;
+    sdim_native::ForkLock lock;
     std::vector<std::unique_ptr<Decoder>> spare;
 
     std::unique_ptr<Decoder> borrow() {
         {
-            std::lock_guard<std::mutex> guard(lock);
+            std::lock_guard<sdim_native::ForkLock> guard(lock);
             if (!spare.empty()) {
                 auto out = std::move(spare.back());
                 spare.pop_back();
@@ -1844,7 +1845,7 @@ struct Graph {
         return std::make_unique<Decoder>(tables);
     }
     void give_back(std::unique_ptr<Decoder> decoder) {
-        std::lock_guard<std::mutex> guard(lock);
+        std::lock_guard<sdim_native::ForkLock> guard(lock);
         if (spare.size() < 4) spare.push_back(std::move(decoder));
     }
 };

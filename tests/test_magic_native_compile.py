@@ -6,13 +6,16 @@ counterpart takes, and a new process must not load numba for them.
 """
 from __future__ import annotations
 
+import _thread
 import collections
 import dataclasses
 import itertools
+import operator
 import signal
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -921,9 +924,56 @@ def test_a_model_with_too_few_table_indices_raises(native):
         magic.compile_sampler(model)
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
 def test_a_signal_ends_the_compile(native, monkeypatch):
     """Ctrl+C has to end a long compile between two stages or inside the sweep, and the next one is whole."""
+    circuit = noisy_memory(2, 15, 200)
+
+    class Stop(Exception):
+        pass
+
+    def stop(_, frame):
+        assert frame.f_code is test_a_signal_ends_the_compile.__code__
+        raise Stop
+
+    calls = []
+    stage = magic._native_stage
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: calls.append(args) or stage(*args))
+    magic._native_compile(circuit, True, True)
+    name, *args = calls[0]
+    assert name == "magic_compile"
+    # Record the detector resolutions in a full compile, then replay them in the same order.
+    resolve = args[4]  # resolve(expr) in magic._store_arguments
+    answers = []
+
+    def record(expr):
+        answers.append(resolve(expr))
+        return answers[-1]
+
+    args[4] = record
+    assert native.magic_compile(*args).complete
+    assert answers
+    # Queue Ctrl+C on the first call from inside the reader. Use only C iterators from there
+    # through append, so a return to Python cannot run the handler in place of the native poll.
+    pending = map(_thread.interrupt_main, [signal.SIGINT])
+    replies = itertools.islice(itertools.chain(pending, answers), 1, None)
+    args[4] = partial(next, replies)
+    done = []
+    old = signal.signal(signal.SIGINT, stop)
+    try:
+        with pytest.raises(Stop):
+            collections.deque(map(done.append, itertools.starmap(native.magic_compile, [args])), maxlen=0)
+    finally:
+        signal.signal(signal.SIGINT, old)
+    assert not done
+    got = magic.compile_sampler(circuit, seed=1).sample(500)
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
+    want = magic.compile_sampler(circuit, seed=1).sample(500)
+    assert all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
+def test_a_signal_after_the_reader_ends_the_compile(native, monkeypatch):
+    """The stages after the last answer to the reader look for Ctrl+C too."""
     circuit = noisy_memory(2, 15, 200)
 
     class Stop(Exception):
@@ -936,27 +986,40 @@ def test_a_signal_ends_the_compile(native, monkeypatch):
     stage = magic._native_stage
     monkeypatch.setattr(magic, "_native_stage", lambda *args: calls.append(args) or stage(*args))
     magic._native_compile(circuit, True, True)
-    name, *args = calls[0]
-    assert name == "magic_compile"
-    begin = time.perf_counter()
-    native.magic_compile(*args)
-    took = time.perf_counter() - begin
-    # No Python code runs between the end of the compile and `append`, so only the extension can stop it before.
-    done = []
+    _, *args = calls[0]
+    resolve = args[4]
+    answers, times = [], []
+
+    def record(expr):
+        answers.append(resolve(expr))
+        times.append(time.perf_counter())
+        return answers[-1]
+
+    args[4] = record
+    assert native.magic_compile(*args).complete
+    rest = time.perf_counter() - times[-1]
     old = signal.signal(signal.SIGALRM, stop)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.4 * took)
-        with pytest.raises(Stop):
-            collections.deque(map(done.append, itertools.starmap(native.magic_compile, [args])), maxlen=0)
-            time.sleep(1)
+        # The clock starts with the last answer. A slow or a lost timer has other tries.
+        for share in (0.4, 0.3, 0.5, 0.2, 0.6, 0.4, 0.3, 0.5, 0.2, 0.6):
+            started = map(signal.setitimer, [signal.ITIMER_REAL], [share * rest])
+            last = map(operator.itemgetter(1), zip(started, answers[-1:]))
+            args[4] = partial(next, itertools.chain(answers[:-1], last))
+            done, stopped = [], False
+            try:
+                # No Python code runs between the end of the compile and `append`, so only the extension can stop it before.
+                collections.deque(map(done.append, itertools.starmap(native.magic_compile, [args])), maxlen=0)
+                time.sleep(rest)
+            except Stop:
+                stopped = True
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            if stopped and not done:
+                break
+        else:
+            pytest.fail("no signal ended the compile before it was done")
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
-    assert not done
-    got = magic.compile_sampler(circuit, seed=1).sample(500)
-    monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
-    want = magic.compile_sampler(circuit, seed=1).sample(500)
-    assert all(np.array_equal(a, b) for a, b in zip(got, want))
 
 
 def _every_row(q: int) -> Circuit:

@@ -21,6 +21,7 @@ _PART = 1 << 15
 
 def matmul(a, b, q: int) -> np.ndarray:
     """a @ b mod q for int64 arrays of one or two axes with entries in [0, q), 2 <= q < 2**31."""
+    q = operator.index(q)
     if a.ndim == 1:
         return matmul(a[None], b, q)[0]
     if b.ndim == 1:

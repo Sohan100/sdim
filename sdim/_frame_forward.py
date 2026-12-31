@@ -1208,10 +1208,10 @@ class CoreShots(ForwardShots):
 
 def _draw_seed(calls=None) -> int:
     """_random.draw_seed, without the arrays that randint makes."""
-    # NumPy's lock is not reentrant. SmallCalls takes it, draws and releases it in one native call.
+    # SmallCalls takes NumPy's lock, draws and releases it in one native call.
     # Don't ask NumPy for its generator while numpy.random itself is loading (see _small_generator).
     if "random" in vars(np):
-        seed = getattr(_small_calls() if calls is None else calls, "_seed", None)
+        seed = _next_seed or getattr(_small_calls() if calls is None else calls, "_seed", None)
         if seed is not None:
             return seed()
     return draw_seed()
@@ -1227,6 +1227,7 @@ def _small_facts(q: int) -> tuple:
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
+_next_seed = None                      # their `_seed`, kept since finding it costs a third of the draw
 
 
 def _small_generator():
@@ -1244,7 +1245,7 @@ _bit_generator = (None if "random" in vars(np) and not hasattr(np.random, "get_b
 
 def _small_calls():
     """The SmallCalls of the extension (native/src/frame_small.cpp), or None without it."""
-    global _made_calls
+    global _made_calls, _next_seed
     native = _backend._native()
     known, calls = _made_calls
     if known is not native:
@@ -1253,7 +1254,7 @@ def _small_calls():
         else:
             calls = native.SmallCalls(_backend.native_isa(), _plain_rate, _slow_count, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
                                       rules.MAX_BLOCK_EVENTS, _bit_generator, _backend.output_empty)
-        _made_calls = native, calls
+        _made_calls, _next_seed = (native, calls), getattr(calls, "_seed", None)
     return calls
 
 
@@ -1315,7 +1316,10 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     circuits = program.circuits
     if len(circuits) != 1 or (circuit := circuits[0]).dimension != q:
         return None
-    dtype = _sample_dtype(dtype, q)
+    given, dtype = dtype, _sample_dtype(dtype, q)
+    # The conversion can run code of the user that sets other circuits. That of a dtype object, as in the second call, can't.
+    if (len(circuits := program.circuits) != 1 or circuits[0] is not circuit) and not isinstance(given, np.dtype):
+        return few_detectors(program, shots, dtype, bit_packed, more)
     if bit_packed:
         _check_bit_packed(q)
     store = operations_of(circuit)
@@ -1369,10 +1373,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
         if type(plan) is _Refused:
             return False
         if plan is None:
-            from .program import _circuit_lock
+            from .program import _under_circuit
 
-            with _circuit_lock(circuit):
-                plan = _kept_plan(program, circuits, n, q, False, found)
+            plan = _under_circuit(circuit, _kept_plan, program, circuits, n, q, False, found)
         if plan is None:
             return False
         if plan.native is None:

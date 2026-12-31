@@ -413,7 +413,7 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _store_ir)
 from . import program as _program_module
 from ._observable_sums import one_added_up
-from ._locks import IN_A_CALL, alone_under_lock, under_lock
+from ._locks import FORKING as _FORKING, IN_A_CALL, alone_under_lock, let_fork as _let_fork, under_lock
 from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
 
@@ -1570,9 +1570,10 @@ class DetectorErrorModel:
                             continue
                         for t, v in gen.items():
                             combined[t] = (combined.get(t, 0) + coeff * v) % d
-                    combined = {t: v for t, v in combined.items() if v}
-                    if combined:
-                        out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
+                    combined = _nonzero_terms(combined)
+                    if not combined:
+                        continue
+                    out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
             out.merge_lines()
         return out
 
@@ -3552,6 +3553,8 @@ class CompiledDemSampler:
         lock = self._lock
         if lock._is_owned():
             raise RuntimeError(IN_A_CALL)
+        if _FORKING:
+            _let_fork()
         try:
             lock.acquire()          # in the `try`, for a signal handler that raises right after it
             rest, block, spare = self._rest, self._next_block, self._spare
@@ -3880,10 +3883,10 @@ class CompiledDemSampler:
             return
         alone_under_lock(self._lock, self._fill_rows, shots, packed, det, obs)
 
-    def _fill_fired(self, arrays, fired_arrays, shots, det, obs, parts):
+    def _fill_fired(self, arrays, fired_arrays, shots, det, obs) -> FiredMechanisms:
         """The part of `_sample_fired` that holds the lock."""
         block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
-        done = 0
+        done, parts = 0, []
         if rest is not None:
             used = rest.used
             if rest_fired is None or rest_fired[0] != block - 1:
@@ -3910,8 +3913,10 @@ class CompiledDemSampler:
             obs[done:] = rest_obs[:shots - done]
             parts.append(_fired_rows(fired, 0, shots - done))
             rest = _Rest(rest_det, None, rest_obs, shots - done)
+        made = _join_fired(parts)
         # As in `sample`, the stream moves on only after everything above went through.
         self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
+        return made
 
     def _sample_fired(self, shots: int) -> tuple:
         """
@@ -3928,9 +3933,7 @@ class CompiledDemSampler:
         if self._arrays is None or shots == 0:
             return det, obs, _no_fired(shots)
         arrays, fired_arrays = self._arrays, self._fired_arrays
-        parts = []
-        alone_under_lock(self._lock, self._fill_fired, arrays, fired_arrays, shots, det, obs, parts)
-        return det, obs, _join_fired(parts)
+        return det, obs, alone_under_lock(self._lock, self._fill_fired, arrays, fired_arrays, shots, det, obs)
 
     def sample_sparse(self, shots: int, return_fired: bool = False, *, postselect=None):
         """
@@ -4003,7 +4006,8 @@ class CompiledDemSampler:
             raise ValueError(f"cannot draw {shots} shots")
         if postselect is None:
             return self._sample_sparse(shots, return_fired)
-        return _postselected_sparse(self._sample_sparse(shots, return_fired), self._masked(postselect))
+        masked = self._masked(postselect)       # raises before the stream moves
+        return _postselected_sparse(self._sample_sparse(shots, return_fired), masked)
 
     def _masked(self, postselect):
         """A post-selection mask as a bool array indexed by detector, or None for an empty mask."""
@@ -4014,10 +4018,10 @@ class CompiledDemSampler:
         masked[mask] = True
         return masked
 
-    def _fill_sparse(self, return_fired, dtype, arrays, fired_arrays, scratch, shots, parts, obs, fired_parts):
+    def _fill_sparse(self, return_fired, dtype, arrays, fired_arrays, scratch, shots, obs) -> tuple:
         """The part of `_sample_sparse` that holds the lock."""
         block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
-        done = 0
+        done, parts, fired_parts = 0, [], []
         if rest is not None:
             used = rest.used
             if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
@@ -4046,10 +4050,13 @@ class CompiledDemSampler:
                 rest_fired = (block - 1, fired)
                 fired_parts.append(_fired_rows(fired, 0, shots - done))
             rest = _Rest(None, sparse, rest_obs, shots - done)
+        sparse = _join_sparse(parts, dtype)
+        made = (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
         # As in `sample`, the stream moves on only after everything above went through.
         self._next_block, self._rest = block, rest
         if return_fired:
             self._rest_fired = rest_fired if rest is not None else None
+        return made
 
     def _sample_sparse(self, shots: int, return_fired: bool) -> tuple:
         """
@@ -4067,12 +4074,7 @@ class CompiledDemSampler:
             return (sparse, obs, _no_fired(shots)) if return_fired else (sparse, obs)
         arrays, fired_arrays = self._arrays, self._fired_arrays
         dtype, scratch = self._dtype, self._scratch
-        parts = []
-        fired_parts = []
-        alone_under_lock(self._lock, self._fill_sparse, return_fired, dtype, arrays, fired_arrays, scratch, shots, parts,
-                   obs, fired_parts)
-        sparse = _join_sparse(parts, dtype)
-        return (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
+        return alone_under_lock(self._lock, self._fill_sparse, return_fired, dtype, arrays, fired_arrays, scratch, shots, obs)
 
     def iter_sample(self, shots: int, chunk_size: int = 4096, return_fired: bool = False, *, postselect=None):
         """
@@ -10832,6 +10834,11 @@ def _canonical_line(gen: dict, d: int):
         scaled = {t: (v * inv) % d for t, v in items}
     # scaled is built in sorted order, so its items are already the sorted key.
     return tuple(scaled.items()), scaled
+
+
+def _nonzero_terms(combined):
+    # Keep the comprehension's loop inside a call under _gc_paused, including its jump back on Python 3.13.
+    return {t: v for t, v in combined.items() if v}
 
 
 def _projective_points(d: int, k: int):

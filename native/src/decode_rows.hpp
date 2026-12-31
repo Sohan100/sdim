@@ -6,6 +6,7 @@
 
 #include <nanobind/nanobind.h>
 
+#include "fork_lock.hpp"
 #include "numpy_out.hpp"
 
 #include <algorithm>
@@ -172,19 +173,19 @@ template <class W>
 class WorkPool {
   public:
     std::unique_ptr<W> take() {
-        std::lock_guard<std::mutex> guard(lock_);
+        std::lock_guard<sdim_native::ForkLock> guard(lock_);
         if (free_.empty()) return nullptr;
         auto out = std::move(free_.back());
         free_.pop_back();
         return out;
     }
     void give_back(std::unique_ptr<W> work) {
-        std::lock_guard<std::mutex> guard(lock_);
+        std::lock_guard<sdim_native::ForkLock> guard(lock_);
         if (free_.size() < 4) free_.push_back(std::move(work));
     }
 
   private:
-    std::mutex lock_;
+    sdim_native::ForkLock lock_;
     std::vector<std::unique_ptr<W>> free_;
 };
 

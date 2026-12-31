@@ -30,13 +30,15 @@ from __future__ import annotations
 
 import operator
 import re
+import threading
 from collections.abc import Iterator, Sequence
 
 import numpy as np
 
 from . import _ancilla
 from ._born_decisions import BornDecisions, DrawnSampler, JoinedState, port_decisions
-from ._magic_decisions import DecisionModel, _decision_model
+from ._locks import CopiedLock, alone_under_lock, under_lock
+from ._magic_decisions import DecisionModel, _decision_model, _group_rows
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
 from ._observables import refuse_parts
@@ -241,6 +243,11 @@ class PartitionedSampler:
         self._dtype = dtype
         self._cache: dict = {}
         self._shots: dict = {}
+        self._lock = CopiedLock()
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.__dict__.setdefault("_lock", CopiedLock())     # a pickle of an earlier version has none
 
     def _own(self) -> BranchedCircuit:
         """The branched circuit of the sampler, whose blocks are made at the first read."""
@@ -255,6 +262,9 @@ class PartitionedSampler:
 
     def _report(self) -> dict:
         """What `sdim.reports.report` gives for this sampler."""
+        return under_lock(self._lock, self._report_locked)
+
+    def _report_locked(self):
         b = self._own()
         patterns = []
         for key, (model, _, (detectors, observables)) in list(self._cache.items()):
@@ -277,8 +287,11 @@ class PartitionedSampler:
             seq = np.random.SeedSequence(self._seed.entropy, spawn_key=self._seed.spawn_key + key)
             b._refuse_repeats(full)
             model = port_decisions(b.resolve(full), True, self._decisions)
-            # Threads that make the same pattern at once keep one sampler, so no two read the same stream.
-            found = self._cache.setdefault(key, (model, _sampler_of(model, seq, self._dtype), b.live(full)))
+            # A caller can use a pattern directly. Its draw must wait until a group has
+            # committed every pattern or moved all their streams back together.
+            sampler = _sampler_of(model, seq, self._dtype)
+            sampler._lock = self._lock
+            found = self._cache.setdefault(key, (model, sampler, b.live(full)))
         return found[1]
 
     def model_for_pattern(self, pattern) -> DecisionModel:
@@ -306,6 +319,9 @@ class PartitionedSampler:
                 returns it. Observables have no mask: an observable of a block the shot did not
                 take reads 0, and `branched.live(pattern)` gives its positions.
         """
+        return alone_under_lock(self._lock, self._sample, inputs)
+
+    def _sample(self, inputs):
         b = self._own()
         inputs = np.asarray(inputs)
         if inputs.ndim != 2 or inputs.shape[1] != b.num_inputs or not np.issubdtype(inputs.dtype, np.integer):
@@ -319,24 +335,37 @@ class PartitionedSampler:
         decisions = None
         if shots == 0:
             return det, obs, np.zeros((0, 0), dtype=np.int64), live
-        patterns, first, group = np.unique(drive, axis=0, return_index=True, return_inverse=True)
-        group = group.reshape(-1)
-        for p in np.argsort(first):
-            rows = np.flatnonzero(group == p)
-            sampler = self.sampler_for_pattern(digits[rows[0]])
-            key = tuple(int(v) for v in patterns[p])
-            _, _, (det_pos, obs_pos) = self._cache[key]
-            d_, o_, c_ = sampler.sample(len(rows))
-            self._shots[key] = self._shots.get(key, 0) + len(rows)
-            det[np.ix_(rows, det_pos)] = d_
-            obs[np.ix_(rows, obs_pos)] = o_
-            live[np.ix_(rows, det_pos)] = True
-            if decisions is None:
-                decisions = np.zeros((shots, c_.shape[1]), dtype=np.int64)
-            if c_.shape[1] != decisions.shape[1]:
-                raise ValueError("the patterns of this circuit declare different numbers of decisions")
-            decisions[rows] = c_
-        return det, obs, decisions, live
+        first, group = _group_rows(drive)
+        places = []
+        try:
+            for p in np.argsort(first):
+                rows = np.flatnonzero(group == p)
+                sampler = self.sampler_for_pattern(digits[rows[0]])
+                key = tuple(int(v) for v in drive[first[p]])
+                _, _, (det_pos, obs_pos) = self._cache[key]
+                count = self._shots.get(key)
+                places.append((sampler, sampler._place(), key, count))
+                # Both DecisionSampler and DrawnSampler are already under their lock.
+                d_, o_, c_ = sampler._sample(len(rows), None, False, False)
+                self._shots[key] = (count or 0) + len(rows)
+                det[np.ix_(rows, det_pos)] = d_
+                obs[np.ix_(rows, obs_pos)] = o_
+                live[np.ix_(rows, det_pos)] = True
+                if decisions is None:
+                    decisions = np.zeros((shots, c_.shape[1]), dtype=np.int64)
+                if c_.shape[1] != decisions.shape[1]:
+                    raise ValueError("the patterns of this circuit declare different numbers of decisions")
+                decisions[rows] = c_
+            result = det, obs, decisions, live
+        except BaseException:
+            for sampler, place, key, count in places:
+                sampler._go_to(place)
+                if count is None:
+                    self._shots.pop(key, None)
+                else:
+                    self._shots[key] = count
+            raise
+        return result
 
 
 def compile_partitioned_sampler(branched: BranchedCircuit, decisions=None, seed=None,

@@ -137,3 +137,12 @@ def test_shapes_must_fit():
 def test_a_tableau_times_its_inverse(way, q):
     tableau = CliffordTableau.from_circuit(random_circuit(np.random.default_rng(q), 12, q, 200))
     assert tableau.then(tableau.inverse()) == CliffordTableau.from_circuit(Circuit(12, q))
+
+
+@pytest.mark.parametrize("scalar", [np.int32, np.int64, np.uint32, np.uint64])
+@pytest.mark.parametrize("q,n", [(257, 40_000), (65537, 2), (2147483629, 3)])
+def test_dimension_as_a_numpy_integer(way, scalar, q, n):
+    a = np.full((1, n), q - 1, dtype=np.int64)
+    result = matmul(a, a.T, scalar(q))
+    assert result.dtype == np.int64
+    np.testing.assert_array_equal(result, [[n % q]])

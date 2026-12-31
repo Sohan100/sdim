@@ -749,7 +749,10 @@ class TableauRunner:
         position = 0
         total = self._codes.shape[0]
         try:
-            while position < total:
+            # The jump back must run the finally block on an interrupt on Python 3.13.
+            while True:
+                if position >= total:
+                    break
                 position, reason, n_out = whole_tuple(_run_bits(*state, program, position, out, _BIT_CODES))
                 if n_out:
                     yield out[:n_out], None
