@@ -377,6 +377,9 @@ class _Folded:
     deduplicate_syndromes = True
     _passes_per_share = _PASSES_PER_SHARE
 
+    # Whether many events make it decode on the whole graph (`_wants_whole`). Then it counts its events and shots.
+    _goes_over = False
+
     def __init__(self, compile_passes, passes: int, short: int, length: int | None = None,
                  margin: int | None = None, always: bool = False, as_whole: bool = False,
                  fewest: tuple | None = None, most_memory: float | None = None, flat=None):
@@ -843,6 +846,7 @@ class FoldedMatching(_Folded):
 
     _kernel = "decode_match_folded"
     _shortest = 80
+    _goes_over = True
 
     _edges_of = staticmethod(matching_edges)
 

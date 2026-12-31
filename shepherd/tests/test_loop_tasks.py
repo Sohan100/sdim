@@ -382,6 +382,22 @@ def test_done_pieces_are_not_shots_to_come(always, monkeypatch, first):
 
 
 @native
+@pytest.mark.parametrize("name", DECODERS)
+def test_only_the_first_piece_is_a_small_one(always, monkeypatch, name):
+    """And only for matching, which can go over. The threads would have nothing to share otherwise."""
+    monkeypatch.setattr(_loop_task, "_EVENTS", 2000)
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 10**9)
+    compiled = _get_compiled("it", state_of(Task(random_circuit(7, 2, 200, equal=True), name)))
+    drawn, draw = [], type(compiled.sampler).places
+    monkeypatch.setattr(type(compiled.sampler), "places", lambda self, sizes: drawn.append(sizes) or draw(self, sizes))
+    for _ in range(2):
+        assert _loop_task.count_errors(compiled.sampler, compiled.decoder, 5000)[0] == 5000
+    if name == "pymatching":
+        assert len(drawn.pop(0)) == 1
+    assert len(drawn) == 2 and min(map(len, drawn)) > 1
+
+
+@native
 @pytest.mark.parametrize("limit", (None, 10**6))
 def test_what_collect_says_about_the_shots(always, monkeypatch, tmp_path, limit):
     """The shots that are left, also where an error limit could end the run. Both runs give the shots that were asked for."""

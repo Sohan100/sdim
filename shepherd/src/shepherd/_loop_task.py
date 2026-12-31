@@ -179,11 +179,12 @@ def count_errors(sampler: Any, decoder: Any, shots: int, expected: int = 0) -> t
     # At least one piece for each thread, if they have something to do.
     step = min(int(min(_EVENTS, max(_EVENTS / 4, shots * events / threads)) / events), _BYTES // max(1, sampler.row_bytes))
     step = max(1, step)
+    # A small piece comes first if none has said yet how many events a shot has. A large first batch then goes over early. Only a
+    # decoder that may go over counts its shots.
+    small = max(1, step // _FIRST) if decoder._goes_over and not decoder._shots and shots > step else 0
     done = errors = 0
     while done < shots:
-        # A small piece comes first if none has said yet how many events a shot has. A large first batch then goes over early.
-        size = step if decoder._shots or shots <= step else max(1, step // _FIRST)
-        sizes = [min(size, shots - at) for at in range(done, min(shots, done + (_PIECES * step if size == step else size)), size)]
+        sizes = [min(step, shots - at) for at in range(done, min(shots, done + _PIECES * step), step)] if done or not small else [small]
         places, found = sampler.places(sizes), [None] * len(sizes)
 
         def piece(i: int) -> None:
