@@ -282,6 +282,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # `_decode_first`'s tables (None until its first block, False when it is over or PyMatching's
         # graph is there already), the seconds that it has taken and its shots.
         self._first = [False if "_matching" in self.__dict__ else None, 0.0, 0]
+        # `_near` and the tables of `_loop_tables` made from it.
+        self._shots_tables = None
 
     def _build_native(self, found=None) -> bool:
         """
@@ -532,7 +534,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 no inverse mod q (q is not prime).
         """
         if type(detections) is np.ndarray and detections.ndim == 2 and (
-                len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size <= _BLOCK_ENTRIES)):
+                len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size <= _MORE_ENTRIES)):
             try:
                 predictions = self._decode_few(detections) if self._batch else self._lift_few(detections)
             except MemoryError:
@@ -607,6 +609,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         of `_local_tables`, which cost less than a call of `_decode_batch` on a small graph.
         PyMatching gets the first shots of the graphs that `_few_local` leaves to it.
         """
+        if len(detections) > _FEW_SHOTS and detections.size > _BLOCK_ENTRIES:
+            return self._decode_more(detections)
         if self._few is not None and not self.fast:
             return self._few(detections, self)
         if self._certified:
@@ -638,6 +642,50 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 # Not the seconds per shot of `_decode_batch`, but the tables of `_certifies` are faster still.
                 costs[5] += time.perf_counter() - began
         return predictions
+
+    def _decode_more(self, detections: np.ndarray):
+        """
+        `_decode_few` for more shots than `_FEW_SHOTS` in more than one block, or None. It takes them until the
+        decoder has `_certifies`' tables, on a graph where `_few_local` gives tables and leaves no shot for its
+        number of events. So a dense shot does not make the first call load PyMatching. It does not make
+        `_certifies`' tables, with which `_decode_blocks` was no faster on surface and repetition codes. But
+        where more than `_RETRY_FRACTION` of the shots are left to PyMatching, that way goes on, since it
+        chooses the faster decoding. A few shots then tell it the time that PyMatching alone takes.
+        """
+        _check_shape(detections, self.num_detectors)
+        if self._certified:
+            return None
+        made = self._packed
+        if made is False:
+            tables = self._few_local()
+            if tables is None or tables.weights <= 2:
+                return None
+            self._packed = made = _few_rows(self, tables), True
+        packed, local = made        # another thread may drop `_packed`
+        if packed is None or not local or self._local.weights <= 2:
+            return None
+        parts = []
+        step = max(1, _BLOCK_ENTRIES // detections.shape[1])
+        for start in range(0, len(detections), step):
+            if packed.share > _RETRY_FRACTION:
+                for shots in _BATCH_PROBES if self._costs[1] is None else ():
+                    block = detections[start:start + shots]
+                    began = time.perf_counter()
+                    fired, part = _fired_mod2(block, self._matchable), np.zeros((len(block), self.num_observables), np.int64)
+                    if not len(block) or fired is None or not self._decode_batch(fired, part):
+                        break
+                    self._timed(False, began, len(block))
+                    parts.append(part)
+                    start += len(block)
+                parts.append(self._decode_blocks(detections[start:]))
+                break
+            began = time.perf_counter()
+            part = packed(detections[start:start + step], self)
+            if part is None:
+                return None
+            self._costs[5] += time.perf_counter() - began
+            parts.append(part)
+        return np.concatenate(parts)
 
     def _few_local(self):
         """
@@ -697,21 +745,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 out[start:stop] = self.decode_shots(rows.to_dense(self.num_detectors))
             return out
 
-        # Keep exactly the events _fired_mod2 would set. A prefix sum
-        # remaps the offsets, including consecutive empty shots.
+        ptr, idx = self._matched_events(ptr, idx, val)
         n = self._num_nodes
-        keep = (val & 1).astype(bool)
-        if n < self.num_detectors:
-            keep &= idx < n
-        if not self._matchable.all():
-            keep[keep] = self._matchable[idx[keep]]
-        if not keep.all():
-            counts = np.empty(len(keep) + 1, dtype=np.int64)
-            counts[0] = 0
-            np.cumsum(keep, out=counts[1:])
-            ptr = counts[ptr]
-            idx = idx[keep]
-
         width = (n + 7) // 8
         step = max(1, _BLOCK_ENTRIES // width)
         match = getattr(_sdim_native(), "decode_match_sparse", None)
@@ -739,12 +774,49 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     and self._decode_first_events(offsets, events, target, self._predict_packed)):
                 continue
             else:
-                packed = np.zeros((len(target), width), dtype=np.uint8)
-                shot = np.repeat(np.arange(len(target)), np.diff(offsets))
-                np.bitwise_or.at(packed, (shot, events >> 3), (1 << (events & 7)).astype(np.uint8))
-                target[:] = self._predict_packed(packed)
+                target[:] = self._predict_packed(_packed_rows(offsets, events, width))
             if match is not None:
                 self._timed(use_solver, began, len(target), start == 0 or len(target) == step)
+        return out
+
+    def _matched_events(self, ptr, idx, val) -> tuple:
+        """(offsets, events) of the events that `_fired_mod2` would set. A prefix sum remaps the offsets."""
+        keep = (val & 1).astype(bool)
+        if self._num_nodes < self.num_detectors:
+            keep &= idx < self._num_nodes
+        if not self._matchable.all():
+            keep[keep] = self._matchable[idx[keep]]
+        if keep.all():
+            return ptr, idx
+        counts = np.empty(len(keep) + 1, dtype=np.int64)
+        counts[0] = 0
+        np.cumsum(keep, out=counts[1:])
+        return counts[ptr], idx[keep]
+
+    def _loop_tables(self, shots: int) -> tuple | None:
+        """
+        The tables for the loop that samples and decodes (_sample_decode.py) and `shots` more shots, or None where
+        `decode_shots` would not take `decode_match` now, as before its tables pay for themselves.
+        """
+        if (self.fast or not self._batch or not self._num_nodes or not 0 < self.num_observables <= 64
+                or self._certified is False or not hasattr(_sdim_native(), "MatchShots")):
+            return None
+        if not self._certifies(shots, True) or self._near is None:
+            return None
+        if self._shots_tables is None or self._shots_tables[0] is not self._near:
+            self._shots_tables = self._near, _sdim_native().MatchShots(
+                self._near, self._matchable.astype(np.uint8), self.num_detectors, self.num_observables)
+        return self._shots_tables[1], 0, 0, 0
+
+    def _loop_left(self, offsets, detectors, values) -> np.ndarray:
+        """The predictions of shots that the loop left, by PyMatching."""
+        ptr, events = self._matched_events(offsets, detectors, values)
+        shots, width = len(ptr) - 1, (self._num_nodes + 7) // 8
+        out = np.empty((shots, self.num_observables), dtype=np.int64)
+        step = max(1, _BLOCK_ENTRIES // width)
+        for start in range(0, shots, step):
+            part = ptr[start:start + step + 1]
+            out[start:start + step] = self._predict_packed(_packed_rows(part - part[0], events[part[0]:part[-1]], width))
         return out
 
     def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
@@ -1363,6 +1435,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 active = np.delete(active, failed)
 
 
+def _packed_rows(offsets, events, width: int) -> np.ndarray:
+    """The bit-packed rows of `width` bytes of the shots with these events."""
+    packed = np.zeros((len(offsets) - 1, width), dtype=np.uint8)
+    shot = np.repeat(np.arange(len(packed)), np.diff(offsets))
+    np.bitwise_or.at(packed, (shot, events >> 3), (1 << (events & 7)).astype(np.uint8))
+    return packed
+
+
 def _check_shape(detections: np.ndarray, num_detectors: int) -> None:
     """Raises ValueError unless `detections` is a (shots, num_detectors) array."""
     shape = np.shape(detections)
@@ -1963,12 +2043,14 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
 _DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
-            "_costs", "_first", "_num_nodes", "_matchable") + _LIFT
+            "_costs", "_first", "_num_nodes", "_matchable", "_shots_tables") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.
 _RETRY_BLOCKS = 32
 _RETRY_FRACTION = 0.02
+# The shots with which `_decode_more` times `_decode_batch`. The first of them prepare PyMatching's graph.
+_BATCH_PROBES = 8, 40
 
 # `_decode_certified` takes blocks this many times as large as the others.
 _CERTIFIED_BLOCK = 4
@@ -1999,10 +2081,11 @@ _SHORT_RUN_SECONDS = 0.05
 # `_block_shots`' probes are blocks this many times smaller than a whole one.
 _PROBE_SHIFT = 4
 # `_decode_few` takes calls of at most `_FEW_SHOTS` shots, and of at most `_MORE_SHOTS`, the most that its
-# native call takes, when they are one block. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
+# native call takes, when they have at most `_MORE_ENTRIES` entries. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
 # it saves nothing at high noise.
 _FEW_SHOTS = 256
 _MORE_SHOTS = 4096
+_MORE_ENTRIES = 1 << 23
 _LIFT_SHOTS = 64
 _SINGLE_SHOTS = 16
 _BUILD_SCALE = 1.0

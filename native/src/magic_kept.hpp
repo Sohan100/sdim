@@ -20,6 +20,7 @@
 #include <mutex>
 #include <vector>
 
+#include "fork_lock.hpp"
 #include "team.hpp"
 
 // The shots of a block (sdim.dem._SAMPLE_CHUNK).
@@ -531,7 +532,7 @@ struct KeptPlan {
     sdim_magic::Image fixed;   // those of them that no axis touches
 
     // The caches that no walk uses now.
-    mutable std::mutex lock;
+    mutable sdim_native::ForkLock lock;
     mutable std::vector<std::unique_ptr<TurnCache>> caches;
     mutable DrawnAhead ahead;   // a call takes it out while it draws
 };
@@ -542,7 +543,7 @@ struct TurnLease {
     std::unique_ptr<TurnCache> cache;
 
     explicit TurnLease(const KeptPlan& plan) : p(plan) {
-        const std::lock_guard<std::mutex> guard(p.lock);
+        const std::lock_guard<sdim_native::ForkLock> guard(p.lock);
         if (p.caches.empty()) {
             p.caches.reserve(p.caches.capacity() + 1);
             cache = std::make_unique<TurnCache>();
@@ -554,7 +555,7 @@ struct TurnLease {
     TurnLease(const TurnLease&) = delete;
     TurnLease& operator=(const TurnLease&) = delete;
     ~TurnLease() {
-        const std::lock_guard<std::mutex> guard(p.lock);
+        const std::lock_guard<sdim_native::ForkLock> guard(p.lock);
         p.caches.push_back(std::move(cache));
     }
 };

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
+- `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
 
 ## [1.0.0] - 2024-09-19
 
@@ -1093,6 +1094,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- shepherd: `collect` samples, decodes and counts in one C++ loop with `union_find`, and with `pymatching` at q = 2 once its
+  tables are made, for batches of at least 1,024 shots. The counts are the same for the same shots, and the memory of a batch
+  doesn't grow with its shots. With `num_workers=0` the loop uses all threads of sdim, in a worker process one. At d = 5 and
+  p = 0.001 a shot takes 27 ns instead of 380 with `pymatching` and four threads. The decoder `none` keeps its way through
+  dense rows, which is faster for it.
+- shepherd: Ctrl+C during such a batch leaves the sampler where it was before the batch. Before, the sampler had moved on if
+  the shots were already drawn.
+- shepherd: `union_find` takes 19 to 38 % less time with sdim's native module, with the same predictions.
 - **Samples for the same seed differ from 2.0.** The samplers of `Program` and of detector error models now draw the noise
   events of a shot directly. They no longer go through every noise gate or mechanism. The shots follow the same law as
   before. For the old samples, use sdim 2.0.2.
@@ -1403,6 +1412,16 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The samplers of detector error models and of circuits with T gates could keep their lock after a Ctrl+C with
   Python 3.14, or after a failed allocation with any version. The next call from another thread then waited
   forever.
+- `Circuit`, `Program`, the plans of the samplers and the loading of kernels no longer keep a lock after a Ctrl+C
+  with Python 3.14. The next call from another thread then waited forever.
+- Ctrl+C at the end of a loop could skip a clean-up with Python 3.13, such as closing the files of
+  `sdim detect` and `sample_write`, or ending the workers of `shepherd.collect`.
+- Ctrl+C during `MagicLoop.sample` or `PartitionedSampler.sample` puts all of its streams and counters back where
+  they were. Only a Ctrl+C that arrives once the rows are complete, as the call returns, loses them. Threads that
+  share one of these samplers take turns, also for `MagicLoop.counters`, and a call from inside a call of the same
+  thread gets a `RuntimeError` from `PartitionedSampler` too.
+- A process that forks while another thread draws from a sampler no longer leaves the child with a sampler that
+  waits forever. This holds for the locks in Python and for those in the C++ extension.
 - Ctrl+C during a call that runs numba kernels could end the process with a segmentation fault: numba can
   return a tuple with items missing. Such a call now raises `KeyboardInterrupt`, also when the signal handler
   had raised something else, which numba has lost.

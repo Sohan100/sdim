@@ -22,6 +22,7 @@
 
 #include "decode_rows.hpp"
 #include "match_kernel.hpp"
+#include "shot_decoder.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -94,6 +95,7 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
                                      masks.data()[ae[a]]});
     }
     out->arc_start[n] = static_cast<int64_t>(out->arcs.size());
+    for (const Arc& arc : out->arcs) out->longest = std::max(out->longest, arc.dist);
 
     std::vector<uint64_t> label(static_cast<std::size_t>(n), 0);
     std::vector<int64_t> dist(static_cast<std::size_t>(n), -1);
@@ -165,9 +167,8 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     auto out = std::make_unique<MatchTables>();
     out->n = n;
     out->coboundary = false;
-    out->size = 3;
     out->local = true;
-    out->levels = 5;
+    out->levels = 8;
     if (n >= (int64_t(1) << 31)) return out.release();
     // PyMatching's integers, as `_certify.integer_weights` has them.
     double top = 0.0;
@@ -194,6 +195,7 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
             seen[out->weights++] = w[e];
     }
     if (most / least > (int64_t(1) << 16)) return out.release();       // too many buckets
+    out->longest = static_cast<uint32_t>(2 * most);
 
     // The edges of each node in edge order.
     auto& start = out->arc_start;
@@ -451,6 +453,8 @@ class MatchRows {
             nb::gil_scoped_release release;
             solve(rows, *work, predicted);
         }
+        shots_.fetch_add(rows.shots, std::memory_order_relaxed);
+        left_.fetch_add(static_cast<int64_t>(work->left.size()), std::memory_order_relaxed);
         bool done = true;
         if (!work->left.empty()) {
             done = ask(owner.attr("_rows_graph"), *work, predicted);
@@ -459,6 +463,12 @@ class MatchRows {
         }
         pool_.give_back(std::move(work));
         return done ? out : nb::none();
+    }
+
+    // The share of all shots so far that were left to PyMatching.
+    double share() const {
+        const int64_t shots = shots_.load(std::memory_order_relaxed);
+        return shots > 0 ? static_cast<double>(left_.load(std::memory_order_relaxed)) / static_cast<double>(shots) : 0.0;
     }
 
     // Whether the last shots were left to PyMatching, so that the next ones go there at once.
@@ -471,6 +481,7 @@ class MatchRows {
     static constexpr uint32_t kEvery = 32;
     mutable std::atomic<int32_t> in_a_row_{0};
     mutable std::atomic<uint32_t> passed_{0};
+    mutable std::atomic<int64_t> shots_{0}, left_{0};    // so far, and those left to PyMatching
     // What is left of the work that PyMatching's graph is worth, for the shots that pass their own bounds.
     mutable std::atomic<int64_t> more_nodes_{0}, more_links_{0};
 
@@ -571,11 +582,65 @@ class MatchRows {
     sdim_native::WorkPool<Work> pool_;
 };
 
+// The tables of a decoder at q = 2 for the loop of sample_decode.cpp.
+struct MatchShots {
+    nb::object held;
+    const MatchTables* tables;
+    std::vector<uint8_t> matchable;     // by node, whether its events count
+    int64_t detectors, observables;
+
+    MatchShots(nb::object of, U8In1 nodes, int64_t detectors, int64_t observables)
+        : held(std::move(of)), tables(nb::cast<const MatchTables*>(held)), matchable(nodes.data(), nodes.data() + nodes.shape(0)),
+          detectors(detectors), observables(observables) {
+        const auto n = static_cast<int64_t>(matchable.size());
+        if (!tables->usable || tables->n != n || detectors < n || observables < 1 || observables > 64)
+            throw std::invalid_argument("MatchShots: tables that cannot be used, or sizes that do not match");
+    }
+};
+
+// Predicts what decode_match_sparse does.
+class MatchDecoder final : public sdim_native::ShotDecoder {
+  public:
+    explicit MatchDecoder(const MatchShots& shots)
+        : S(shots), matcher_(*shots.tables), all_(std::all_of(shots.matchable.begin(), shots.matchable.end(), [](uint8_t x) { return x != 0; })) {}
+    bool decode(const int64_t* detectors, const uint32_t*, std::size_t n, int64_t* out) override {
+        if (n > static_cast<std::size_t>(kMaxEvents)) return false;
+        if (events_.size() < n) events_.resize(n);
+        const auto nodes = static_cast<int64_t>(S.matchable.size());
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < n && detectors[i] < nodes; ++i) {
+            events_[k] = static_cast<int32_t>(detectors[i]);
+            k += all_ || S.matchable[static_cast<std::size_t>(detectors[i])] != 0;
+        }
+        uint64_t mask = 0;
+        int64_t weight = 0;
+        if (k != 0 && !matcher_.solve(static_cast<int32_t>(k), events_.data(), mask, weight)) return false;
+        for (int64_t o = 0; o < S.observables; ++o) out[o] = static_cast<int64_t>((mask >> o) & 1u);
+        return true;
+    }
+
+  private:
+    const MatchShots& S;
+    Matcher matcher_;
+    bool all_;
+    std::vector<int32_t> events_;
+};
+
 }  // namespace
 
 namespace sdim_native {
 
+bool match_decoder(nb::handle tables, DecoderKind& out) {
+    if (!nb::isinstance<MatchShots>(tables)) return false;
+    const auto* const shots = nb::cast<const MatchShots*>(tables);
+    out.q = 2, out.detectors = shots->detectors, out.observables = shots->observables;
+    out.make = [shots] { return std::make_unique<MatchDecoder>(*shots); };
+    return true;
+}
+
 void bind_decode_match(nb::module_& m) {
+    nb::class_<MatchShots>(m, "MatchShots")
+        .def(nb::init<nb::object, U8In1, int64_t, int64_t>(), "tables"_a, "matchable"_a.noconvert(), "detectors"_a, "observables"_a);
     nb::class_<MatchTables>(m, "MatchTables")
         .def_ro("usable", &MatchTables::usable, "Whether decode_match tries any shot with these tables.")
         .def_rw("guarded", &MatchTables::guarded, "Whether shots that PyMatching may not return from are left. Set it before the first shot.")
@@ -586,6 +651,7 @@ void bind_decode_match(nb::module_& m) {
         .def(nb::init<nb::object, U8In1, int64_t, int64_t, int64_t, bool>(), "tables"_a.none(), "matchable"_a.noconvert(),
              "num_detectors"_a, "num_observables"_a, "most"_a = kMaxEvents, "graph"_a = true)
         .def_prop_ro("leaves", &MatchRows::leaves, "Whether the last shots were all left to PyMatching.")
+        .def_prop_ro("share", &MatchRows::share, "The share of the shots so far that were left to PyMatching.")
         .def("__call__", &MatchRows::decode, "detections"_a.none(), "owner"_a,
              "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
     m.def("match_tables", &make_tables, "n"_a, "wide"_a.noconvert(), "ball_ptr"_a.noconvert(),

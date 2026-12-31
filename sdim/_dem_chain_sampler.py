@@ -291,9 +291,10 @@ class ChainDemSampler(CompiledDemSampler):
             obs[done:] = rest_obs[:shots - done]
             parts.append(_fired_rows(fired, 0, shots - done))
             rest = _Rest(rest_det, None, rest_obs, shots - done)
+        made = _join_fired(parts)
         # As in `sample`, the stream moves on only after everything above went through.
         self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
-        return det, obs, _join_fired(parts)
+        return det, obs, made
 
     def _sample_sparse(self, shots: int, return_fired: bool) -> tuple:
         """
@@ -343,12 +344,13 @@ class ChainDemSampler(CompiledDemSampler):
                 rest_fired = (block - 1, fired)
                 fired_parts.append(_fired_rows(fired, 0, shots - done))
             rest = _Rest(None, sparse, rest_obs, shots - done)
+        sparse = _join_sparse(parts, dtype)
+        made = (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
         # As in `sample`, the stream moves on only after everything above went through.
         self._next_block, self._rest = block, rest
         if return_fired:
             self._rest_fired = rest_fired if rest is not None else None
-        sparse = _join_sparse(parts, dtype)
-        return (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
+        return made
 
     def _draw_sparse(self, block: int, obs, record: bool) -> tuple:
         """

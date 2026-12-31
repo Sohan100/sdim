@@ -3,11 +3,12 @@ from .gatedata import (IDENTITY_ERROR_IDS, IDENTITY_ERRORS, OBSERVABLE_PART, SWE
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        parse_pauli_product)
 from . import _ancilla
+from ._locks import FORKING as _FORKING, let_fork as _let_fork, under_lock as _under_lock
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .pauli_channel import _LazyPattern, _is_bool, _numpy_type, _reuse_or_canonical
 from typing import Union, Optional, List
 from contextlib import contextmanager
-from functools import partial, wraps
+from functools import wraps
 from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
@@ -615,24 +616,30 @@ class _Shared:
     def store(self):
         held = self._store
         if type(held) is tuple:
-            with _SHARED_LOCK:
-                held = self._store
-                if type(held) is tuple:
-                    made = _store_from(held)
-                    if self._store is held: self._store = made      # noqa: E701, E702
-                    held = self._store
+            return _under_lock(_SHARED_LOCK, self._load)
+        return held
+
+    def _load(self):
+        held = self._store
+        if type(held) is tuple:
+            made = _store_from(held)
+            if self._store is held: self._store = made      # noqa: E701, E702
+            held = self._store
         return held
 
     def instructions(self) -> list:
         if self.made is None:
-            with _SHARED_LOCK:
-                held = self._store
-                if self.made is None and held is not None:
-                    # From a copy, as making them gives the rows their dicts and writes loops out: another thread, or
-                    # what a signal handler has interrupted, can still join the calls of `store`.
-                    if type(held) is tuple: made = _store_from((*held[:6], held[6][:], {**held[7]})).instructions()      # noqa: E701
-                    else: made = held._clone().instructions()      # noqa: E701
-                    if self.made is None: _SHARED_MADE[0] += 1; self.made, self._store = made, None      # noqa: E701, E702
+            return _under_lock(_SHARED_LOCK, self._make)
+        return self.made
+
+    def _make(self):
+        held = self._store
+        if self.made is None and held is not None:
+            # From a copy, as making them gives the rows their dicts and writes loops out: another thread, or
+            # what a signal handler has interrupted, can still join the calls of `store`.
+            if type(held) is tuple: made = _store_from((*held[:6], held[6][:], {**held[7]})).instructions()      # noqa: E701
+            else: made = held._clone().instructions()      # noqa: E701
+            if self.made is None: _SHARED_MADE[0] += 1; self.made, self._store = made, None      # noqa: E701, E702
         return self.made
 
 
@@ -873,15 +880,17 @@ class _OperationStore:
 
     def _read_in(self) -> None:
         """Fills the slots of a store from of_text, all or, after an error, none."""
-        with self.lock:
-            unread = self.unread
-            if unread is None:
-                return
-            made = unread[0]()
-            # What only the text gave the object can't be changed. A table can, by whoever reads the gates from now on.
-            core = None if unread[1][1] else (self.version, len(made.rows), unread[1])
-            # A signal handler may have come first. This line calls nothing (see the rule above).
-            if self.unread is unread: self.behind, self.indexed, self.nodes, self.starts, self.covered, self.leaves, self.joined, self.short, self._checked, self._exposed, self.qudits, self.targets, self.heads, self.params, self.odd, self.pending, self.terms, self.term_ends, self.folded, self.open_loops, self.item_size, self._cache, self._bare, self._derived, self._known_heads, self._head_table, self.kept_core, self.rows, self.unread = None, made.indexed, made.nodes, made.starts, made.covered, made.leaves, made.joined, made.short, made._checked, made._exposed, made.qudits, made.targets, made.heads, made.params, made.odd, made.pending, made.terms, made.term_ends, made.folded, made.open_loops, made.item_size, made._cache, made._bare, made._derived, made._known_heads, made._head_table, core, made.rows, None      # noqa: E701, E702
+        _under_lock(self.lock, self._read_locked)
+
+    def _read_locked(self):
+        unread = self.unread
+        if unread is None:
+            return
+        made = unread[0]()
+        # What only the text gave the object can't be changed. A table can, by whoever reads the gates from now on.
+        core = None if unread[1][1] else (self.version, len(made.rows), unread[1])
+        # A signal handler may have come first. This line calls nothing (see the rule above).
+        if self.unread is unread: self.behind, self.indexed, self.nodes, self.starts, self.covered, self.leaves, self.joined, self.short, self._checked, self._exposed, self.qudits, self.targets, self.heads, self.params, self.odd, self.pending, self.terms, self.term_ends, self.folded, self.open_loops, self.item_size, self._cache, self._bare, self._derived, self._known_heads, self._head_table, self.kept_core, self.rows, self.unread = None, made.indexed, made.nodes, made.starts, made.covered, made.leaves, made.joined, made.short, made._checked, made._exposed, made.qudits, made.targets, made.heads, made.params, made.odd, made.pending, made.terms, made.term_ends, made.folded, made.open_loops, made.item_size, made._cache, made._bare, made._derived, made._known_heads, made._head_table, core, made.rows, None      # noqa: E701, E702
 
     def _with_table(self, old, table) -> "_OperationStore":
         """This store, that nobody else has yet, with the gate table `table` for its calls in the place of `old`."""
@@ -959,17 +968,32 @@ class _OperationStore:
         What work(version, *args) returns, a method that follows the rule above: it takes its result only if `version`
         has not changed, and returns _AGAIN if it has.  An exception goes out as it is.
         """
-        # `with` and not acquire(), after which Ctrl+C can come before a `try` and leave the lock held.
-        with self.lock:
-            self.readers += 1       # a native append then comes through Python, which counts it as a change
-            try:
-                while True:
-                    seen = self.version
-                    made = work(seen, *args)
-                    if made is not _AGAIN:
-                        return made
-            finally:
-                self.readers -= 1
+        # `held` written out around the loop, since each step of a short call on a circuit comes here.
+        lock, readers = self.lock, None
+        outer = lock._is_owned()
+        if _FORKING and not outer:
+            _let_fork()
+        try:
+            if not outer:
+                lock.acquire()
+            readers = self.readers
+            self.readers = readers + 1
+            while True:
+                seen = self.version
+                made = work(seen, *args)
+                if made is _AGAIN:
+                    continue
+                break
+            result = made       # so that no jump of the loop leaves the `try` on Python 3.13
+        finally:
+            if readers is not None:
+                self.readers = readers
+            if not outer:
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+        return result
 
     def _tail(self) -> "_OperationStore":
         """
@@ -1034,28 +1058,14 @@ class _OperationStore:
             raise
         return False
 
-    # `with store:` holds the lock, and a racing native append comes back through Python for it (see `readers`).
-    # `with` calls what the two properties return, which is C and does all of it in one call.  In a Python function a
-    # signal handler could raise after the lock is taken, or before it is given back, and it would stay held.
-    # Without the extension there is no native append, so the lock is enough.
-    @property
-    def __enter__(self):
-        if _load_store():
-            return partial(_NATIVE_STORE[0].take_locks, (self,), (self.lock,))
-        return self.lock.__enter__
-
-    @property
-    def __exit__(self):
-        if _load_store():
-            return partial(_NATIVE_STORE[0].release_locks, (self,), (self.lock,))
-        return self.lock.__exit__
-
     def append(self, block) -> None:
         # A Program holds the same lock from its first read through cache publication.
-        with self.lock:
-            self._append_block(block)
-            if self.closed:
-                self.late()
+        _under_lock(self.lock, self._append, block)
+
+    def _append(self, block):
+        self._append_block(block)
+        if self.closed:
+            self.late()
 
     def _append_block(self, block) -> None:
         """
@@ -1293,26 +1303,30 @@ class _OperationStore:
         records, ends, coefs = (np.ascontiguousarray(x, dtype=np.int64) for x in (records, ends, coefs))
         if records.ndim != 1 or ends.ndim != 1 or coefs.shape != records.shape:
             raise ValueError("the ends and coefficients do not fit the records")
-        with self.lock:
-            if self.pending:
-                self._pack()
-            native = _NATIVE_STORE[0]
-            self.version += 1
-            if native is not None and native.store_terms_rows(self, head, records, ends, coefs, q, before):
-                return
-            if q < 2:
-                raise ValueError("the dimension of a sum of records is at least 2")
-            if np.any(np.diff(ends, prepend=0) < 0):
-                raise ValueError("the ends of the sums are not in order")
-            if (int(ends[-1]) if len(ends) else 0) != len(records):
-                raise ValueError("the ends and coefficients do not fit the records")
-            for record in records.tolist():
-                if record >= 0 or not self.open_loops and before + record < 0:
-                    raise ValueError(f"rec[{record}] is not one of the {before} records before it")
-            records, coefs, start = records.tolist(), coefs.tolist(), 0
-            for end in ends.tolist():
-                self._append_terms(head, None, records[start:end], coefs[start:end], q, before)
-                start = end
+        _under_lock(self.lock, self._append_sums_locked, head, records, ends, coefs, q, before)
+
+    def _append_sums_locked(self, head, records, ends, coefs, q, before):
+        from ._tls import np
+        if self.pending:
+            self._pack()
+        native = _NATIVE_STORE[0]
+        self.version += 1
+        if native is not None and native.store_terms_rows(self, head, records, ends, coefs, q, before):
+            return
+        if q < 2:
+            raise ValueError("the dimension of a sum of records is at least 2")
+        if np.any(np.diff(ends, prepend=0) < 0):
+            raise ValueError("the ends of the sums are not in order")
+        if (int(ends[-1]) if len(ends) else 0) != len(records):
+            raise ValueError("the ends and coefficients do not fit the records")
+        for record in records.tolist():
+            if record < 0 and (self.open_loops or before + record >= 0):
+                continue
+            raise ValueError(f"rec[{record}] is not one of the {before} records before it")
+        records, coefs, start = records.tolist(), coefs.tolist(), 0
+        for end in ends.tolist():
+            self._append_terms(head, None, records[start:end], coefs[start:end], q, before)
+            start = end
 
     def _close_loop(self) -> None:
         self._change(self._close_loop_now)
@@ -1344,19 +1358,23 @@ class _OperationStore:
 
     def runs_gate(self, gate_ids) -> bool:
         """Whether a call that runs has one of these gate ids, without writing the loops out."""
-        with self:
-            if self.pending:
-                self._pack()
-            skip, rows, odd = 0, self.rows[:], self.odd
-            for row, (gate_id, _, _, times, _, body) in enumerate(_ROW.iter_unpack(rows)):
-                if row < skip:
-                    continue
-                if gate_id == _LOOP_GATE:
-                    if not times:
-                        skip = row + 1 + body
-                elif (odd[row][2] if gate_id == _NO_GATE else gate_id) in gate_ids:
-                    return True
-            return False
+        return self.held(self._runs_gate, gate_ids)
+
+    def _runs_gate(self, gate_ids):
+        if self.pending:
+            self._pack()
+        skip, rows, odd = 0, self.rows[:], self.odd
+        for row, (gate_id, _, _, times, _, body) in enumerate(_ROW.iter_unpack(rows)):
+            if row < skip:
+                continue
+            if gate_id == _LOOP_GATE:
+                if not times:
+                    skip = row + 1 + body
+                continue
+            if (odd[row][2] if gate_id == _NO_GATE else gate_id) not in gate_ids:
+                continue
+            return True
+        return False
 
     def _written_rows(self) -> int:
         """The number of rows with the loops written out, which this does not do."""
@@ -1443,14 +1461,28 @@ class _OperationStore:
 
     def held(self, work, *args):
         """
-        work(*args) while the lock is held and appends in C++ go through Python, as in `with store:`.
+        work(*args) while the lock is held. A racing append in C++ then goes through Python, which waits for it (see `readers`).
         """
-        with self.lock:
-            self.readers += 1
-            try:
-                return work(*args)
-            finally:
-                self.readers -= 1
+        # `under_lock` written out, since many short calls come here.
+        lock, readers = self.lock, None
+        outer = lock._is_owned()
+        if _FORKING and not outer:
+            _let_fork()
+        try:
+            if not outer:
+                lock.acquire()
+            readers = self.readers
+            self.readers = readers + 1
+            result = work(*args)
+        finally:
+            if readers is not None:
+                self.readers = readers
+            if not outer:
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+        return result
 
     def _folded(self) -> "_OperationStore":
         """This store, or when its loops have been written out another one that has them.  Not after the next change."""
@@ -1944,30 +1976,32 @@ class _OperationStore:
         if native is not None:
             if layout is None or self.layout == layout: return native.store_params(self, row)      # noqa: E701, E702
             return _EMPTY
-        with _PARAMS_LOCK:
-            while True:
-                now, rows, params, heads, terms, ends = self.layout, self.rows, self.params, self.heads, self.terms, self.term_ends
-                if layout is not None and now != layout:
-                    return _EMPTY
-                own = rows[32 * row:32 * row + 32]
-                _, head, _, slot, _, _ = _ROW.unpack(own)
-                if slot == _NO_PARAMS:
-                    made = {}
-                elif slot <= -2:
-                    block = -2 - slot
-                    start = _INT64.unpack_from(ends, 8 * block - 8)[0] if block else 0
-                    stop, = _INT64.unpack_from(ends, 8 * block)
-                    made = _terms_params(heads[head], array("q", terms[16 * start:16 * stop]))
-                else:
-                    made = params[slot]
-                    if type(made) is dict:
-                        return made
-                    keys = heads[head][4]
-                    made = dict(zip(keys, made)) if type(made) is tuple else {keys[0]: made}
-                slot_of_new = len(params)
-                at, new, place, old = bytearray(_INT64.pack(slot_of_new)), [made], slice(32 * row + 16, 32 * row + 24), own[16:24]
-                # Into the arrays that were read: if others have taken their place it is dropped with them.
-                if rows[place] == old and not params[slot_of_new:]: params += new; rows[place] = at; return made      # noqa: E701, E702
+        return _under_lock(_PARAMS_LOCK, self._params_locked, row, layout)
+
+    def _params_locked(self, row, layout):
+        while True:
+            now, rows, params, heads, terms, ends = self.layout, self.rows, self.params, self.heads, self.terms, self.term_ends
+            if layout is not None and now != layout:
+                return _EMPTY
+            own = rows[32 * row:32 * row + 32]
+            _, head, _, slot, _, _ = _ROW.unpack(own)
+            if slot == _NO_PARAMS:
+                made = {}
+            elif slot <= -2:
+                block = -2 - slot
+                start = _INT64.unpack_from(ends, 8 * block - 8)[0] if block else 0
+                stop, = _INT64.unpack_from(ends, 8 * block)
+                made = _terms_params(heads[head], array("q", terms[16 * start:16 * stop]))
+            else:
+                made = params[slot]
+                if type(made) is dict:
+                    return made
+                keys = heads[head][4]
+                made = dict(zip(keys, made)) if type(made) is tuple else {keys[0]: made}
+            slot_of_new = len(params)
+            at, new, place, old = bytearray(_INT64.pack(slot_of_new)), [made], slice(32 * row + 16, 32 * row + 24), own[16:24]
+            # Into the arrays that were read: if others have taken their place it is dropped with them.
+            if rows[place] == old and not params[slot_of_new:]: params += new; rows[place] = at; return made      # noqa: E701, E702
 
     def _pass_params(self, layout, count: int) -> list:
         """
@@ -2107,9 +2141,11 @@ class _OperationStore:
 
     def _made_for(self, fields) -> list:
         """Install the list made by the first reader, provided the circuit still has this store."""
-        with self.lock:
-            if fields.get("operations") is self: fields["operations"] = self.made      # noqa: E701
-            return fields.get("operations")
+        return _under_lock(self.lock, self._made_for_locked, fields)
+
+    def _made_for_locked(self, fields):
+        if fields.get("operations") is self: fields["operations"] = self.made      # noqa: E701
+        return fields.get("operations")
 
     def _materialize_now(self, seen, fields):
         # Not `closed`: a fork may have copied this store closed by a thread it left behind,
@@ -2698,21 +2734,24 @@ def has_gate(circuit, names) -> bool:
     """
     operations = getattr(circuit, "__dict__", {}).get("operations")
     if type(operations) is _OperationStore:
-        with operations:
-            while True:
-                seen, held = operations.version, [None]
-                # An instruction that joined circuits share can have another name by now, which its object alone has.
-                if not operations.closed and not operations.exposed():
-                    held = [head[2] for head in operations.heads]
-                    for block in (*operations.odd.values(), *operations.pending):
-                        held.append(block[7] if type(block) is tuple and len(block) == 8 else None)
-                # A signal handler can move the waiting calls to the arrays between two of these reads.
-                if operations.version == seen:
-                    break
-            if all(type(name) is str and name not in names for name in held):
-                return False
+        if operations.held(_absent, operations, names):
+            return False
     # Also after a match in the store, which can be in a loop of no rounds.
     return any(op.name in names for op in circuit.operations)
+
+
+def _absent(operations, names):
+    while True:
+        seen, held = operations.version, [None]
+        # An instruction that joined circuits share can have another name by now, which its object alone has.
+        if not operations.closed and not operations.exposed():
+            held = [head[2] for head in operations.heads]
+            for block in (*operations.odd.values(), *operations.pending):
+                held.append(block[7] if type(block) is tuple and len(block) == 8 else None)
+        # A signal handler can move the waiting calls to the arrays between two of these reads.
+        if operations.version == seen:
+            break
+    return all(type(name) is str and name not in names for name in held)
 
 
 # Attribute lookups can re-enter here.  A fork releases it in the child (see _after_fork_in_child).
@@ -2729,14 +2768,35 @@ def _run_lock_of(circuit):
         return circuit._run_lock
     except AttributeError:
         pass
-    with _RUN_LOCK_MADE:
-        try:
-            return circuit._run_lock
-        except AttributeError:
-            operations = circuit.__dict__.get("operations")
-            lock = operations.lock if type(operations) is _OperationStore else RLock()
-            object.__setattr__(circuit, "_run_lock", lock)
-            return lock
+    return _under_lock(_RUN_LOCK_MADE, _make_run_lock, circuit)
+
+
+def _make_run_lock(circuit):
+    try:
+        return circuit._run_lock
+    except AttributeError:
+        operations = circuit.__dict__.get("operations")
+        lock = operations.lock if type(operations) is _OperationStore else RLock()
+        object.__setattr__(circuit, "_run_lock", lock)
+        return lock
+
+
+def _append_named(circuit, name, control, target, params):
+    _list_of(circuit).append(CircuitInstruction(circuit.gate_data, name, control, target, params=params))
+
+
+def _append_instruction(circuit, instruction):
+    held = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
+    if type(held) is not list:      # `_list_of` gives the list itself, so that a short call saves that step
+        held = _list_of(circuit)
+    held.append(instruction)
+
+
+def _extend_instructions(circuit, head, name, controls, targets, params):
+    held = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
+    if type(held) is not list:
+        held = _list_of(circuit)
+    held.extend(_make_instructions(head, name, controls, targets, params))
 
 
 @_as_dataclass(init=False, repr=False, eq=False)
@@ -3040,8 +3100,7 @@ class Circuit:
             # A subclass, or a replaced get_gate_id or get_gate_name, may answer in its own way,
             # every time, and the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
-                with _run_lock_of(self):
-                    _list_of(self).append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
+                _under_lock(_run_lock_of(self), _append_named, self, gate_name_upper, c, t, kwargs)
             return
         if not control:
             return
@@ -3067,11 +3126,9 @@ class Circuit:
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = kwargs
-            with _run_lock_of(self):
-                _list_of(self).append(instruction)
+            _under_lock(_run_lock_of(self), _append_instruction, self, instruction)
         else:
-            with _run_lock_of(self):
-                _list_of(self).extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
+            _under_lock(_run_lock_of(self), _extend_instructions, self, head, gate_name_upper, control, target, kwargs)
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
         """
@@ -3604,8 +3661,7 @@ class Circuit:
         if controls[0] is not None and targets is None:
             targets = [None] * len(controls)
         # The fields in add_gate's order, so the pickles are those of the instructions it makes.
-        with _run_lock_of(self):
-            _list_of(self).extend(_make_instructions(head, gate_name_upper, controls, targets, params))
+        _under_lock(_run_lock_of(self), _extend_instructions, self, head, gate_name_upper, controls, targets, params)
 
     def without_noise(self) -> "Circuit":
         """
@@ -4039,25 +4095,59 @@ def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> N
 _RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
 
 
+# Samplers keep `lock` in the frame of either helper, or in one of the two calls that inline
+# acquisition. Finding the active locks here costs nothing when a sampler is made or used.
+_SAMPLER_LOCKS = {"under_lock", "alone_under_lock", "CompiledDemSampler._next_rows", "MagicSampler._or_go_back"}
+
+
+_CAN_PAUSE = 0x20 | 0x80 | 0x100 | 0x200      # the code flags of generators and coroutines, as in `inspect`
+
+
+def _frames_of(ident, frame) -> list:
+    """
+    The frames of another thread, from the innermost out.
+
+    That thread can run on in the meantime. A frame that ends keeps its link to its caller, but a generator that is left
+    loses it, and the callers may hold a lock. The look then starts again from where the thread is.
+    """
+    frames, again = [], 1000        # a limit for a thread whose outermost frame is a generator
+    while frame is not None:
+        frames.append(frame)
+        back = frame.f_back
+        if back is None and again and frame.f_code.co_flags & _CAN_PAUSE:
+            again -= 1
+            back = sys._current_frames().get(ident)
+        frame = back
+    return frames
+
+
 def _before_fork() -> None:
     found, namespaces, me = [], set(), get_ident()
+    _FORKING.append(me)         # before the look: from here on no other thread takes a lock (see sdim._locks)
     programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
     try:
-        frames = list(sys._current_frames().items())
+        # All frames before anything else is read, which takes longer.
+        frames = [_frames_of(ident, frame) for ident, frame in sys._current_frames().items() if ident != me]
     except Exception:
         frames = []
-    for ident, frame in frames:
-        while ident != me and frame is not None:
+    for thread in frames:
+        for frame in thread:
             try:
                 # Only sdim's locals: before Python 3.13, f_locals keeps a copy alive with the frame.
-                values = list(frame.f_locals.values()) if frame.f_code.co_filename.startswith(_SDIM_DIRECTORY) else []
+                values = []
+                if frame.f_code.co_filename.startswith(_SDIM_DIRECTORY):
+                    local = frame.f_locals
+                    if frame.f_code.co_qualname in _SAMPLER_LOCKS and isinstance(lock := local.get("lock"), RLock):
+                        found.append(lock)
+                    if frame.f_code.co_name == "_under_circuits":
+                        found.extend(local.get("locks", ()))    # of any number of circuits
+                    values.extend(local.values())
                 namespace = frame.f_globals
                 if id(namespace) not in namespaces:
                     namespaces.add(id(namespace))
                     values.extend(namespace.values())
-                frame = frame.f_back
             except Exception:
-                break
+                continue
             for value in values:
                 try:
                     _fork_locks_of(value, found, False, programs)
@@ -4067,12 +4157,19 @@ def _before_fork() -> None:
 
 
 def _after_fork_in_parent() -> None:
-    _FORK_FOUND.pop(get_ident(), None)
+    me = get_ident()
+    _FORK_FOUND.pop(me, None)
+    while me in _FORKING:
+        try:
+            _FORKING.remove(me)
+        except ValueError:      # a call that had waited too long has cleared the list
+            pass
 
 
 def _after_fork_in_child() -> None:
     found = _FORK_FOUND.pop(get_ident(), ())
     _FORK_FOUND.clear()
+    _FORKING.clear()
     held = set()
     for entry in (*_FORK_MODULE_LOCKS, *found):
         lock = entry[0] if type(entry) is tuple else entry

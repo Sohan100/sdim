@@ -30,7 +30,8 @@ import numpy as np
 
 from ._magic_correct import Composite, _add, _Data, composite, given, law, optimal, passes, r2b
 from ._magic_operator import MagicOperatorModel, operator_model
-from ._locks import IN_A_CALL, under_lock
+from ._locks import alone_under_lock, under_lock
+from ._signals import interrupt_behind
 from .dem import _pairwise_sum
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "InfidelityResult", "MagicLoop", "MagicStatus", "compile_loop",
@@ -489,8 +490,7 @@ class MagicLoop:
         self._data = None
         self._correctors: dict = {}
         self._counters = _zero_counters()
-        self._lock = threading.RLock()      # for `under_lock`
-        self._drawing = threading.local()   # `now` in a thread that is in `sample`
+        self._lock = threading.RLock()      # the sample, its status and the counters
         self._score_cache: dict = {}
         self._open_cache: dict = {}
 
@@ -572,7 +572,10 @@ class MagicLoop:
         fired line that names no fault, kept as a plain shift), lines_outside (the
         syndrome has probability 0 under the hypothesis), and the sampler's counters.
         """
-        out = under_lock(self._lock, dict, self._counters)
+        return under_lock(self._lock, self._counts)
+
+    def _counts(self):
+        out = self._counters.copy()
         out.update(self._sampler.counters())
         return out
 
@@ -593,16 +596,24 @@ class MagicLoop:
                 With `append_observables` the first item is one array with the observables after
                 the detectors in each row, in place of the first two. The status holds both apart.
         """
-        mine = self._drawing
-        if getattr(mine, "now", False):
-            raise RuntimeError(IN_A_CALL)
+        return alone_under_lock(self._lock, self._draw, shots, postselect, counts, threads, append_observables)
+
+    def _draw(self, shots, postselect, counts, threads, append_observables):
+        # The sampler has moved by the time we make the status. Keep the call together so that
+        # rolling it back cannot move the stream past a second thread's successful call.
+        sampler = self._sampler
+        place, before = sampler._place(), sampler._counters.copy()
         try:
-            mine.now = True         # per thread and no lock: other threads do not wait for the statuses of this one
-            result = self._sample_from(self._sampler, shots, postselect, counts, threads)
-        finally:
-            mine.now = False
-        if append_observables:
-            return (np.concatenate((result[0], result[1]), axis=1),) + result[2:]
+            result = self._sample_from(sampler, shots, postselect, counts, threads)
+            if append_observables:
+                result = (np.concatenate((result[0], result[1]), axis=1),) + result[2:]
+        except BaseException as caught:
+            sampler._go_to(place)
+            sampler._counters = before
+            interrupt = interrupt_behind(caught)        # numba can wrap it in a SystemError
+            if interrupt is not None:
+                raise interrupt from None
+            raise
         return result
 
     def _sample_from(self, sampler, shots, postselect, counts, threads):

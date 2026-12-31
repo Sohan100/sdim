@@ -407,7 +407,7 @@ Isa checked_isa(const std::string& text) {
 using Values = nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
 // A plan of sdim._poisson_build and the key of a stream. It holds the arrays, whose contents it trusts.
-class EventRows {
+class EventRows : public TileSource {
 public:
     // With arrays of its own.
     EventRows(EventArrays&& own, nb::object slow_counts, int64_t shots, int64_t stride, uint64_t start, uint64_t gamma,
@@ -555,20 +555,13 @@ public:
                       const std::string& isa_text) {
         const Isa isa = checked_isa(isa_text);
         const int from_item = q_ == 2 ? 0 : residue_bytes(q_);
-        const int64_t most = q_ == 2 ? std::min(stride_, INT64_MAX / 8) * 8 : stride_ / from_item;
         const auto item = nb::cast<int64_t>(dtype.attr("itemsize"));
-        if (first < 0 || n < 0 || n > INT64_MAX - shots_ - first || detectors < 0 || observables < 0 || detectors > most ||
-            observables > most - detectors || way < 0 || way > 2) {
-            throw std::invalid_argument("the stream of this seed has no such shots or columns");
-        }
+        if (way < 0 || way > 2) throw std::invalid_argument("way must be 0, 1 or 2");
+        check_sparse(first, n, detectors, observables);
         if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item) {
             throw std::invalid_argument("the type does not hold the residues");
         }
-        check_tiles(first / shots_, (first % shots_ + n + shots_ - 1) / shots_);
-        // Drawing from the events costs about as much for an event as `cost` bytes of a dense row, and less for a shot. Measured
-        // on surface and repetition codes and on random models of 30 to 30,000 detectors.
-        const double cost = q_ == 2 ? 30 : from_item == 1 ? 120 : from_item == 2 ? 35 : 80;
-        const bool marks = way ? way == 1 : static_cast<double>(stride_) + 20 >= cost * events_;
+        const bool marks = way ? way == 1 : marks_pay();
         // The buffers of a thread stay from call to call, since new pages for them cost more than a small call.
         static thread_local SparseOut out;
         out.clear();
@@ -581,12 +574,50 @@ public:
         return made;
     }
 
+    int64_t dimension() const override { return static_cast<int64_t>(q_); }
+    int64_t tile_shots() const override { return shots_; }
+    void prepare(int64_t first, int64_t n, int64_t detectors, int64_t observables) override {
+        check_sparse(first, n, detectors, observables);
+        parts_.need_all();
+        need_counts();
+        if (!marks_pay()) need_grid(n / shots_ + 1);
+    }
+    void draw_tile(int64_t tile, int64_t detectors, int64_t columns, Isa isa, SparseOut& out) override {
+        bool drawn;
+        if (marks_pay()) {
+            drawn = with_plan(true, [&](const auto& p) { return event_rows(p, {tile, 1, detectors, columns}, out, isa); });
+        } else {
+            const std::unique_ptr<uint8_t[]> rows(new uint8_t[static_cast<size_t>(shots_ * stride_)]);
+            drawn = draw_tiles(tile, 1, rows.get(), isa, true);
+            if (drawn) scan_rows(rows.get(), stride_, shots_, detectors, columns, q_ == 2 ? 0 : residue_bytes(q_), out);
+        }
+        if (!drawn) throw std::runtime_error("a tile was drawn before its count tables were there");
+    }
+
     int64_t blocks() const { return n_blocks_; }
 
     // The mean number of events of a shot.
     double events() const { return events_; }
 
 private:
+    void check_sparse(int64_t first, int64_t n, int64_t detectors, int64_t observables) const {
+        const int64_t most = q_ == 2 ? std::min(stride_, INT64_MAX / 8) * 8 : stride_ / residue_bytes(q_);
+        if (first < 0 || n < 0 || n > INT64_MAX - shots_ - first || detectors < 0 || observables < 0 || detectors > most ||
+            observables > most - detectors) {
+            throw std::invalid_argument("the stream of this seed has no such shots or columns");
+        }
+        check_tiles(first / shots_, (first % shots_ + n + shots_ - 1) / shots_);
+    }
+
+    // Whether sparse rows straight from the events are faster than through dense ones. An event costs about as much as `cost`
+    // bytes of a dense row, and a shot less. Measured on surface and repetition codes and on random models of 30 to 30,000
+    // detectors.
+    bool marks_pay() const {
+        const int item = q_ == 2 ? 0 : residue_bytes(q_);
+        const double cost = q_ == 2 ? 30 : item == 1 ? 120 : item == 2 ? 35 : 80;
+        return static_cast<double>(stride_) + 20 >= cost * events_;
+    }
+
     double sum_events() const {
         double sum = 0;
         for (int64_t b = 0; b < n_blocks_; ++b) {
@@ -631,7 +662,7 @@ private:
                     if (!draw_tiles(tile, 1, rows.get(), isa, counted)) return false;
                     scan_rows(rows.get(), stride_, now, detectors, columns, item, out);
                 } else {
-                    const std::lock_guard<std::mutex> hold(kept_lock_);
+                    const std::lock_guard<sdim_native::ForkLock> hold(kept_lock_);
                     if (marks && kept_tile_ != tile) {
                         if (kept_sparse_tile_ != tile || kept_detectors_ != detectors) {
                             kept_sparse_tile_ = kNoTile;
@@ -725,7 +756,7 @@ private:
     // call read yet. If more of the tile is wanted later, it is drawn whole.
     bool draws_alone(int64_t tile, int64_t begin, int64_t n) {
         if (n <= 0 || n > std::min(kFewShots, shots_ / 2) || begin + n > shots_) return false;
-        const std::lock_guard<std::mutex> hold(kept_lock_);
+        const std::lock_guard<sdim_native::ForkLock> hold(kept_lock_);
         // After a kept tile the calls go on through this one.
         const int64_t kept = std::max(kept_tile_, kept_sparse_tile_);
         const bool alone = tile != kept_tile_ && tile != kept_sparse_tile_ && tile != begun_tile_ && tile != kept + 1;
@@ -805,7 +836,7 @@ private:
                     }
                     put(rows.get(), at, n);
                 } else {
-                    const std::lock_guard<std::mutex> hold(kept_lock_);
+                    const std::lock_guard<sdim_native::ForkLock> hold(kept_lock_);
                     if (!keep_tile(tile, isa, counted)) {
                         return false;
                     }
@@ -970,7 +1001,7 @@ private:
     std::atomic<const LongRows*> long_{nullptr};
     std::atomic<const BitRows*> bits_{nullptr};
     // The rows of the tile that the last sample ended in.
-    std::mutex kept_lock_;
+    sdim_native::ForkLock kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;
     int64_t kept_tile_ = kNoTile;
     // The same as sparse rows, for `sparse`.
@@ -989,6 +1020,10 @@ nb::object make_event_rows(EventArrays&& arrays, nb::object slow_counts, int64_t
     return nb::cast(new EventRows(std::move(arrays), std::move(slow_counts), shots, stride, start, gamma, stream, q, nprime,
                                   per_word),
                     nb::rv_policy::take_ownership);
+}
+
+TileSource* tile_source_of(nb::handle rows) {
+    return nb::isinstance<EventRows>(rows) ? nb::cast<EventRows*>(rows) : nullptr;
 }
 
 void bind_poisson_rows(nb::module_& m) {

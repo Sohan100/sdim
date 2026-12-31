@@ -162,3 +162,42 @@ def test_a_gate_table_that_changes_before_the_text_is_read_again(monkeypatch):
     assert [op.gate_name for op in circuit.operations] == ["H", "M"]
     circuit.add_gate("MINE", 0)
     assert circuit.operations[-1].gate_name == "MINE"
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_short_decimal_and_detector_rows(q, monkeypatch):
+    text = """QUBIT_COORDS(0, 11) 0
+M 0 1 2
+DETECTOR(21, 8, 0) rec[-1] rec[-2]
+DETECTOR(1,  0.25, -1e-2) rec[-2] rec[-1]
+DETECTOR rec[-1] rec[-1]
+DETECTOR rec[-3] rec[-1] rec[-2]
+DETECTOR rec[-1]
+OBSERVABLE_INCLUDE(2) rec[-1] rec[-2]
+"""
+    got = from_stim(text, q)
+    assert operations_of(got).unread is not None
+    want = without_object(text, q, monkeypatch)
+    assert got.operations == want.operations
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_detectors_with_many_tags(q, monkeypatch):
+    rows = [f"DETECTOR{f'[t{k * 7 % 40}]' if k % 3 else ''}({k}) rec[-{1 + k % 2}]" + " rec[-3]" * (k % 5 > 2) for k in range(150)]
+    text = "\n".join(["M[t3] 0 1 2", *rows, "H[last] 0", "DETECTOR[last] rec[-1]"])
+    got = from_stim(text, q)
+    assert operations_of(got).unread is not None
+    assert got.operations == without_object(text, q, monkeypatch).operations
+    # The operations have no tags, the rows of the object do.
+    core = _backend._native()._CircuitCore.from_text(text + "\n", q, 100)
+    tags = [f"t{k * 7 % 40}" if k % 3 else "" for k in range(150)]
+    assert [core.row(k)[-1] for k in range(153)] == ["t3", *tags, "last", "last"]
+
+
+def test_whole_numbers_keep_their_limits():
+    parse = _backend._native()._CircuitCore.from_text
+    assert parse("REPEAT 0003 {\nM 0\n}\nDETECTOR rec[-0003]", 2, 100) is not None
+    for digits in (str(2**60 + 1), str(2**64 + 1), "0" * 100 + "9" * 100):
+        assert parse("REPEAT " + digits + " {\nM 0\n}", 2, 2**61) is None
+        assert parse("M 0\nDETECTOR rec[-" + digits + "]", 2, 100) is None
+    assert parse("REPEAT " + str(2**60) + " {\nM 0\n}", 2, 2**61) is not None

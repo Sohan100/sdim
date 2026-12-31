@@ -1086,15 +1086,19 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
     places, failures = deque(range(count)), [] if failures is None else failures  # popleft needs no lock
     done = bytearray(count)  # to set a byte needs no memory
 
+    # Apart from `work`, whose `try` would not cover the jump back of the loop on Python 3.13.
+    def tasks(ended):
+        while not ended[0]:
+            try:
+                i = places.popleft()
+            except IndexError:
+                return
+            task(i)
+            done[i] = 1
+
     def work(ended):
         try:
-            while not ended[0]:
-                try:
-                    i = places.popleft()
-                except IndexError:
-                    return
-                task(i)
-                done[i] = 1
+            tasks(ended)
         except BaseException as error:
             try:
                 failures.append(error)
