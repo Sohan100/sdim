@@ -31,7 +31,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .circuit import Circuit
-from .dem import _gc_paused
+from ._gc import while_paused
 from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS
 from ._observable_sums import one_added_up
 
@@ -468,52 +468,57 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
     from ._magic_xdem import XdemModel
     if isinstance(circuit, XdemModel):
         return _from_xdem(circuit)
-    from .magic import _analyze, _build_model, _expand
-    with _gc_paused():
-        analysis, faults = _analyze(circuit, compress, noise=True)
-        parsed, row_ptr, row_tgt, row_val, shift = faults
-        sweep = analysis._sweep
-        d = analysis.dimension
-        n_real = analysis.num_targets
-        n_axes = analysis.num_axes
-        # The strict shifts of the earlier axes, as targets n_real + n_axes + g after the entries of
-        # each probe, so that the merge of lines in `_build_model` reads them too.
-        fptr, faxis, fval = _forward_responses(sweep, parsed.probe_op, parsed.probe_qudit, parsed.probe_kind)
-        n_probes = len(row_ptr) - 1
-        owner = np.concatenate((np.repeat(np.arange(n_probes, dtype=np.int64), np.diff(row_ptr)),
-                                np.repeat(np.arange(n_probes, dtype=np.int64), np.diff(fptr))))
-        tgt = np.concatenate((row_tgt, n_real + n_axes + faxis))
-        val = np.concatenate((row_val, fval))
-        by = np.lexsort((tgt, owner))
-        aug_ptr = np.zeros(n_probes + 1, dtype=np.int64)
-        np.cumsum(np.bincount(owner, minlength=n_probes), out=aug_ptr[1:])
-        # A fault whose X part is a stabilizer where it acts (an X right after a preparation in |+>, say)
-        # changes no outcome, and `sdim.magic.model` leaves it out. The operator model keeps it: a
-        # decoder's hypothesis can name it, and the Pauli of "r2b" and the Clifford of "optimal" read
-        # its shifts (xtim keeps such a fault as a line too).
-        full = _build_model(analysis, (parsed, aug_ptr, tgt[by], val[by], np.zeros_like(shift)), merge)
-        # Split each row's tau into the chain rows of the later axes and the strict earlier part.
-        n_rows = full.num_rows
-        tau_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(full.tau_ptr))
-        later = full.tau_axis < n_axes
-        tau_ptr = np.zeros(n_rows + 1, dtype=np.int64)
-        np.cumsum(np.bincount(tau_row[later], minlength=n_rows), out=tau_ptr[1:])
-        model = dataclasses.replace(full, tau_ptr=tau_ptr, tau_axis=full.tau_axis[later].copy(),
-                                    tau_value=full.tau_value[later].copy())
-        early_ptr = np.zeros(n_rows + 1, dtype=np.int64)
-        np.cumsum(np.bincount(tau_row[~later], minlength=n_rows), out=early_ptr[1:])
-        early_axis = full.tau_axis[~later] - n_axes
-        early_val = full.tau_value[~later]
+    return while_paused(_operator_model, circuit, merge, compress)
 
-        strict = []
-        for r in range(n_rows):
-            row = _expand(analysis, model._chain_row(r))
-            a, b = int(early_ptr[r]), int(early_ptr[r + 1])
-            for g, y in zip(early_axis[a:b].tolist(), early_val[a:b].tolist()):
-                row[g] = y
-            strict.append(row)
-        op = _reduce(model, strict, sweep)
-        return op._replace(**_timing(circuit, model, sweep))
+
+def _operator_model(circuit: Circuit, merge: bool, compress: bool) -> MagicOperatorModel:
+    """The body of `operator_model` for a circuit."""
+    from .magic import _analyze, _build_model, _expand
+
+    analysis, faults = _analyze(circuit, compress, noise=True)
+    parsed, row_ptr, row_tgt, row_val, shift = faults
+    sweep = analysis._sweep
+    d = analysis.dimension
+    n_real = analysis.num_targets
+    n_axes = analysis.num_axes
+    # The strict shifts of the earlier axes, as targets n_real + n_axes + g after the entries of
+    # each probe, so that the merge of lines in `_build_model` reads them too.
+    fptr, faxis, fval = _forward_responses(sweep, parsed.probe_op, parsed.probe_qudit, parsed.probe_kind)
+    n_probes = len(row_ptr) - 1
+    owner = np.concatenate((np.repeat(np.arange(n_probes, dtype=np.int64), np.diff(row_ptr)),
+                            np.repeat(np.arange(n_probes, dtype=np.int64), np.diff(fptr))))
+    tgt = np.concatenate((row_tgt, n_real + n_axes + faxis))
+    val = np.concatenate((row_val, fval))
+    by = np.lexsort((tgt, owner))
+    aug_ptr = np.zeros(n_probes + 1, dtype=np.int64)
+    np.cumsum(np.bincount(owner, minlength=n_probes), out=aug_ptr[1:])
+    # A fault whose X part is a stabilizer where it acts (an X right after a preparation in |+>, say)
+    # changes no outcome, and `sdim.magic.model` leaves it out. The operator model keeps it: a
+    # decoder's hypothesis can name it, and the Pauli of "r2b" and the Clifford of "optimal" read
+    # its shifts (xtim keeps such a fault as a line too).
+    full = _build_model(analysis, (parsed, aug_ptr, tgt[by], val[by], np.zeros_like(shift)), merge)
+    # Split each row's tau into the chain rows of the later axes and the strict earlier part.
+    n_rows = full.num_rows
+    tau_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(full.tau_ptr))
+    later = full.tau_axis < n_axes
+    tau_ptr = np.zeros(n_rows + 1, dtype=np.int64)
+    np.cumsum(np.bincount(tau_row[later], minlength=n_rows), out=tau_ptr[1:])
+    model = dataclasses.replace(full, tau_ptr=tau_ptr, tau_axis=full.tau_axis[later].copy(),
+                                tau_value=full.tau_value[later].copy())
+    early_ptr = np.zeros(n_rows + 1, dtype=np.int64)
+    np.cumsum(np.bincount(tau_row[~later], minlength=n_rows), out=early_ptr[1:])
+    early_axis = full.tau_axis[~later] - n_axes
+    early_val = full.tau_value[~later]
+
+    strict = []
+    for r in range(n_rows):
+        row = _expand(analysis, model._chain_row(r))
+        a, b = int(early_ptr[r]), int(early_ptr[r + 1])
+        for g, y in zip(early_axis[a:b].tolist(), early_val[a:b].tolist()):
+            row[g] = y
+        strict.append(row)
+    op = _reduce(model, strict, sweep)
+    return op._replace(**_timing(circuit, model, sweep))
 
 
 def _virtual_gate_sides(xm) -> list:

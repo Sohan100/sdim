@@ -27,6 +27,7 @@ import numpy as np
 
 from ._arrays import same_array
 from ._backend import _native, native_isa, output_empty
+from ._gc import while_paused
 from ._observable_sums import one_added_up
 from ._signals import whole_tuple
 
@@ -1736,24 +1737,17 @@ class _Reader:
     # -------------------------------------------------------------- the whole file
     def finish_plain(self, buffers, items=None) -> "XdemModel":
         """Build independent mutable lines from the native reader's validated columns."""
-        from ._gc import _gc_paused
-
         expand = getattr(_native(), "plain_xdem_lines", None)
         # These plain lines cannot form cycles. Avoid repeatedly
         # tracing the growing list while constructing its objects.
-        with _gc_paused():
-            if expand is not None:
-                def make_line(p, targets):
-                    # A constructor can replace XdemLine for the next row.
-                    return XdemLine(p, targets)
+        if expand is not None:
+            def make_line(p, targets):
+                # A constructor can replace XdemLine for the next row.
+                return XdemLine(p, targets)
 
-                self.lines = expand(*buffers, make_line)
-            else:
-                p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
-                start = 0
-                for prob, stop in zip(p, ptr):
-                    self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
-                    start = stop
+            self.lines = while_paused(expand, *buffers, make_line)
+        else:
+            while_paused(self._expand_plain, *buffers)
         self.n_lines = len(self.lines)
         if not self.ext:
             return XdemModel(self.nd, self.no, tc=self.n_lines, lines=self.lines, extended=False,
@@ -1764,6 +1758,14 @@ class _Reader:
         numbers = (range(start, start + self.n_lines) if items is None else
                    (no for no, _ in itertools.islice(items, 1, None)))
         return self.finish(numbers)
+
+    def _expand_plain(self, *buffers) -> None:
+        """The lines of `finish_plain` without the extension."""
+        p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
+        start = 0
+        for prob, stop in zip(p, ptr):
+            self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
+            start = stop
 
     def plain_dem(self, lines: list, parse):
         """Try an unshifted error prefix followed only by readout declarations."""
@@ -2531,18 +2533,12 @@ def _from_bytes(read, data: bytes, sampler_only: bool):
 
 def _make_axes(make, packed):
     """sdim._native's xdem_axes: the list of `XdemAxis`."""
-    from ._gc import _gc_paused
-
-    with _gc_paused():
-        return make(packed, _PLAIN[2])
+    return while_paused(make, packed, _PLAIN[2])
 
 
 def _make_lines(make, p, ptr, idx, special, every):
     """sdim._native's xdem_lines: every line in a list, or only the special ones in a dict."""
-    from ._gc import _gc_paused
-
-    with _gc_paused():
-        return make(p, ptr, idx, special, _PLAIN[0], every)
+    return while_paused(make, p, ptr, idx, special, _PLAIN[0], every)
 
 
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -2817,19 +2813,17 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
 
 def _read_error_tail(reader: _Reader, lines, start: int) -> None:
     """Batch errors for the current axes. Replay a noncanonical batch in file order."""
-    from ._gc import _gc_paused
-
     def make_line(p, targets, x, rot, late):
         # A constructor can replace XdemLine for the next row.
         return XdemLine(p, targets, x, rot, late)
 
     while batch := tuple(itertools.islice(lines, 4096)):
-        with _gc_paused():
-            result = reader._error.model_batch(
-                batch, reader.nd, reader.no, len(reader.axes),
-                reader._compact_line if reader.compact else make_line,
-                reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0,
-            )
+        result = while_paused(
+            reader._error.model_batch,
+            batch, reader.nd, reader.no, len(reader.axes),
+            reader._compact_line if reader.compact else make_line,
+            reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0,
+        )
         if result is None:
             return _read_flat(reader, itertools.chain(batch, lines), start)
         records, _, p, ends, idx = result

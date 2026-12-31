@@ -51,6 +51,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._arrays import same_array
+from ._gc import while_paused
 from .circuit import Circuit, _own_operations
 from .circuit_io import Snapshot
 from .gatedata import IDENTITY_ERRORS, parse_pauli_product
@@ -1281,9 +1282,11 @@ def _circuit_extended_model(out: _Output, merge: bool = True, independent: tuple
     n_o = rows.n_o
     ext, sources, first = _extended_circuit(out, correction=True, independent=independent)
     # The zero-probability correction rows must stay separate from physical faults.
-    with m._gc_paused():
+    def build():
         analysis, faults = m._analyze(ext, compress=True, noise=True)
-        model = m._build_model(analysis, faults, merge, merge_before=first)
+        return m._build_model(analysis, faults, merge, merge_before=first)
+
+    model = while_paused(build)
     dem = model.to_dem()
     corr = np.full((n_o, 2), -1, dtype=np.int64)
     position = {q: i for i, q in enumerate(rows.output)}
