@@ -347,12 +347,20 @@ def test_a_forked_process_runs_with_threads_of_its_own():
 def test_a_signal_handler_forks(raises):
     """The new process goes on in the middle of the run, without the threads that the run had."""
     out = in_new_process(f"""
-        import warnings
+        import time, warnings
         warnings.simplefilter("ignore")
-        c = layers(3, 5000, 8, 1)
         threads(3)
-        expected, child = one_shot(c, 3), []
+        # The run looks for signals at most once every 100 ms. Give it several chances on a fast machine.
+        for depth in (8, 16, 32):
+            c = layers(3, 5000, depth, 1)
+            start = time.perf_counter()
+            expected = one_shot(c, 3)
+            whole = time.perf_counter() - start
+            if whole >= 0.3:
+                break
+        child = []
         def handler(*_):
+            assert runs() == 1        # before the fork, while the parent still has its threads
             child.append(os.fork())
             if child[0] == 0:
                 signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -360,19 +368,24 @@ def test_a_signal_handler_forks(raises):
                 if {raises}:
                     raise KeyboardInterrupt
         signal.signal(signal.SIGALRM, handler)
-        signal.setitimer(signal.ITIMER_REAL, 0.15)
+        signal.setitimer(signal.ITIMER_REAL, whole / 4)
         code = 1
         try:
-            code = 0 if np.array_equal(one_shot(c, 3), expected) and not {raises} else 1
+            got = one_shot(c, 3)
         except KeyboardInterrupt:
-            code = 0 if {raises} and np.array_equal(one_shot(c, 3), expected) else 1
+            if child == [0] and {raises}:
+                code = 0 if np.array_equal(one_shot(c, 3), expected) else 1
+        else:
+            if child != [0] or not {raises}:
+                code = 0 if np.array_equal(got, expected) else 1
         finally:
             code += runs() != 0
             if child == [0]:
                 os._exit(code)
+            signal.setitimer(signal.ITIMER_REAL, 0)
         assert len(child) == 1
         assert os.waitstatus_to_exitcode(os.waitpid(child[0], 0)[1]) == 0
-        print("same" if code == {int(raises)} else "other")
+        print("same" if code == 0 else "other")
         """)
     assert out == ["same"]
 

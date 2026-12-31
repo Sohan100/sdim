@@ -584,20 +584,33 @@ private:
         if (!line_end()) throw Leave{};
     }
 
-    I64 whole(I64 most) {
+    // Every limit here leaves room for one more digit in uint64_t.
+    // Test the new value itself, including on very long strings of zeros.
+    template <U64 Limit>
+    I64 whole() {
+        static_assert(Limit <= (std::numeric_limits<U64>::max() - 9) / 10);
         if (p_ == end_ || !digit(*p_)) throw Leave{};
-        I64 v = 0;
-        for (; p_ != end_ && digit(*p_); ++p_) {
-            const I64 last = *p_ - '0';
-            if (last > most || v > (most - last) / 10) throw Leave{};
-            v = v * 10 + last;
-        }
-        return v;
+        U64 v = 0;
+        do {
+            v = v * 10 + static_cast<U64>(*p_++ - '0');
+            if (v > Limit) throw Leave{};
+        } while (p_ != end_ && digit(*p_));
+        return static_cast<I64>(v);
     }
 
     // A plain decimal number up to 2**53 with at most 22 digits behind the point is exact with one division. Others are left.
     double number() {
         spaces();
+        // Small, unsigned coordinates terminated by a comma or the
+        // closing parenthesis need no exponent or decimal point logic.
+        if (end_ - p_ >= 2 && digit(p_[0])) {
+            if (p_[1] == ',' || p_[1] == ')') return *p_++ - '0';
+            if (end_ - p_ >= 3 && digit(p_[1]) && (p_[2] == ',' || p_[2] == ')')) {
+                const int v = (p_[0] - '0') * 10 + (p_[1] - '0');
+                p_ += 2;
+                return v;
+            }
+        }
         const bool minus = p_ != end_ && *p_ == '-';
         if (minus) ++p_;
         static constexpr double kTens[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
@@ -621,7 +634,7 @@ private:
             ++p_;
             const bool down = p_ != end_ && *p_ == '-';
             if (p_ != end_ && (*p_ == '-' || *p_ == '+')) ++p_;
-            exponent = static_cast<int>(whole(400));
+            exponent = static_cast<int>(whole<400>());
             if (down) exponent = -exponent;
         }
         exponent -= after;
@@ -674,7 +687,7 @@ private:
     I32 lookback() {
         if (!record_next()) throw Leave{};
         p_ += 5;
-        const I64 k = whole(std::numeric_limits<I32>::max());
+        const I64 k = whole<std::numeric_limits<I32>::max()>();
         if (k < 1 || k > c_.measured() || p_ == end_ || *p_ != ']') throw Leave{};
         ++p_;
         return static_cast<I32>(-k);
@@ -693,7 +706,7 @@ private:
     }
 
     I32 qudit() {
-        const I64 v = whole(16777215);
+        const I64 v = whole<16777215>();
         see(v);
         return static_cast<I32>(v);
     }
@@ -854,13 +867,30 @@ private:
         return c_.kind_index(k);
     }
 
+    // The kind of a detector that is a list of records, kept for each tag.
+    I32 detector_kind(I32 tag) {
+        const auto at = static_cast<std::size_t>(tag + 1);
+        if (at >= detector_kinds_.size()) detector_kinds_.resize(at + 1, -1);
+        I32& known = detector_kinds_[at];
+        if (known < 0) known = kind(kCoreDetector, CoreShape::records, tag);
+        return known;
+    }
+
     // The sum of the words, which are lookbacks in any order with repeats, as a row. `number` is the one of an observable + 1.
     void sum(I32 gate, I32 tag, std::uint32_t number = 0) {
         const std::size_t n = words_.size();
-        if (n > 1 && !std::is_sorted(words_.begin(), words_.end())) std::sort(words_.begin(), words_.end());
         bool twice = false;
-        for (std::size_t i = 1; i < n; ++i) twice |= words_[i] == words_[i - 1];
-        if (!twice) return c_.append(kind(gate, CoreShape::records, tag, 0, 0.0, number), words_.data(), static_cast<I64>(n));
+        if (n == 2) {
+            if (words_[0] > words_[1]) std::swap(words_[0], words_[1]);
+            twice = words_[0] == words_[1];
+        } else if (n > 2) {
+            if (!std::is_sorted(words_.begin(), words_.end())) std::sort(words_.begin(), words_.end());
+            for (std::size_t i = 1; i < n; ++i) twice |= words_[i] == words_[i - 1];
+        }
+        if (!twice) {
+            if (gate == kCoreDetector) return c_.append(detector_kind(tag), words_.data(), static_cast<I64>(n));
+            return c_.append(kind(gate, CoreShape::records, tag, 0, 0.0, number), words_.data(), static_cast<I64>(n));
+        }
         std::vector<I32> pairs;
         for (std::size_t i = 0; i < n;) {
             std::size_t j = i;
@@ -903,7 +933,7 @@ private:
         if (p_ != end_ && *p_ != '(' && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
         if (name.what == Name::repeat) {
             spaces();
-            const I64 rounds = whole(I64{1} << 60);
+            const I64 rounds = whole<(U64{1} << 60)>();
             spaces();
             if (rounds == 0 || p_ == end_ || *p_ != '{') throw Leave{};
             ++p_;
@@ -1029,6 +1059,7 @@ private:
     const char *p_, *end_;
     CircuitCore& c_;
     I64 q_, most_;
+    std::vector<I32> detector_kinds_;               // by the number of the tag + 1, -1 for one without a kind yet
     std::vector<I32> words_;
     static constexpr I32 kAncilla = 1 << 24;        // above every qudit of a text
     I64 n_ = 0;                                     // the qudits of the text so far
