@@ -21,7 +21,7 @@ from .tableau._draws import SymbolOutcomes, outcome_generator, with_chosen_outco
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
-from ._random import draw_seed as _draw_seed, randint as _randint, surely_a_distribution
+from ._random import draw_seed as _draw_seed, randint as _randint, surely_a_distribution as _surely_a_distribution
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _ancilla, _backend, _streams
 from itertools import chain, product, repeat
@@ -375,7 +375,7 @@ def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
             f"Listing all {dimension}**4 two-qudit Pauli operators would take too much memory. "
             "Use N2 with prob= and sdim.dem.DetectorErrorModel.from_circuit instead."
         )
-    if not surely_a_distribution(distribution, num_events):
+    if not _surely_a_distribution(distribution, num_events):
         _prob_dist_validator().choice(a=num_events, size=0, p=distribution)
     cdf = np.asarray(distribution, dtype=np.float64).cumsum()
     cdf /= cdf[-1]
@@ -8922,7 +8922,11 @@ class _AfterDem(type(_sys)):
 
     @property
     def Program(self):
-        if not _sys._getframe(1).f_globals.get("__name__", "").startswith(f"{__package__}."):
+        try:
+            asks = str(_sys._getframe(1).f_globals.get("__name__"))
+        except ValueError:          # C code asks, with no Python below it
+            asks = ""
+        if not asks.startswith(f"{__package__}."):
             _load_after_dem()
         return Program
 
@@ -8930,6 +8934,11 @@ class _AfterDem(type(_sys)):
     def Program(self, value):
         self.__class__ = type(_sys)
         self.Program = value
+
+    @Program.deleter
+    def Program(self):
+        self.__class__ = type(_sys)
+        del self.Program
 
 
 def _load_after_dem() -> None:

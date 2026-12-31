@@ -18,6 +18,7 @@ import pytest
 from sdim.circuit import Circuit, CircuitInstruction
 from sdim.dem import (CompiledResponses, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, NoiseLocation, PauliTable,
                       _MixedPauliTable)
+from sdim.fault_count import FaultCountEstimate
 from sdim.gatedata import Gate, GateData
 from sdim.program import DetectorResults, NoiseModel, SimulationOptions, _FramePlan, _FrameRun
 
@@ -126,7 +127,8 @@ def test_program_classes_repr_and_compare_as_made_dataclasses(cls):
         assert repr(SimulationOptions()) == repr(reference())
 
 
-MODEL_CLASSES = [PauliTable, ErrorMechanism, DetectorErrorModel, NoiseLocation, CompiledResponses, GeneratorLineModel]
+MODEL_CLASSES = [PauliTable, ErrorMechanism, DetectorErrorModel, NoiseLocation, CompiledResponses, GeneratorLineModel,
+                 FaultCountEstimate]
 
 
 def _made(cls):
@@ -171,6 +173,17 @@ def test_mechanisms_repr_and_compare_as_made_dataclasses():
     match ours[2]:
         case ErrorMechanism(p, generators, source, found):
             assert (p, generators, source) == (0.25, [{0: 1}, {}], "a") and found is table
+
+
+def test_estimates_repr_and_compare_as_made_dataclasses():
+    made = _made(FaultCountEstimate)
+    values = [(1, *range(11)), (1, *range(11), None, 0.5), (1, *range(10), float("nan")), (2, *range(11), [3])]
+    ours, theirs = [FaultCountEstimate(*v) for v in values], [made(*v) for v in values]
+    for a, ra in zip(ours, theirs):
+        assert repr(a) == repr(ra) and a.__eq__(object()) is NotImplemented and vars(a) == vars(ra)
+        for b, rb in zip(ours, theirs):
+            assert (a == b) == (ra == rb) and (a != b) == (ra != rb)
+    assert pickle.loads(pickle.dumps(ours[0])) == ours[0] == dataclasses.replace(ours[1], kept_probability=1.0)
 
 
 def test_models_have_lists_of_their_own_and_copy_and_pickle():

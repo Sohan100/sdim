@@ -861,6 +861,18 @@ def test_the_program_of_a_module_that_an_error_model_loaded_can_be_replaced():
         _MODEL, "import sdim.program as p", "p.Program = 5", "print(p.Program, type(p) is type(sys))"])) == ["5 True"]
 
 
+def test_the_program_of_a_module_that_an_error_model_loaded_can_be_deleted_and_read_from_anywhere():
+    assert _run("\n".join([
+        _MODEL, "import atexit, sdim.program as p", "exec('from sdim.program import Program', {'__name__': None})",
+        "print(type(p) is type(sys)); del p.Program; print(hasattr(p, 'Program'))"])) == ["True", "False"]
+    assert _run("\n".join([_MODEL, "import atexit, sdim.program as p", "del p.Program; print(hasattr(p, 'Program'))",
+                            "print(type(p) is type(sys))"])) == ["False", "True"]
+    # atexit calls getattr with no Python frame below it, and prints what it raises.
+    assert _run("\n".join([
+        _MODEL, "import atexit, sdim.program as p", "atexit.register(lambda: print(type(p) is type(sys)))",
+        "atexit.register(getattr, p, 'Program')"])) == ["True"]
+
+
 def test_an_error_model_after_a_program_leaves_the_modules_of_its_first_shot():
     assert _run("\n".join([
         "from sdim import Program", _MODEL,
@@ -877,8 +889,8 @@ def test_common_first_calls_of_an_error_model_leave_numpy_random_and_pathlib(tmp
         "c.add_gate('N1', 0, pauli_probs={'X': 0.1, 'Z': 0.05}); c.add_gate('N1', 0, pauli_probs={'X*': 0.1})",
         "c.add_gate('N2', 0, 1, prob_dist=[1 - 80 / 8100] + [1 / 8100] * 80); c.add_gate('N2', 0, 1, prob=0.1)",
         "tables = DetectorErrorModel.from_circuit(c)",
-        "model.write_to_file(path); print(DetectorErrorModel.read_from_file(path) == model)",
-        "print(*({'numpy.random', 'pathlib'} & set(sys.modules)))"])) == ["True", ""]
+        "model.write_to_file(path); print(DetectorErrorModel.read_from_file(path) == model); model.fault_count_distribution(3)",
+        "print(*({'numpy.random', 'pathlib', 'dataclasses'} & set(sys.modules)))"])) == ["True", ""]
 
 
 @pytest.mark.parametrize("native", [True, False])

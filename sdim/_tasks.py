@@ -82,8 +82,13 @@ def _pool_of(seed: int, *spawn_key: int) -> list:
         for i in range(4):
             if i != source:
                 pool[i] = mixed(pool[i], pool[source])
-    for word in words[4:]:
-        pool = [mixed(old, word) for old in pool]
+    for source in words[4:]:        # mixed(old, source) for each, written out for long seeds
+        for i in range(4):
+            word = source ^ const
+            const = const * 0x931E8875 & 0xFFFFFFFF
+            word = word * const & 0xFFFFFFFF
+            word = 0xCA01F9DD * pool[i] - 0x4973F715 * (word ^ word >> 16) & 0xFFFFFFFF
+            pool[i] = word ^ word >> 16
     return pool
 
 
