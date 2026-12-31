@@ -188,6 +188,10 @@ def test_detectors_with_many_tags(q, monkeypatch):
     got = from_stim(text, q)
     assert operations_of(got).unread is not None
     assert got.operations == without_object(text, q, monkeypatch).operations
+    # The operations have no tags, the rows of the object do.
+    core = _backend._native()._CircuitCore.from_text(text + "\n", q, 100)
+    tags = [f"t{k * 7 % 40}" if k % 3 else "" for k in range(150)]
+    assert [core.row(k)[-1] for k in range(153)] == ["t3", *tags, "last", "last"]
 
 
 def test_whole_numbers_keep_their_limits():
