@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "dem_walk.hpp"
+#include "fork_lock.hpp"
 #include "geo_skip.hpp"
 #include "magic_correction.hpp"
 #include "numpy_out.hpp"
@@ -421,7 +422,7 @@ private:
     bool keyed_ = false;     // whether `Keys` can stand for the shots of this model
     mutable std::unique_ptr<const Counts> counts_;  // made with the first keys, null where the model does not fit
     double candidates_ = 0;  // of a block
-    mutable std::mutex key_lock_;
+    mutable sdim_native::ForkLock key_lock_;
     mutable std::shared_ptr<const Keys> keys_;  // of the last mask
     mutable std::vector<uint8_t> key_mask_;     // the mask of the last calls without keys, and their candidates
     mutable double key_work_ = 0;
@@ -489,7 +490,7 @@ private:
     std::shared_ptr<const Keys> keys_of(const uint8_t* masked, Scratch& at, int64_t blocks) const {
         if (!keyed_) return nullptr;
         const size_t nd = static_cast<size_t>(nd_);
-        const std::lock_guard<std::mutex> hold(key_lock_);
+        const std::lock_guard<sdim_native::ForkLock> hold(key_lock_);
         if (keys_ && std::equal(masked, masked + nd, keys_->masked.begin())) return keys_;
         if (key_mask_.size() != nd || !std::equal(masked, masked + nd, key_mask_.begin())) {
             key_mask_.assign(masked, masked + nd);

@@ -941,8 +941,7 @@ void count_reader(PyObject* store, long by) {
     }
 }
 
-// The `with` of _OperationStore and of sdim.program._CircuitLocks: all locks and readers in one call, between whose
-// steps no signal handler of Python runs.
+// Take all locks and readers in one call, between whose steps no signal handler of Python runs.
 void take_locks(const nb::tuple& stores, const nb::tuple& locks) {
     // check_store would read the arrays of a store that has only its text, and the locks and readers don't need them.
     for (const nb::handle store : stores)
@@ -965,7 +964,7 @@ void take_locks(const nb::tuple& stores, const nb::tuple& locks) {
     for (const nb::handle store : stores) count_reader(store.ptr(), 1);
 }
 
-void release_locks(const nb::tuple& stores, const nb::tuple& locks, nb::handle, nb::handle, nb::handle) {
+void release_locks(const nb::tuple& stores, const nb::tuple& locks) {
     for (const nb::handle store : stores) count_reader(store.ptr(), -1);
     bool failed = false;
     for (std::size_t i = nb::len(locks); i-- > 0;) {
@@ -977,6 +976,21 @@ void release_locks(const nb::tuple& stores, const nb::tuple& locks, nb::handle, 
     if (!failed) return;
     if (PyErr_Occurred()) throw nb::python_error();
     throw std::runtime_error("cannot release un-acquired lock");
+}
+
+// Keep acquisition, the call and cleanup together. A Python context can be interrupted after
+// __enter__ and before the start of its protected block. Many circuits still use just one frame.
+nb::object under_locks(const nb::tuple& stores, const nb::tuple& locks, nb::handle work, const nb::tuple& args) {
+    take_locks(stores, locks);
+    nb::object result;
+    try {
+        result = take(PyObject_CallObject(work.ptr(), args.ptr()));
+    } catch (...) {
+        release_locks(stores, locks);
+        throw;
+    }
+    release_locks(stores, locks);
+    return result;
 }
 
 PyObject* interned(const char* text) { return take(PyUnicode_InternFromString(text)).release().ptr(); }
@@ -1079,8 +1093,7 @@ void bind_circuit_loops(nb::module_& m) {
     m.def("circuit_again", &circuit_again, "circuit"_a, "more"_a, "made"_a, "shared"_a);
     m.def("store_heads_compared", [] { return heads_compared; }, "How many pairs of heads the joins have compared, for the tests.");
     names_of_locks = {interned("acquire"), interned("release")};
-    m.def("take_locks", &take_locks);
-    m.def("release_locks", &release_locks, nb::arg(), nb::arg(), nb::arg().none(), nb::arg().none(), nb::arg().none());
+    m.def("_under_locks", &under_locks);
     m.def("store_cut", [](nb::handle store, std::int64_t nodes, std::int64_t rows) {
         check_store(store);
         if (nodes < 0 || rows < 0) throw nb::value_error("a negative number of nodes or rows");

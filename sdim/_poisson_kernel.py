@@ -258,7 +258,10 @@ class EventStream:
         tiles = max(thread_count() if threads is None else threads, _PIECE_BYTES // (row_bytes * size), 1)
         lo, hi = 0, min(shots, tiles * size - first % size)
         try:
-            while lo < shots:
+            # Keep the backward jump inside the rollback handler on Python 3.13.
+            while True:
+                if lo >= shots:
+                    break
                 rows = self._packed(hi - lo, threads)
                 if q > 2 and bit_packed:
                     det[lo:hi] = np.packbits(rows[:, :nd], axis=1, bitorder="little")

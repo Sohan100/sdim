@@ -317,10 +317,9 @@ def test_threads_that_read_the_loops_while_others_write_them_out():
             for _ in range(5):
                 store = circuit.__dict__["operations"]
                 if type(store) is _OperationStore and k % 2:
-                    with store:
-                        some = store.folded_store()
-                        if (bytes(some.rows), bytes(some.qudits)) != expected:
-                            wrong.append("the loops changed")
+                    some = store.held(store.folded_store)
+                    if (bytes(some.rows), bytes(some.qudits)) != expected:
+                        wrong.append("the loops changed")
                 elif type(store) is _OperationStore and k % 4 == 0:
                     store.block_arrays()
                 elif [(op.name, op.qudit_index) for op in circuit.operations] != listed:

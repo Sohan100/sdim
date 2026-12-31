@@ -483,7 +483,10 @@ def _run_tasks(by_id: dict[str, Task], previous: dict[str, TaskStats], settings:
             for future in [executor.submit(warm_decoder_cache, i) for i in to_warm]:
                 future.result()
             fill()
-            while pending:
+            # The jump back must run the clean-ups on an interrupt on Python 3.13.
+            while True:
+                if not pending:
+                    break
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
                     i, n, split = pending.pop(future)
