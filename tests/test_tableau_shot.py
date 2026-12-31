@@ -1050,16 +1050,28 @@ def test_the_one_call_stops_where_something_was_replaced(monkeypatch):
 
 
 @_with_flat_shot
+def test_a_text_with_loops_takes_the_one_call(monkeypatch):
+    looped, rows = "H 0\nREPEAT 5 {\nM 0 1\nH 0\n}\nM 0", []
+    for off in (False, True):
+        with monkeypatch.context() as m:
+            spy = one_call(m, off)
+            random.seed(3)
+            p = Program(from_stim(looped))
+            rows.append([p.sample_measurements(1, method="tableau").tolist(), str(p.measurement_results), str(p.stabilizer_tableau)])
+            assert any(spy.did) is not off
+    assert rows[0] == rows[1]
+
+
+@_with_flat_shot
 def test_other_circuits_and_programs_do_not_take_the_one_call(monkeypatch):
     class Own(Program):
         pass
 
-    looped = from_stim("H 0\nREPEAT 5 {\nM 0 1\nH 0\n}\nM 0")
     listed = random_circuit(2, 5, 4, 30)
     listed.operations.append(listed.operations[0])
     two = Program(random_circuit(2, 5, 4, 30))
     two.append_circuit(random_circuit(2, 6, 4, 30))
-    for make in (lambda: Program(looped), lambda: Program(listed), lambda: copy.copy(two), lambda: Own(listed),
+    for make in (lambda: Program(listed), lambda: copy.copy(two), lambda: Own(listed),
                  lambda: Own(random_circuit(2, 5, 4, 30))):
         rows = []
         for off in (False, True):

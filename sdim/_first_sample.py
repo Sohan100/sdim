@@ -7,6 +7,7 @@ before the first byte is written, `sample` returns None and `sdim.__main__.main`
 """
 from __future__ import annotations
 
+import atexit
 import os
 import sys
 
@@ -15,6 +16,7 @@ from ._signals import raised_by_signal_handler
 
 _LIMIT = 1 << 26            # bytes of a text. The import of NumPy is nothing next to the time that a larger one takes.
 _MOST = 10 ** 8             # MAX_INSTRUCTIONS of sdim.stim_io
+_waiting = 1                # the exit handlers from before the extension loads, which adds one that only frees memory
 _VALUED = ("--in", "--shots", "--out", "--out_format", "--dimension")
 
 
@@ -64,7 +66,9 @@ def _values(options: dict, q: int, native) -> bytes | None:
 
 def sample(argv: list) -> int | None:
     """The exit code of the command, or None if nothing has been written and `main` has to run it."""
+    global _waiting
     try:
+        _waiting = getattr(atexit, "_ncallbacks", lambda: 1)()
         options = _options(argv)
         if options is None or "SDIM_NATIVE_ISA" in os.environ:
             return None
@@ -94,6 +98,26 @@ def sample(argv: list) -> int | None:
         print(str(error), file=sys.stderr)
         return 1
     return 0
+
+
+def leave(depth: int = 1) -> None:
+    """
+    Ends the process of a command that has written its shot, without the clean-up of Python's modules, which takes 3 ms. It returns
+    where anything else can wait for the end: a caller of the module, such as a profiler, an exit handler or a thread.
+    """
+    frame = sys._getframe(depth)            # of sdim.__main__, which runpy starts with two frames of its own
+    for name in "_run_code", "_run_module_as_main":
+        frame = frame.f_back
+        if frame is None or frame.f_code.co_name != name:
+            return
+    if frame.f_back is not None or _waiting or "threading" in sys.modules or sys.gettrace() or sys.getprofile() or sys.flags.inspect:
+        return
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:                       # Python's own exit says it
+        return
+    os._exit(0)
 
 
 def _shot_file(values: bytes, form: str, path: str | None, q: int, native) -> bytes | None:

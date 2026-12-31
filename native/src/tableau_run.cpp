@@ -1652,7 +1652,7 @@ struct SeededDraw {
 SDIM_HOT FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa, bool pext) {
     FlatOps& flat = nb::cast<FlatOps&>(ops);
     Isa kind = best_isa();
-    if (!isa_from_name(isa, kind) || !isa_supported(kind)) throw nb::value_error("unknown instruction set");
+    if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
     if (flat.d != 2 && !(flat.d & 1)) throw nb::value_error("column shots need a prime dimension");
     if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
     if (flat.live.empty() && (flat.d != 2 || flat.n > kSmallColumns)) flat.live = column_liveness(flat);

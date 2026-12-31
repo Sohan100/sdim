@@ -728,8 +728,8 @@ def framed_columns(circuit) -> int | None:
 def _shot_modules():
     # Both modules import the forward sampler. Keep the imports lazy and
     # resolve the seed function and the reference class anew on each call.
-    from . import _core_reference, _frame_forward
-    return _core_reference, _frame_forward
+    from . import _object_shot, _frame_forward
+    return _object_shot, _frame_forward
 
 
 def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed, calls):

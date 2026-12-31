@@ -280,6 +280,27 @@ def test_the_command_loads_neither_numpy_nor_argparse(tmp_path):
     assert not loaded & {"numpy", "argparse", "sdim.stim_io"}
 
 
+@native
+def test_the_short_exit_leaves_callers_and_handlers_alone(tmp_path):
+    (tmp_path / "a.stim").write_text(FIXED)
+    (tmp_path / "usercustomize.py").write_text("import atexit, os\nif os.environ.get('HANDLER'):\n    atexit.register(print, 'handler')\n")
+    args = ["sample", "--in", str(tmp_path / "a.stim")]
+    around = ("import runpy, sys\nsys.argv = ['sdim'] + sys.argv[1:]\ntry:\n    runpy.run_module('sdim', run_name='__main__')\n"
+              "except SystemExit as end:\n    print('caught', end.code)")
+    paths = os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")])
+    for start, handler, more in ((["-m", "sdim"], "", ""), (["-c", around], "", "caught 0\n"), (["-m", "sdim"], "1", "handler\n")):
+        env = {**os.environ, "PYTHONPATH": paths, "HANDLER": handler}
+        code = subprocess.run([sys.executable, "-c", "import usercustomize"], env=env, capture_output=True, text=True).stdout
+        if handler and "handler" not in code:
+            continue
+        done = subprocess.run([sys.executable, *start, *args], capture_output=True, text=True, timeout=60, env=env)
+        if handler and "handler" not in done.stdout:        # a virtual environment doesn't load usercustomize
+            import site
+            assert not site.ENABLE_USER_SITE
+            continue
+        assert (done.returncode, done.stdout, done.stderr) == (0, "10110110\n" + more, "")
+
+
 def test_load_random_loads_numpy_random():
     _object_shot.load_random()
     assert not _object_shot.lacks_random()

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, _streams, read_circuit, write_circuit
-from sdim._core_reference import PendingShot
+from sdim._object_shot import PendingShot
 from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))

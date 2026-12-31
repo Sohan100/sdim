@@ -45,17 +45,22 @@ def load_first(load) -> None:
     """
     me = get_ident()
     try:
-        LOADING.append(me)
-        while FORKING and me not in FORKING:
-            LOADING.remove(me)      # the fork came first
-            let_fork()
-            LOADING.append(me)
+        _start_load(me)
         load()
     finally:
         try:
             LOADING.remove(me)
         except ValueError:          # interrupted before the append, or a fork has waited too long
             pass
+
+
+def _start_load(me: int) -> None:
+    # A function of its own, so that Ctrl+C at the end of a turn of this loop still reaches the clean-up of load_first.
+    LOADING.append(me)
+    while FORKING and me not in FORKING:
+        LOADING.remove(me)      # the fork came first
+        let_fork()
+        LOADING.append(me)
 
 
 def wait_for_loads() -> None:

@@ -54,9 +54,11 @@ from __future__ import annotations
 import sys
 
 if __name__ == "__main__":      # before the imports that a short command doesn't need
-    from ._first_sample import sample
+    from ._first_sample import leave, sample
 
     if (_code := sample(sys.argv[1:])) is not None:
+        if not _code:
+            leave()
         sys.exit(_code)
 
 import argparse

@@ -10,7 +10,7 @@ import tracemalloc
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _frame_forward, read_circuit, write_circuit, _streams
+from sdim import Circuit, Program, _backend, _circuit_core, _object_shot, _frame_forward, read_circuit, write_circuit, _streams
 from sdim.circuit import _OperationStore
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
@@ -111,7 +111,7 @@ def test_the_circuit_of_the_reference_shot():
     c.add_gate("MUL", 2, a=3)
     c.add_gate("CZ", 0, 2)
     core, *_ = _circuit_core.held_core(c)
-    assert _core_reference.PendingShot(core, 0).circuit().operations == c.operations
+    assert _object_shot.PendingShot(core, 0).circuit().operations == c.operations
 
 
 def test_a_change_after_the_call(monkeypatch):
@@ -123,7 +123,7 @@ def test_a_change_after_the_call(monkeypatch):
     c.add_gate("DETECTOR", expr="rec[-1]")
     p = Program(c)
     p.sample_detectors(1)
-    assert type(p._pending_reference) is (_core_reference.PendingShot if SHORT_WAY else _frame_forward.PendingFrame)
+    assert type(p._pending_reference) is (_object_shot.PendingShot if SHORT_WAY else _frame_forward.PendingFrame)
     c.add_gate("X", 0)
     c.add_gate("M", 0)
     assert len(p.measurement_results[0]) == 1 and p.measurement_results[0][0][0].measurement_value == 1

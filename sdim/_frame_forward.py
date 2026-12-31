@@ -1422,7 +1422,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         if made is None and detectors:
             frame = core.text_frame(circuits[0], n, shots)
     if frame is not None:
-        from ._core_reference import PendingShot
+        from ._object_shot import PendingShot
 
         core, frame = frame
         source = CoreShots(frame, _draw_seed(), shots)
@@ -1433,7 +1433,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     if made is not None:
         core, plan = made
         seed = _draw_seed()
-        from ._core_reference import PendingShot
+        from ._object_shot import PendingShot
 
         pending = PendingShot(core, program._reference_seed())
     else:
