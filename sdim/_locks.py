@@ -8,6 +8,24 @@ Python 3.12. The next call then waits forever.
 This module imports nothing of sdim, so any module can use it.
 """
 
+import os
+import threading
+
+# Held while a call loads a module that later calls share. A fork waits for it: the child does not have the thread that was
+# loading the module, and would wait forever for the import lock of that thread.
+LOADING = threading.RLock()
+
+
+def _after_fork() -> None:
+    try:
+        LOADING.release()
+    except RuntimeError:    # a signal handler raised before the lock was taken
+        pass
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=LOADING.acquire, after_in_parent=_after_fork, after_in_child=_after_fork)
+
 
 # For a call that draws while this thread is already in one: a signal handler or a finalizer made it. An RLock would let
 # it in, and then both calls get wrong rows.

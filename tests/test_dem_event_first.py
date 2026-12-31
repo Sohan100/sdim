@@ -1,5 +1,6 @@
 """The first rows of a sampler, which `sdim._dem_event_first` draws without the rest of the event sampler."""
 
+import os
 import subprocess
 import sys
 import threading
@@ -163,6 +164,105 @@ for s in made + [main]:
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
+_LOADING_CODE = """
+import os, signal, sys, threading, time, warnings
+import numpy as np
+from sdim import _dem_event_first
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+warnings.simplefilter("ignore")
+dem = DetectorErrorModel(2, 200, 2, [ErrorMechanism(0.05, [{i: 1}]) for i in range(200)])
+main, other = dem.compile_sampler(5), dem.compile_sampler(6)
+seen = []
+
+class Loading:
+    def find_spec(self, name, path=None, target=None):
+        if name == "sdim.MODULE" and not seen:
+            seen.append(name)
+            assert _dem_event_first._whole is None
+            during()
+
+sys.meta_path.insert(0, Loading())
+"""
+
+
+@native_only
+@pytest.mark.parametrize("module", ["_dem_event_sampler", "_poisson_kernel"])
+def test_a_thread_waits_for_a_module_that_another_one_is_loading(module):
+    code = _LOADING_CODE.replace("MODULE", module) + """
+def during():
+    def work():
+        got.append(other.sample_sparse(50)[1])
+        assert hasattr(_dem_event_first._whole, "_WHOLE")
+    threads.append(threading.Thread(target=work))
+    threads[0].start()
+    time.sleep(0.2)
+    assert not got
+
+got, threads = [], []
+main.sample_sparse(5)
+threads[0].join()
+assert np.array_equal(got[0], dem.compile_sampler(6).sample_sparse(50)[1])
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+@native_only
+@pytest.mark.parametrize("module", ["_dem_event_sampler", "_poisson_kernel"])
+def test_a_handler_shares_a_sampler_with_a_thread_that_needs_the_module(module):
+    # The thread must not hold the lock of the sampler while it waits for the import.
+    code = _LOADING_CODE.replace("MODULE", module) + """
+def during():
+    threads.append(threading.Thread(target=lambda: got.append(other.sample(20000)[0])))
+    threads[0].start()
+    time.sleep(0.2)
+    got.append(other.sample(5)[0])
+
+got, threads = [], []
+main.sample_sparse(5)
+threads[0].join()
+assert np.array_equal(np.concatenate(got), dem.compile_sampler(6).sample(20005)[0])
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+@native_only
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.parametrize("module", ["_dem_event_sampler", "_poisson_kernel"])
+@pytest.mark.parametrize("same_thread", [False, True])
+def test_a_child_that_is_forked_while_the_module_is_loading(module, same_thread):
+    code = _LOADING_CODE.replace("MODULE", module) + f"""
+def fork():
+    pid = os.fork()
+    if not pid:
+        signal.alarm(60)        # ends a child that waits forever
+        right = np.array_equal(other.sample_sparse(50)[1], want)
+        os._exit(0 if right else 3)
+    assert os.waitpid(pid, 0)[1] == 0
+
+def during():
+    if {same_thread}:
+        fork()
+    else:
+        begun.set()
+        time.sleep(0.3)
+
+want = other.sample(50)[1]
+other = dem.compile_sampler(6)
+begun = threading.Event()
+thread = threading.Thread(target=lambda: main.sample_sparse(5))
+if {same_thread}:
+    main.sample_sparse(5)
+else:
+    thread.start()
+    assert begun.wait(60)
+    fork()
+    thread.join()
+assert seen
+other.sample_sparse(5)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
 def test_threads_share_a_new_sampler():
     dem = _model(2)
     want = dem.compile_sampler(5).sample(8 * 300)[0]
@@ -241,12 +341,14 @@ def test_a_stream_that_gets_its_other_class_during_a_call(monkeypatch):
     dem = _model(2)
     want = dem.compile_sampler(5).sample(5000)
     sampler = dem.compile_sampler(5)
-    original = _dem_event_first.FirstRows._sample_alone
+    original, seen = _dem_event_first.FirstRows.sample_alone, []
 
     def alone(stream, *args):
         assert original(stream, *args) is None
         assert callable(stream.fill) and type(stream) is _EventRows
+        seen.append(args)
 
     monkeypatch.setattr("sdim._poisson_plan.SERIAL_NS", 0)
-    monkeypatch.setattr(_dem_event_first.FirstRows, "_sample_alone", alone)
+    monkeypatch.setattr(_dem_event_first.FirstRows, "sample_alone", alone)
     _equal(sampler.sample(5000), want)
+    assert len(seen) == 1

@@ -446,3 +446,6 @@ class _Rest:
 for _name, _value in vars(_Rest).items():
     if not _name.startswith("__"):
         setattr(EventDemSampler, _name, _value)
+
+# The last line, for `_rest` of `sdim._dem_event_first`.
+_WHOLE = True

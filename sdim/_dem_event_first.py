@@ -15,7 +15,7 @@ import threading
 import numpy as np
 
 from . import _backend
-from ._locks import alone_under_lock
+from ._locks import LOADING, alone_under_lock, under_lock
 from ._model_store import ModelStore
 from . import _poisson_plan as rules
 from ._poisson_rows import native_rows
@@ -66,17 +66,11 @@ class SmallCalls:
 class FirstRows(SmallCalls):
     """The stream of a new sampler. It becomes an `_EventRows` when something asks for more than calls on one thread."""
 
-    def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
-        """`EventStream.sample`. A call that is not worth a second thread needs no other module."""
-        # By the class, here and below: another thread or a signal handler can change that of this stream at any step.
-        made = alone_under_lock(self._lock, FirstRows._sample_alone, self, shots,
-                                _BYTES if bit_packed else np.dtype(dtype), bit_packed)
-        if made is None:
-            return FirstRows.__getattr__(self, "sample")(shots, dtype, bit_packed, threads)
-        return made
-
-    def _sample_alone(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
-        """`sample` on this thread with the lock held, or None with nothing changed for a call that `_EventRows` should take."""
+    def sample_alone(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
+        """
+        `sample` on this thread, or None with nothing changed for a call that `_EventRows` should take. The caller holds the
+        lock of its sampler, as for `sample_small`.
+        """
         q, width, size, rows = self._made[:4]
         least = 1 if q == 2 else rules.value_bytes(q)
         if type(shots) is not int or shots < 1 or dtype.kind not in "iu" or dtype.itemsize < least or q > 2 and bit_packed:
@@ -103,17 +97,27 @@ class FirstRows(SmallCalls):
         return getattr(self, name)
 
 
+# `sdim._dem_event_sampler` once a thread has loaded it to its last line.
+_whole = None
+
+
 def _rest():
-    """`sdim._dem_event_sampler`, also for a signal handler or a finalizer that runs while this thread is importing it."""
+    """`sdim._dem_event_sampler`, for a caller without a lock of a sampler. The first call loads it."""
+    return under_lock(LOADING, _load) if _whole is None else _whole
+
+
+def _load():
+    global _whole
     from . import _dem_event_sampler as module
 
-    if type(vars(EventDemSampler)["apply_fired"]) is _Later:
-        # This thread has begun that import and not ended it. What it has not ended is loaded once more, as a whole.
+    if not hasattr(module, "_WHOLE"):
+        # A signal handler or a finalizer is here while this thread is in that import. What has not ended is loaded once more.
         package = sys.modules[__package__]
         for name in ("_poisson_kernel", "_dem_event_sampler"):
             if name not in vars(package):
                 sys.modules.pop(f"{__package__}.{name}", None)
         from . import _dem_event_sampler as module
+    _whole = module
     return module
 
 
@@ -223,7 +227,15 @@ class EventDemSampler(CompiledDemSampler):
             result = alone_under_lock(self._lock, self._events.sample_small, shots, self._dtype, bool(bit_packed))
             if result is not None:
                 return result
-        return alone_under_lock(self._lock, self._events.sample, shots, self._dtype, bool(bit_packed))
+        events = self._events
+        if type(events) is FirstRows:
+            result = alone_under_lock(self._lock, FirstRows.sample_alone, events, shots, _BYTES if bit_packed else self._dtype,
+                                      bool(bit_packed))
+            if result is not None:
+                return result
+            # Without the lock, which a signal handler in the import of another thread can be waiting for.
+            events.__class__ = _rest()._EventRows
+        return alone_under_lock(self._lock, events.sample, shots, self._dtype, bool(bit_packed))
 
     def _place(self) -> int:
         """Where the stream is, for `_go_to`. The caller holds the lock of what draws from this sampler."""
