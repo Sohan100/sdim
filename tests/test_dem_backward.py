@@ -452,10 +452,12 @@ def test_compile_time_is_linear_in_rounds():
         # With the cyclic collector paused, as from_circuit and compile_unit_responses run this
         # work: on CPython 3.11 its full collections take about half the time from 1200 rounds on,
         # a step in the time per round between 600 and 1200 rounds that is not the compile's work.
-        with dem_module._gc_paused():
+        def compiles():
             t = cpu_clock()
             dem_module._compile(circuits[rounds]).mechanisms(True)
             return cpu_clock() - t
+
+        return dem_module.while_paused(compiles)
 
     seconds(20)
     # Every size lies past the step in the time per round between 300 and 600 rounds (seen in every

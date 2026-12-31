@@ -391,7 +391,7 @@ from ._dem_primality import (
     _MILLER_RABIN_BASES,
     _MILLER_RABIN_EXACT,
 )
-from ._gc import _gc_paused
+from ._gc import while_paused
 from ._circuit_object import core_of_store as _core_of_store, held_core as _held_core
 from ._model_store import FoldedLines as _FoldedLines, ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
@@ -1193,9 +1193,8 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
         name, table, width = _read_table_line(line, number, tables, has_mechanisms, dimension[0])
         return name, table, table.probability, width
 
-    with _gc_paused():
-        out = native.read_dem(text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
-                              cls is DetectorErrorModel)
+    out = while_paused(native.read_dem, text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
+                       cls is DetectorErrorModel)
     return None if out is None else _model_read(cls, text.split("\n", 1)[0], out)
 
 
@@ -1229,8 +1228,7 @@ def _read_dem_file(cls, file, check_dimension_prime: bool):
         return None
     out = None
     try:
-        with _gc_paused():
-            out = read(file.buffer, _dimension_check(check_dimension_prime, []))
+        out = while_paused(read, file.buffer, _dimension_check(check_dimension_prime, []))
     except ValueError:                     # the text may have an earlier error
         pass
     if out is None:
@@ -1451,48 +1449,8 @@ class DetectorErrorModel:
                 (see above), or is not deterministic without noise.
             IndexError: If a gate acts on a qudit outside the circuit.
         """
-        circuit = one_added_up(circuit)
-        d = circuit.dimension
-        if check_dimension_prime and not _is_prime(d):
-            raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
-        with _gc_paused():
-            direct = cls is DetectorErrorModel and type(circuit) is Circuit and type(merge) is bool
-            try:
-                compiled = _shared_compile(circuit, merge if direct else None)
-            except ObservablePartsError:
-                compiled = None
-            if compiled is None:
-                compiled = _compile_parts(circuit)
-            if type(compiled) is DetectorErrorModel:
-                return compiled
-            if cls is DetectorErrorModel:
-                # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
-                dem = object.__new__(cls)
-                dem.dimension = _plain_int(d)
-                if type(compiled) is tuple:
-                    nd, no, det, obs, columns = compiled
-                    dem.mechanisms = _ModelStore.built(*columns)
-                    dem.num_detectors, dem.num_observables = nd, no
-                    dem.detector_labels = _padded_labels(det, nd)
-                    dem.observable_labels = _padded_labels(obs, no)
-                    dem.approximate = False
-                    return dem
-                dem.num_detectors = _plain_int(compiled.num_detectors)
-                dem.num_observables = _plain_int(compiled.num_observables)
-                dem.mechanisms = []
-                dem.detector_labels = _padded_labels(list(compiled.detector_labels), dem.num_detectors)
-                dem.observable_labels = _padded_labels(list(compiled.observable_labels), dem.num_observables)
-                dem.approximate = False
-            else:
-                dem = cls(dimension=d,
-                          num_detectors=compiled.num_detectors,
-                          num_observables=compiled.num_observables,
-                          detector_labels=list(compiled.detector_labels),
-                          observable_labels=list(compiled.observable_labels))
-            # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
-            # calling merge_lines(), but built from flat arrays.
-            dem.mechanisms = compiled.mechanisms(merge, cls is DetectorErrorModel)
-        return dem
+        # All of it in the pause. Python can run a collection at each object made outside, and that takes milliseconds.
+        return while_paused(_model_of_circuit, cls, circuit, merge, check_dimension_prime)
 
     def __getstate__(self):
         # Pickles and copies hold the lists of mechanisms and labels.
@@ -1532,38 +1490,40 @@ class DetectorErrorModel:
             if store is not None:
                 self.mechanisms = store
                 return
+        while_paused(self._merge_listed, d)
+
+    def _merge_listed(self, d: int) -> None:
         merged: dict = {}
         sources: dict = {}
         lines: list = []
         others: list = []
-        with _gc_paused():
-            for mech in self.mechanisms:
-                (lines if len(mech.generators) == 1 and mech.table is None else others).append(mech)
-            # Mechanisms added after the constructor may hold NumPy integers, which overflow here.
-            _normalize_generators(lines)
-            for mech in lines:
-                key, scaled = _canonical_line(mech.generators[0], d)
-                if key is None:
-                    merged[object()] = ErrorMechanism(mech.probability, [scaled], mech.source)
-                    continue
-                prev = merged.get(key)
-                if prev is not None:
-                    try:
-                        prev.probability = _merge_pair(prev.probability, mech.probability)
-                    except (TypeError, AttributeError):
-                        # A probability that is not a float, such as a NumPy integer or 0-d array.
-                        prev.probability = _merge_other(prev.probability, mech.probability)
-                    parts = sources.get(key)
-                    if parts is None:
-                        sources[key] = [prev.source, mech.source]
-                    else:
-                        parts.append(mech.source)
+        for mech in self.mechanisms:
+            (lines if len(mech.generators) == 1 and mech.table is None else others).append(mech)
+        # Mechanisms added after the constructor may hold NumPy integers, which overflow here.
+        _normalize_generators(lines)
+        for mech in lines:
+            key, scaled = _canonical_line(mech.generators[0], d)
+            if key is None:
+                merged[object()] = ErrorMechanism(mech.probability, [scaled], mech.source)
+                continue
+            prev = merged.get(key)
+            if prev is not None:
+                try:
+                    prev.probability = _merge_pair(prev.probability, mech.probability)
+                except (TypeError, AttributeError):
+                    # A probability that is not a float, such as a NumPy integer or 0-d array.
+                    prev.probability = _merge_other(prev.probability, mech.probability)
+                parts = sources.get(key)
+                if parts is None:
+                    sources[key] = [prev.source, mech.source]
                 else:
-                    merged[key] = ErrorMechanism(mech.probability, [scaled], mech.source)
-            # Joining once gives the same string as appending "+" + source on every merge.
-            for key, parts in sources.items():
-                merged[key].source = "+".join(parts)
-            self.mechanisms = list(merged.values()) + others
+                    parts.append(mech.source)
+            else:
+                merged[key] = ErrorMechanism(mech.probability, [scaled], mech.source)
+        # Joining once gives the same string as appending "+" + source on every merge.
+        for key, parts in sources.items():
+            merged[key].source = "+".join(parts)
+        self.mechanisms = list(merged.values()) + others
 
     # -------------------------------------------------------- decorrelation
     def to_lines(self, max_lines_per_mechanism: int = 10 ** 6, *, approximate: bool = False) -> "DetectorErrorModel":
@@ -1650,26 +1610,7 @@ class DetectorErrorModel:
                 out.mechanisms = store
                 return out
             mechs, pls = list(self.mechanisms), pls.tolist()
-        with _gc_paused():
-            lines = _lines_from_arrays(mechs, pls, d)
-            if lines is not None:
-                out.mechanisms = lines
-                return out
-            # q above 2**31 - 1, or entries that are not integers: expand one dict at a time.
-            _normalize_generators(mechs)
-            for mech, pl in zip(mechs, pls):
-                for direction in _projective_points(d, mech.rank):
-                    combined: dict = {}
-                    for coeff, gen in zip(direction, mech.generators):
-                        if coeff == 0:
-                            continue
-                        for t, v in gen.items():
-                            combined[t] = (combined.get(t, 0) + coeff * v) % d
-                    combined = _nonzero_terms(combined)
-                    if not combined:
-                        continue
-                    out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
-            out.merge_lines()
+        while_paused(_expand_lines, out, mechs, pls, d)
         return out
 
     def _line_inputs(self, max_lines_per_mechanism: int, approximate: bool) -> tuple:
@@ -1703,27 +1644,7 @@ class DetectorErrorModel:
             pls = _subgroup_line_probabilities(self.mechanisms, d, max_lines_per_mechanism)
             if pls is not None:
                 return d, has_tables, list(self.mechanisms), pls
-        with _gc_paused():
-            # The checks and line probabilities, mechanism by mechanism. A table mechanism is
-            # replaced by its first-order lines, whose probabilities are used as they are.
-            mechs = []
-            pls = []
-            rows: dict = {}
-            for mech in self.mechanisms:
-                if mech.table is not None:
-                    lines = _table_lines(mech, d, rows, max_lines_per_mechanism)
-                    if len(lines) > max_lines_per_mechanism:
-                        raise ValueError(f"{len(lines)} lines for one table mechanism, above "
-                                         f"max_lines_per_mechanism = {max_lines_per_mechanism}")
-                    mechs.extend(lines)
-                    pls.extend(line.probability for line in lines)
-                    continue
-                k = mech.rank
-                num_lines = (d ** k - 1) // (d - 1)
-                if num_lines > max_lines_per_mechanism:
-                    raise ValueError(f"{num_lines} lines for one mechanism; use the compact form for this dimension")
-                mechs.append(mech)
-                pls.append(line_probability(mech.probability, d, k))
+        mechs, pls = while_paused(_listed_line_inputs, self.mechanisms, d, max_lines_per_mechanism)
         return d, has_tables, mechs, pls
 
     def _line_arrays(self, approximate: bool = False):
@@ -1882,19 +1803,15 @@ class DetectorErrorModel:
             mechs = self.mechanisms
             line_mechanism = line_mech.tolist()
             starts, tgt, val = lptr.tolist(), ltgt.tolist(), lval.tolist()
-            with _gc_paused():
-                mechanisms = [ErrorMechanism(mechs[i].probability,
-                                             [dict(zip(tgt[starts[l]:starts[l + 1]], val[starts[l]:starts[l + 1]]))],
-                                             mechs[i].source)
-                              for l, i in enumerate(line_mechanism)]
+            mechanisms = while_paused(_line_mechanisms, mechs, line_mechanism, starts, tgt, val)
             model = GeneratorLineModel(d, self.num_detectors, self.num_observables, [],
                                        list(self.detector_labels), list(self.observable_labels),
                                        approximate=bool(self.approximate) or replaced,
                                        line_mechanism=line_mechanism)
             model.mechanisms = mechanisms
             return model
-        with _gc_paused():
-            mechanisms, line_mechanism, replaced = _generator_lines(self.mechanisms, d, nd)
+        mechanisms, line_mechanism, replaced = while_paused(
+            lambda: _generator_lines(self.mechanisms, d, nd))
         return GeneratorLineModel(d, self.num_detectors, self.num_observables, mechanisms,
                                   list(self.detector_labels), list(self.observable_labels),
                                   approximate=bool(self.approximate) or replaced, line_mechanism=line_mechanism)
@@ -8000,6 +7917,51 @@ def _without_gauge_pivots(ptr, tgt, val, rows: list, d: int) -> tuple:
     return out, np.concatenate(pieces_t + [tgt[done:]]), np.concatenate(pieces_v + [val[done:]])
 
 
+def _model_of_circuit(cls, circuit: Circuit, merge: bool, check_dimension_prime: bool) -> DetectorErrorModel:
+    """`DetectorErrorModel.from_circuit` for the class `cls`."""
+    circuit = one_added_up(circuit)
+    d = circuit.dimension
+    if check_dimension_prime and not _is_prime(d):
+        raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
+    direct = cls is DetectorErrorModel and type(circuit) is Circuit and type(merge) is bool
+    try:
+        compiled = _shared_compile(circuit, merge if direct else None)
+    except ObservablePartsError:
+        compiled = None
+    if compiled is None:
+        compiled = _compile_parts(circuit)
+    if type(compiled) is DetectorErrorModel:
+        return compiled
+    if cls is DetectorErrorModel:
+        # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
+        dem = object.__new__(cls)
+        dem.dimension = _plain_int(d)
+        if type(compiled) is tuple:
+            nd, no, det, obs, columns = compiled
+            dem.mechanisms = _ModelStore.built(*columns)
+            dem.num_detectors, dem.num_observables = nd, no
+            dem.detector_labels = _padded_labels(det, nd)
+            dem.observable_labels = _padded_labels(obs, no)
+            dem.approximate = False
+            return dem
+        dem.num_detectors = _plain_int(compiled.num_detectors)
+        dem.num_observables = _plain_int(compiled.num_observables)
+        dem.mechanisms = []
+        dem.detector_labels = _padded_labels(list(compiled.detector_labels), dem.num_detectors)
+        dem.observable_labels = _padded_labels(list(compiled.observable_labels), dem.num_observables)
+        dem.approximate = False
+    else:
+        dem = cls(dimension=d,
+                  num_detectors=compiled.num_detectors,
+                  num_observables=compiled.num_observables,
+                  detector_labels=list(compiled.detector_labels),
+                  observable_labels=list(compiled.observable_labels))
+    # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
+    # calling merge_lines(), but built from flat arrays.
+    dem.mechanisms = compiled.mechanisms(merge, cls is DetectorErrorModel)
+    return dem
+
+
 # The source of a mechanism that stands for detectors that are random without noise.
 _GAUGE_SOURCE = "gauge"
 
@@ -8020,14 +7982,17 @@ def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel
     circuit = one_added_up(circuit)
     if not _is_prime(circuit.dimension):
         raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
-    with _gc_paused():
-        compiled = _compile_parts(circuit, True) if has_parts(circuit) else _compile(circuit, gauges=True)
-        mechanisms = compiled.mechanisms(merge)
-        return DetectorErrorModel(
-            dimension=_plain_int(circuit.dimension), num_detectors=_plain_int(compiled.num_detectors),
-            num_observables=_plain_int(compiled.num_observables),
-            mechanisms=[ErrorMechanism(1.0, [dict(row)], _GAUGE_SOURCE) for row in compiled.gauges] + mechanisms,
-            detector_labels=list(compiled.detector_labels), observable_labels=list(compiled.observable_labels))
+    return while_paused(_gauge_model, circuit, merge)
+
+
+def _gauge_model(circuit: Circuit, merge: bool) -> DetectorErrorModel:
+    compiled = _compile_parts(circuit, True) if has_parts(circuit) else _compile(circuit, gauges=True)
+    mechanisms = compiled.mechanisms(merge)
+    return DetectorErrorModel(
+        dimension=_plain_int(circuit.dimension), num_detectors=_plain_int(compiled.num_detectors),
+        num_observables=_plain_int(compiled.num_observables),
+        mechanisms=[ErrorMechanism(1.0, [dict(row)], _GAUGE_SOURCE) for row in compiled.gauges] + mechanisms,
+        detector_labels=list(compiled.detector_labels), observable_labels=list(compiled.observable_labels))
 
 
 # The last _compile of a circuit held as a store (see sdim.program._FrameCache): (the snapshot
@@ -8355,10 +8320,13 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
         IndexError: If a gate acts on a qudit outside the circuit.
     """
     circuit = one_added_up(circuit)
-    with _gc_paused():
-        compiled = _compile_parts(circuit) if has_parts(circuit) else _compile(circuit)
-        return CompiledResponses(compiled.num_detectors, compiled.num_observables, compiled.detector_labels,
-                                 compiled.observable_labels, compiled.locations())
+    return while_paused(_responses_of, circuit)
+
+
+def _responses_of(circuit: Circuit) -> CompiledResponses:
+    compiled = _compile_parts(circuit) if has_parts(circuit) else _compile(circuit)
+    return CompiledResponses(compiled.num_detectors, compiled.num_observables, compiled.detector_labels,
+                             compiled.observable_labels, compiled.locations())
 
 
 def _split_responses(out, n_probes: int) -> tuple:
@@ -11234,8 +11202,64 @@ def _canonical_line(gen: dict, d: int):
     return tuple(scaled.items()), scaled
 
 
+def _expand_lines(out: DetectorErrorModel, mechs: list, pls: list, d: int) -> None:
+    """The expansion of `DetectorErrorModel.to_lines` into `out`, from the lists of `_line_inputs`."""
+    lines = _lines_from_arrays(mechs, pls, d)
+    if lines is not None:
+        out.mechanisms = lines
+        return
+    # q above 2**31 - 1, or entries that are not integers: expand one dict at a time.
+    _normalize_generators(mechs)
+    for mech, pl in zip(mechs, pls):
+        for direction in _projective_points(d, mech.rank):
+            combined: dict = {}
+            for coeff, gen in zip(direction, mech.generators):
+                if coeff == 0:
+                    continue
+                for t, v in gen.items():
+                    combined[t] = (combined.get(t, 0) + coeff * v) % d
+            combined = _nonzero_terms(combined)
+            if not combined:
+                continue
+            out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
+    out.merge_lines()
+
+
+def _listed_line_inputs(mechanisms, d: int, max_lines_per_mechanism: int) -> tuple:
+    """
+    The checks and line probabilities of `_line_inputs`, mechanism by mechanism. A table mechanism is
+    replaced by its first-order lines, whose probabilities are used as they are.
+    """
+    mechs = []
+    pls = []
+    rows: dict = {}
+    for mech in mechanisms:
+        if mech.table is not None:
+            lines = _table_lines(mech, d, rows, max_lines_per_mechanism)
+            if len(lines) > max_lines_per_mechanism:
+                raise ValueError(f"{len(lines)} lines for one table mechanism, above "
+                                 f"max_lines_per_mechanism = {max_lines_per_mechanism}")
+            mechs.extend(lines)
+            pls.extend(line.probability for line in lines)
+            continue
+        k = mech.rank
+        num_lines = (d ** k - 1) // (d - 1)
+        if num_lines > max_lines_per_mechanism:
+            raise ValueError(f"{num_lines} lines for one mechanism; use the compact form for this dimension")
+        mechs.append(mech)
+        pls.append(line_probability(mech.probability, d, k))
+    return mechs, pls
+
+
+def _line_mechanisms(mechs, line_mechanism: list, starts: list, tgt: list, val: list) -> list:
+    return [ErrorMechanism(mechs[i].probability,
+                           [dict(zip(tgt[starts[l]:starts[l + 1]], val[starts[l]:starts[l + 1]]))],
+                           mechs[i].source)
+            for l, i in enumerate(line_mechanism)]
+
+
 def _nonzero_terms(combined):
-    # Keep the comprehension's loop inside a call under _gc_paused, including its jump back on Python 3.13.
+    # Keep the comprehension's loop inside a call of while_paused, including its jump back on Python 3.13.
     return {t: v for t, v in combined.items() if v}
 
 

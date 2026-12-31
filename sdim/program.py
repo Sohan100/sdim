@@ -26,7 +26,7 @@ from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _ancilla, _backend, _streams
 from itertools import chain, product, repeat
 from ._primes import isprime
-from ._gc import _gc_paused
+from ._gc import while_paused as _while_paused
 from ._locks import FORKING as _FORKING, let_fork as _let_fork, under_lock as _under_lock
 from . import _observable_sums
 import numpy as np
@@ -5575,7 +5575,7 @@ def _fork_program_locks(value, found: list) -> None:
             _fork_locks_of(circuit, found, True)
             operations = getattr(circuit, "__dict__", {}).get("operations")   # circuit-like objects too
             if type(operations) is _OperationStore:
-                found.append(operations.lock)
+                _fork_locks_of(operations, found)
 
 
 def _after_fork_settle(program) -> None:
@@ -8743,7 +8743,8 @@ class Program:
         qudit_column = frame_results['qudit_index']
         deterministic_column = frame_results['deterministic']
         value_column = frame_results['measurement_value']
-        with _gc_paused():
+
+        def combine():
             for qudit_index in range(n_qudits):
                 # It may be that len(self.measurement_results[qudit_index]) equals the number of rounds.
                 num_rounds = len(self.measurement_results[qudit_index])
@@ -8755,6 +8756,8 @@ class Program:
                         deterministic_column[qudit_index, meas_round].tolist(),
                         value_column[qudit_index, meas_round].tolist(),
                     ))
+
+        _while_paused(combine)
         return self.measurement_results
 
     def _combine_frame_run(self, frame_run: _FrameRun, reference_results: np.ndarray, dimension: int) -> list:
@@ -8775,13 +8778,13 @@ class Program:
             places = frame_run.record_qudit, frame_run.record_round
             if not len(places[0]) or places[1].max() < reference_results.shape[1]:
                 of_reference = reference_results[places]
-                with _gc_paused():
-                    if extend(MeasurementResult, results, *(place.astype(np.int64) for place in places),
-                              of_reference['deterministic'].astype(bool),
-                              of_reference['measurement_value'].astype(np.int64) % dimension,
-                              np.ascontiguousarray(frame_run.records), dimension):
-                        return results
-        with _gc_paused():
+                if _while_paused(extend, MeasurementResult, results, *(place.astype(np.int64) for place in places),
+                                 of_reference['deterministic'].astype(bool),
+                                 of_reference['measurement_value'].astype(np.int64) % dimension,
+                                 np.ascontiguousarray(frame_run.records), dimension):
+                    return results
+
+        def combine():
             for r in range(frame_run.records.shape[0]):
                 q = int(frame_run.record_qudit[r])
                 m = int(frame_run.record_round[r])
@@ -8794,6 +8797,8 @@ class Program:
                 results[q][m].extend(map(
                     MeasurementResult, repeat(q, shots), repeat(deterministic, shots), values.tolist()
                 ))
+
+        _while_paused(combine)
         return results
 
     def _combine_detector_results(self, info : DetectorData, raw_results : DetectorResults, raw_detector_output : bool = False) -> dict[str, list(dict[str, str | np.ndarray])] | tuple[np.array, np.array]:

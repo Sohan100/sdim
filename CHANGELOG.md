@@ -950,7 +950,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - A `DETECTOR` or `LOGICAL_OBSERVABLE` expression that cannot be evaluated, such as `rec[0]/0`, raises a ValueError that names the detector when a detector error model is built, not a bare `ZeroDivisionError` or `IndexError`
 - `cirq_statevector_from_circuit` simulates in complex128 and rounds the final state to complex64 once, so it still returns a complex64 state vector, as before. cirq-core 1.8 no longer renormalizes the final state, so in complex64 the total probability of a qutrit circuit of a thousand gates drifted by up to 1.1e-5, and `tests/test_tomography.py` failed in about one run in seven; now it is within 2e-7 (the rounding of complex64; 1.8e-7 at most over 1500 such circuits).
 - Draw random Pauli exponents with an explicit int64 dtype (`sdim._random.randint`). NumPy's legacy `np.random.randint` draws a C long without a dtype: 64 bits on Linux and macOS, 32 bits on Windows. So on Windows the frame sampler and `Program` raised "high is out of bounds for int32" for every dimension from 46341 on, and at smaller dimensions drew another stream than Linux and macOS. The draws on Linux and macOS do not change. Seeded results on Windows change once and now equal those of Linux and macOS.
-- Threads that build detector error models, read xdem files, sample with `Program` or build shepherd circuits at the same time no longer leave Python's garbage collector switched off. A build that began while another ended could read "off", switch it off after the other had switched it on, and never switch it on again. The pauses of sdim and shepherd now share one implementation and one lock (`sdim/_gc.py`), and a process forked during the pause of another thread gets its collector back
+- Threads that build detector error models, read xdem files, sample with `Program` or build shepherd circuits at the same time no longer leave Python's garbage collector switched off. A build that began while another ended could read "off", switch it off after the other had switched it on, and never switch it on again. The pauses of sdim and shepherd now share one implementation without a lock (`sdim/_gc.py`), and a process forked during the pause of another thread gets its collector back
 - Building a model of a circuit with T gates, `to_stim` and, without the C++ extension, `DetectorErrorModel.from_circuit` no longer save NumPy's global random state and put it back. Another thread that drew from it meanwhile, for example to sample a `Program`, then drew the same numbers again, so its samples could repeat. The builds now use a generator of their own for the draws they throw away. Seeded results do not change
 - Threads that read many different detector expressions at the same time no longer raise `KeyError` when the cache of parsed expressions is full
 - shepherd: `collect(num_workers=0)` keeps its tasks, decoders and compiled decoders to itself. Such calls shared one state in the process, so when one call ran inside a decoder of another, or two ran in different threads, a call could decode with the other's decoder and report wrong error counts, or raise `KeyError`. Runs with worker processes were not affected
@@ -1436,9 +1436,15 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   thread gets a `RuntimeError` from `PartitionedSampler` too.
 - A process that forks while another thread draws from a sampler no longer leaves the child with a sampler that
   waits forever. This holds for the locks in Python and for those in the C++ extension.
-- Ctrl+C just as a circuit file or Stim text has been read, a model of `sdim.magic` built, or an xdem file, the
-  flows or the explained errors of a circuit made, no longer leaves Python's garbage collector switched off for
-  the rest of the process. The same goes for the circuits that shepherd builds.
+- Ctrl+C just as a circuit file or Stim text has been read, a detector error model built, read or split into
+  lines, a model of `sdim.magic` built, the results of `Program.simulate` listed, or an xdem file, the flows or
+  the explained errors of a circuit made, no longer leaves Python's garbage collector switched off for the rest
+  of the process. The same goes for the circuits that shepherd builds.
+- After a fork while another thread was reading a circuit, the child's calls on that circuit ran through Python
+  for good, not through the C++ extension.
+- The first error model of a process, built from a circuit file, could pay for a garbage collection of what the
+  imports had made, 1.5 to 5 ms for a circuit of distance 11 whose model takes 3.5 ms. `read_circuit` now runs a
+  collection that comes due while it reads, and none starts inside `DetectorErrorModel.from_circuit`.
 - On macOS, a process that forks while another thread makes the first call of a sampler of measurements or of a
   sampler that runs through the gates no longer leaves a child whose next call of that sampler waits forever.
 - Ctrl+C during a call that runs numba kernels could end the process with a segmentation fault: numba can

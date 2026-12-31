@@ -419,8 +419,14 @@ def test_shepherd_uses_sdims_pause_of_the_collector():
 
 def test_shepherd_pauses_the_collector_of_an_older_sdim():
     """sdim 2.0 has only the context manager."""
-    code = ("import gc, importlib, sdim._gc, shepherd.noise_model as noise\n"
+    code = ("import contextlib, gc, importlib, sdim._gc, shepherd.noise_model as noise\n"
             "del sdim._gc.while_paused\n"
+            "@contextlib.contextmanager\n"
+            "def pause():\n"
+            "    gc.disable()\n"
+            "    yield\n"
+            "    gc.enable()\n"
+            "sdim._gc._gc_paused = pause\n"
             "importlib.reload(noise)\n"
             "assert noise._while_paused.__module__ == noise.__name__\n"
             "assert not noise._while_paused(gc.isenabled) and gc.isenabled()\n"

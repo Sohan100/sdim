@@ -4075,7 +4075,7 @@ def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> N
     """
     cls = type(value)
     if cls is _OperationStore:
-        found.append(value.lock)
+        found.append((value.lock, _without_readers, value))
     elif issubclass(cls, Circuit):
         try:
             found.append(_RUN_LOCK_SLOT.__get__(value))
@@ -4083,13 +4083,19 @@ def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> N
             pass
         operations = object.__getattribute__(value, "__dict__").get("operations")
         if type(operations) is _OperationStore:
-            found.append(operations.lock)
+            found.append((operations.lock, _without_readers, operations))
     elif cls is list or cls is tuple:
         if not nested and len(value) <= 64:
             for item in value:
                 _fork_locks_of(item, found, True)
     elif programs is not None:
         programs(value, found)      # sdim.program._fork_program_locks
+
+
+def _without_readers(store) -> None:
+    # In a forked child, a store whose lock another thread held. That thread also counted itself in `readers` and never
+    # leaves there, so without this each call in C++ on the store would go through Python.
+    store.readers = 0
 
 
 _RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
@@ -4140,7 +4146,11 @@ def _before_fork() -> None:
                     if frame.f_code.co_qualname in _SAMPLER_LOCKS and isinstance(lock := local.get("lock"), RLock):
                         found.append(lock)
                     if frame.f_code.co_name == "_under_circuits":
-                        found.extend(local.get("locks", ()))    # of any number of circuits
+                        for one in local.get("held", ()):       # of any number of circuits
+                            if type(one) is _OperationStore:
+                                _fork_locks_of(one, found)
+                            elif isinstance(one, RLock):
+                                found.append(one)
                     values.extend(local.values())
                 namespace = frame.f_globals
                 if id(namespace) not in namespaces:
