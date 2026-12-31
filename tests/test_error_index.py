@@ -6,6 +6,7 @@ import sys
 
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -158,9 +159,15 @@ def _asked(rng, circuit, model):
     return out
 
 
+def _flat_explain(*args):
+    # Keep the reference targets independent of the folded walk used by the index.
+    with patch("sdim.dem._repeated_model", lambda circuit, merge, unread: None):
+        return _explain(*args)
+
+
 def _same(circuit, errors, taken, **options):
     try:
-        expected = _explain(circuit, int(circuit.dimension), errors, options.get("one_location", False), options.get("info"))
+        expected = _flat_explain(circuit, int(circuit.dimension), errors, options.get("one_location", False), options.get("info"))
     except Exception as error:
         with pytest.raises(type(error)) as raised:
             explain_errors(circuit, errors, **options)
@@ -264,7 +271,7 @@ def test_reading_in_parts():
 @pytest.mark.parametrize("q", [2, 3])
 def test_threads(q):
     circuit = looped_circuit(np.random.default_rng([q, 11]), q, rounds=60)
-    want = _explain(circuit, q, None, False, None)
+    want = _flat_explain(circuit, q, None, False, None)
     shared = explain_errors(circuit)
     with ThreadPoolExecutor(6) as pool:
         fresh = pool.map(lambda _: list(explain_errors(circuit)), range(12))

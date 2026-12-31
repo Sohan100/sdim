@@ -28,11 +28,12 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
     return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
 
 
-def core_of_store(store, num_qudits: int, dimension: int):
+def core_of_store(store, num_qudits: int, dimension: int, labels: bool = False):
     """
     (core, objects) of an open store, or None if an object can't hold it. `objects` has the params that the fields of a row don't
     say, such as those of noise gates with a table. They are the ones of the store, so a call sees a change of them. The object
-    has nothing else for the instructions. An engine refuses an object with gates that it doesn't know, such as T.
+    has nothing else for the instructions. An engine refuses an object with gates that it doesn't know, such as T. Labels of
+    detectors and observables are in `objects` too with `labels`, and give None without it.
     """
     native = _backend._native()
     if native is None or type(num_qudits) is not int or type(dimension) is not int:
@@ -43,7 +44,7 @@ def core_of_store(store, num_qudits: int, dimension: int):
         return _engine_kind(gate, _held_params(head, value), dimension, objects)
 
     try:
-        core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of)
+        core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of, labels)
     except (KeyError, TypeError, ValueError, RuntimeError):     # the last is a cast in C++, for the arrays of a damaged pickle
         return None
     return None if core is None else (core, objects)

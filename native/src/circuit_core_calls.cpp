@@ -562,8 +562,8 @@ nb::object from_text(nb::handle text, I64 q, I64 most) {
     return nb::cast(std::move(made));
 }
 
-nb::object from_store(nb::handle store, I64 n, I64 q, nb::handle kind_of) {
-    return core_object(core_of_store(store, n, q, kind_of));
+nb::object from_store(nb::handle store, I64 n, I64 q, nb::handle kind_of, bool labels) {
+    return core_object(core_of_store(store, n, q, kind_of, labels));
 }
 
 nb::tuple totals(const Handle& self) {
@@ -767,7 +767,7 @@ void bind_circuit_core(nb::module_& m) {
             if (!held.core) return nb::none();
             return nb::make_tuple(core_object(std::const_pointer_cast<CircuitCore>(held.core)), held.objects);
         })
-        .def_static("from_store", &from_store)
+        .def_static("from_store", &from_store, nb::arg("store"), nb::arg("n"), nb::arg("q"), nb::arg("kind_of"), nb::arg("labels") = false)
         .def_static("from_chp", &core_of_chp)
         .def_prop_ro("num_qudits", [](const Handle& h) { return h.core->qudits(); })
         .def_prop_ro("dimension", [](const Handle& h) { return h.core->dimension(); })
