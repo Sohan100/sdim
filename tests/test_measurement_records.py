@@ -1574,3 +1574,30 @@ def test_params_that_cannot_be_copied_are_read_again_at_every_call(q):
                 np.random.seed(shots)
                 results.append(call(p))
             assert str(results[0]) == str(results[1])
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+def test_the_columns_have_room_for_the_shots_of_a_call():
+    """From 5 shots on the detectors come as columns of 1 word, 8 or a whole block. Any of them gives the first rows of a longer draw."""
+    circuit = surface_like(2, 9, 12)
+    n = circuit.num_qudits
+    Program(circuit).sample_measurements(1)
+    plan = records._kept_plan(Program(circuit), [circuit], n, 2, None, True)
+    assert plan.rows is not None and plan.noisy
+    key, most = records._seed_key(), 2100
+    want = {}
+    for packed in (False, True):
+        out = np.empty((most, plan.packed_width if packed else plan.columns), dtype=np.uint8)
+        plan.fill(key, 0, out, packed)
+        want[packed] = out
+    assert np.array_equal(np.packbits(want[False], axis=1, bitorder="little"), want[True])
+    assert len(np.unique(want[True], axis=0)) > 100
+    assert plan.noise.make_table()
+    for from_table in (False, True):
+        plan.from_table = from_table
+        for isa in _backend.native_supported_isas():
+            for count in (1, 4, 5, 63, 64, 65, 200, 511, 512, 513, 1024, 1025, most):
+                for packed, rows in want.items():
+                    out = np.full((count, rows.shape[1]), 255, dtype=np.uint8)
+                    plan.fill(key, 0, out, packed, isa=isa)
+                    assert np.array_equal(out, rows[:count]), (from_table, isa, count, packed)
