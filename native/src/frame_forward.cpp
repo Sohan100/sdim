@@ -9,6 +9,7 @@
 // 2 or 4 bytes otherwise. The kernel is the same for all of them.
 #include "circuit_store.hpp"
 #include "cpu.hpp"
+#include "first_call_place.hpp"
 #include "frame_counts.hpp"
 #include "gate_rounds.hpp"
 #include "core_engines.hpp"
@@ -548,7 +549,7 @@ struct Group {
 
     int64_t size() const { return static_cast<int64_t>(pairs.size()) + (folds.empty() ? 0 : folds.back().before); }
     // Room for a new run of n > 0 gates.
-    Pair* add(int64_t n, uint32_t at, uint32_t kind) {
+    SDIM_FIRST_CALL Pair* add(int64_t n, uint32_t at, uint32_t kind) {
         const size_t old = pairs.size(), end = old + static_cast<size_t>(n);
         if (runs.empty() || runs.back().at != at || runs.back().kind != kind) {
             runs.push_back({static_cast<int64_t>(old), at, kind});
@@ -711,7 +712,7 @@ struct Circuit {
     bool only_relations = false;                // each column is a constant without noise
     std::vector<Group> spare_groups;            // empty ones with room, see Room
 
-    void add_group() {
+    SDIM_FIRST_CALL void add_group() {
         if (spare_groups.empty()) {
             groups.emplace_back();
         } else {
@@ -754,7 +755,7 @@ struct Circuit {
     }
 
     // Room for n gates of a code.
-    Group::Pair* add(uint32_t code, int64_t n) {
+    SDIM_FIRST_CALL Group::Pair* add(uint32_t code, int64_t n) {
         const size_t old = gates.size();
         gates.resize(old + static_cast<size_t>(n));
         if (!gate_runs.empty() && gate_runs.back().code == code) {
@@ -859,7 +860,7 @@ struct PlainRate {
     Plain plain{};
 };
 
-PlainRate plain_rate(nb::handle rate_of, char channel, uint64_t bits, int64_t q) {
+SDIM_FIRST_CALL PlainRate plain_rate(nb::handle rate_of, char channel, uint64_t bits, int64_t q) {
     struct Kept {
         uint64_t bits = 0;
         int64_t q = 0;      // 0 for nothing
@@ -1299,7 +1300,7 @@ struct Plan {
 };
 
 // Sets the last two for the runs of a plan. A loop counts as one run here.
-void find_quiet(Plan& p) {
+SDIM_FIRST_CALL void find_quiet(Plan& p) {
     const std::vector<CoreRun>& runs = p.runs.runs;
     size_t quiet = 0;
     for (size_t i = 0, next; i < runs.size(); i = next) {
@@ -1804,7 +1805,17 @@ public:
             const size_t stop = e < order_.size() ? static_cast<size_t>(order_[e] >> 32) : end;
             while (at < stop) {
                 while (c.gate_runs[r].end <= at) ++r;
-                const size_t to_gate = std::min(stop, c.gate_runs[r].end);
+                const size_t to_gate = std::min<size_t>(stop, c.gate_runs[r].end);
+                if (c.only_relations && (c.gate_runs[r].code == kM || c.gate_runs[r].code == kReset)) {
+                    // Every fill is 0. A memory often has a run for each measurement and for each reset, so this is most of its runs.
+                    const bool reset = c.gate_runs[r].code == kReset;
+                    for (Unit* out = records_.get() + static_cast<size_t>(record) * U; at < to_gate; ++at, ++record, out += U) {
+                        Unit* const x = f + size_t{2} * c.gates[at].a * U;
+                        std::memcpy(out, x, U * sizeof(Unit));
+                        std::memset(x + (reset ? 0 : U), 0, (reset ? 2 : 1) * U * sizeof(Unit));
+                    }
+                    continue;
+                }
                 gates<W>(c.gate_runs[r].code, c.gates.data() + at, c.gates.data() + to_gate, f, record);
                 at = to_gate;
             }
@@ -2840,7 +2851,7 @@ private:
     }
 
     // Sorts entries place << low | event, which come with rising events, for places up to `top`.
-    void sort_events(std::vector<uint64_t>& order, int low, uint64_t top) {
+    SDIM_FIRST_CALL void sort_events(std::vector<uint64_t>& order, int low, uint64_t top) {
         const size_t n = order.size();
         if (n < 512) {
             std::sort(order.begin(), order.end());
@@ -3185,7 +3196,7 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
 
 class FrameForward final : public SmallFrame, public RecordFrame {
 public:
-    FrameForward(int64_t n, int64_t q) {
+    SDIM_FIRST_CALL FrameForward(int64_t n, int64_t q) {
         if (n < 0 || q < 2 || q >= int64_t{1} << 31) throw nb::value_error("FrameForward: a size is out of range");
         Room::take(plan_.circuit);
         plan_.circuit.n = n;
@@ -3212,7 +3223,7 @@ public:
 
     // The same for a circuit object, which has to stay as it is as long as this one. Whether it could, and prepare() comes next.
     // `what` is `frames`, or `noise` for the events alone.
-    bool read_core(const CircuitCore& core, CoreList what, nb::handle rate_of) {
+    SDIM_FIRST_CALL bool read_core(const CircuitCore& core, CoreList what, nb::handle rate_of) {
         const int64_t q = core.dimension();
         Plan& p = plan_;
         p.core = &core;
@@ -3327,7 +3338,7 @@ public:
         return expected;
     }
     // The same without the GIL.
-    double make_ready(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events) {
+    SDIM_FIRST_CALL double make_ready(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events) {
         Plan& p = plan_;
         const int64_t q = p.circuit.q;
         if (per_word < 1 || fill_width < 1 || fill_width > 64 || (fill_width == 1) != (q == 2) || least_events != 256 ||
@@ -3531,14 +3542,9 @@ public:
     // rows[ends[i] .. ends[i + 1]) with their factors. constant says that without noise each sum is a constant for a start in |0>,
     // as record_relations finds them. The fills cancel then, and the run leaves them out.
     void take_relations(I64 ends, I64 rows, I64 factors, bool constant) {
-        const auto all = [](const I64& a) { return std::span<const int64_t>(a.data(), a.shape(0)); };
-        take_sums<int64_t>(all(ends), all(rows), all(factors), constant);
-    }
-    template <class T>
-    void take_sums(std::span<const int64_t> ends, std::span<const T> rows, std::span<const T> factors, bool constant) {
         Circuit& c = plan_.circuit;
-        const size_t n = ends.size(), terms = rows.size();
-        bool good = !ready_ && n > 0 && factors.size() == terms && ends.data()[0] == 0 &&
+        const size_t n = ends.shape(0), terms = rows.shape(0);
+        bool good = !ready_ && n > 0 && factors.shape(0) == terms && ends.data()[0] == 0 &&
                     ends.data()[n - 1] == static_cast<int64_t>(terms) && n <= size_t{1} << 31;
         for (size_t i = 1; good && i < n; ++i) good = ends.data()[i - 1] <= ends.data()[i];
         for (size_t i = 0; good && i < terms; ++i) {
@@ -3557,18 +3563,24 @@ public:
 
     // The gates and the noise of a circuit object with its loops written out, and no detectors. The object isn't needed after this.
     // take() and prepare() come next. False as in read_core.
-    bool read_gates(const CircuitCore& core, nb::handle rate_of) override { return read_core(core, CoreList::all, rate_of) && only_gates(true); }
+    SDIM_FIRST_CALL bool read_gates(const CircuitCore& core, nb::handle rate_of) override { return read_core(core, CoreList::all, rate_of) && only_gates(true); }
     // For noise of any kind as in read_core_kinds, with take() and finish() to come next.
     bool read_gates_kinds(std::shared_ptr<const CircuitCore> core, nb::handle kind_of) override {
         return read_core_kinds(std::move(core), CoreList::all, kind_of) && only_gates(false);
     }
-    void take(const Relations& relations) override { take_sums<int32_t>(relations.ends, relations.rows, relations.factors, true); }
-    double get_ready(int64_t per_word, int64_t fill_width, int64_t most_work) override {
+    SDIM_FIRST_CALL void take(Relations&& relations) override {
+        Circuit& c = plan_.circuit;
+        c.terms = std::move(relations.terms);
+        c.ends = std::move(relations.ends);
+        c.detectors = static_cast<int64_t>(c.ends.size()) - 1;
+        c.only_relations = true;
+    }
+    SDIM_FIRST_CALL double get_ready(int64_t per_word, int64_t fill_width, int64_t most_work) override {
         return make_ready(per_word, fill_width, kEvents, most_work, int64_t{1} << 14);
     }
-    void ask_for_counts(nb::object slow_count) override { slow_count_ = std::move(slow_count); }
-    std::vector<int64_t> gate_factors() const override { return factors(); }
-    GateList gate_list() const override {
+    SDIM_FIRST_CALL void ask_for_counts(nb::object slow_count) override { slow_count_ = std::move(slow_count); }
+    SDIM_FIRST_CALL std::vector<int64_t> gate_factors() const override { return factors(); }
+    SDIM_FIRST_CALL GateList gate_list() const override {
         const Circuit& c = plan_.circuit;
         GateList out;
         out.count = c.gates.size();
@@ -3812,7 +3824,7 @@ public:
         release();
     }
 
-    bool sizes(int64_t& detectors, int64_t& observables, int64_t& q) const override {
+    SDIM_FIRST_CALL bool sizes(int64_t& detectors, int64_t& observables, int64_t& q) const override {
         const Circuit& c = plan_.circuit;
         detectors = c.detectors;
         observables = static_cast<int64_t>(c.ends.size()) - 1 - c.detectors;
@@ -3820,7 +3832,7 @@ public:
         return ready_;
     }
 
-    int64_t column_words(bool from_table) const override {
+    SDIM_FIRST_CALL int64_t column_words(bool from_table) const override {
         if (!ready_ || plan_.circuit.q != 2 || has_observables() || (from_table && (!table_ || table_->places.empty()))) return 0;
         return std::max<int64_t>(8, plan_.shots / 64);
     }
@@ -4006,9 +4018,32 @@ private:
         Written before = {};    // the second round
     };
 
+    // The gates of the runs of a circuit object with its loops written out, and at least as many as they have runs. An array that
+    // grows as it is written touches new pages for each of its sizes, which takes longer than to write it.
+    static std::pair<size_t, size_t> written_sizes(const std::vector<CoreRun>& all) {
+        size_t gates = 0, runs = 0;
+        std::vector<std::pair<const CoreRun*, int64_t>> open;       // the end of each loop, and the rounds of those around it
+        int64_t times = 1;
+        for (const CoreRun *at = all.data(), *const stop = at + all.size(); at != stop; ++at) {
+            while (!open.empty() && open.back().first == at) {
+                times = open.back().second;
+                open.pop_back();
+            }
+            if (at->gate == kRunLoop) {
+                open.emplace_back(at + 1 + at->row, times);
+                times *= at->count;
+            } else if (at->gate != kN1 && at->gate != kN2 && at->gate != kDetector && at->gate != kObservable) {
+                const size_t each = at->gate == kMeasureReset ? 2 : 1;
+                gates += static_cast<size_t>(times * at->count) * each;
+                runs += static_cast<size_t>(times) * (each == 2 ? 2 * static_cast<size_t>(at->count) : 1);
+            }
+        }
+        return {gates, runs};
+    }
+
     // The gates, noise and sums of the circuit object, as read_store() leaves them. Without `sums` it has none.
     // With `fold` the groups of noise keep the rounds of a loop as folds.
-    void write_out(bool sums = true, bool fold = false) {
+    SDIM_FIRST_CALL void write_out(bool sums = true, bool fold = false) {
         Plan& p = plan_;
         Circuit& c = p.circuit;
         const CircuitCore& core = *p.core;
@@ -4019,6 +4054,9 @@ private:
         int64_t record = 0;
         for (Group& g : c.groups) g = Group{};
         c.ends.assign(1, 0);
+        const auto [all_gates, all_runs] = written_sizes(p.runs.runs);
+        c.gates.reserve(all_gates);
+        c.gate_runs.reserve(all_runs);
         const auto take = [](Group::Pair* to, const uint32_t* w, int64_t count, bool two, uint32_t second) {
             if (two) {
                 std::memcpy(to, w, static_cast<size_t>(count) * sizeof(Group::Pair));
@@ -4033,7 +4071,7 @@ private:
         };
         size_t known = 0;           // the gates of c.rounds
         // Writes the rounds after the second one.
-        const auto repeat = [&](const OpenLoop& loop) {
+        const auto repeat = [&](const OpenLoop& loop) SDIM_FIRST_CALL {
             const Written& old = loop.before;
             const int64_t times = loop.left, gates = static_cast<int64_t>(c.gates.size() - old.gates), records = record - old.record;
             const size_t runs = c.gate_runs.size() - old.runs;
@@ -4322,7 +4360,7 @@ nb::object new_small_frame(int64_t n, int64_t q, SmallFrame*& made) {
     return object;
 }
 
-nb::object new_record_frame(int64_t n, int64_t q, RecordFrame*& made) {
+SDIM_FIRST_CALL nb::object new_record_frame(int64_t n, int64_t q, RecordFrame*& made) {
     auto own = std::make_unique<FrameForward>(n, q);
     made = own.get();
     return nb::cast(own.release(), nb::rv_policy::take_ownership);

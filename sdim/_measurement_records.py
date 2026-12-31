@@ -2,7 +2,7 @@
 Measurement records from one fill for each random outcome, by the rules of `docs/design/measurement-records.md`.
 
 `plan_of` reads the circuits and finds the relations between the records with their constants
-(native/src/record_relations.cpp). The detectors of the relations come from the plan of `sdim._frame_forward`, and
+(native/src/record_search.hpp). The detectors of the relations come from the plan of `sdim._frame_forward`, and
 native/src/record_rows.cpp turns them and the fills into records. Without the extension `sdim._measurement_records_kernel`
 does both, with constants from one shot on the tableau, and gives the same rows.
 """

@@ -36,6 +36,7 @@ import functools
 import math
 import operator
 import os as _os
+import sys as _sys
 import random
 import re
 import sys as _sys
@@ -47,8 +48,12 @@ def _sdim_module(name: str):
     """The submodule sdim.<name>, imported on first use (it may import this module)."""
     module = _SDIM_MODULES.get(name)
     if module is None:
-        import importlib
-        module = _SDIM_MODULES[name] = importlib.import_module(f"{__package__}.{name}")
+        # A module that is there is found faster than by importlib. One that another thread is loading has to be waited for.
+        module = _sys.modules.get(f"{__package__}.{name}")
+        if module is None or getattr(module.__spec__, "_initializing", True):
+            import importlib
+            module = importlib.import_module(f"{__package__}.{name}")
+        _SDIM_MODULES[name] = module
     return module
 
 

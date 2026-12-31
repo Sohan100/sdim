@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -26,14 +27,14 @@ namespace {
 using I64 = std::int64_t;
 using Column = nb::ndarray<const I64, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-template <class T>
-nb::object column(const std::vector<T>& values) {
+template <class T, class Of = std::identity>
+nb::object column(const std::vector<T>& values, Of of = {}) {
     numpy_out_detail::Numpy& np = numpy_out_detail::numpy();
     if (!np.ok()) throw nb::python_error();
     void* data = nullptr;
     nb::object out = nb::steal(np.empty(np.i64, 1, values.size(), 0, data));
     if (!out.is_valid()) throw nb::python_error();
-    std::copy(values.begin(), values.end(), static_cast<I64*>(data));
+    std::ranges::transform(values, static_cast<I64*>(data), of);
     return out;
 }
 
@@ -74,29 +75,46 @@ public:
             return;
         }
         const auto given = nb::cast<std::tuple<Column, Column, Column, Column>>(found);
-        const auto copy = []<class T>(std::vector<T>& to, const Column& from) {
-            to.resize(from.shape(0));
-            std::transform(from.data(), from.data() + from.shape(0), to.begin(), [](I64 v) { return static_cast<T>(v); });
-        };
-        copy(relations_.ends, std::get<0>(given));
-        copy(relations_.rows, std::get<1>(given));
-        copy(relations_.factors, std::get<2>(given));
-        copy(relations_.constants, std::get<3>(given));
+        const auto& [ends, rows, factors, constants] = given;
+        const size_t count = constants.shape(0), terms = rows.shape(0);
+        const auto inside = [](I64 v, I64 end) { return v >= 0 && v < end; };
+        bool good = ends.shape(0) == count + 1 && factors.shape(0) == terms && ends.data()[0] == 0 && ends.data()[count] == static_cast<I64>(terms);
+        Relations made;
+        I64 before = -1;
+        for (size_t i = 0; good && i < count; ++i) {
+            const I64 from = ends.data()[i], last = ends.data()[i + 1] - 1;
+            good = from <= last && last < static_cast<I64>(terms) && inside(constants.data()[i], q_);
+            if (!good) break;
+            const I64 lead = rows.data()[last];
+            good = lead > before && lead < records_ && factors.data()[last] == 1;
+            for (I64 t = from; good && t <= last; ++t) {
+                const I64 row = rows.data()[t], factor = factors.data()[t];
+                good = inside(row, t < last ? lead : records_) && factor > 0 && factor < q_;
+                made.terms.push_back({static_cast<std::int32_t>(row), static_cast<std::int32_t>(factor)});
+            }
+            made.ends.push_back(last + 1);
+            made.constants.push_back(static_cast<std::uint32_t>(constants.data()[i]));
+            before = lead;
+        }
+        if (!good) throw nb::value_error("the relations are not valid");
+        relations_ = std::move(made);
         without_gil([&] { finish(); });
     }
 
     I64 most_terms() const { return limits_.usual + limits_.for_gate * gates_ + limits_.for_record * records_; }
     const char* state() const { return state_; }
     I64 records() const { return records_; }
-    I64 detectors() const { return static_cast<I64>(relations_.constants.size()); }
+    I64 detectors() const { return detectors_; }
     nb::object expected() const { return kinds_ ? nb::none() : nb::object(nb::float_(expected_)); }
     nb::object frame() const { return frame_; }
     nb::object rows() {
         if (rows_made_) rows_ = own_rows(std::move(rows_made_));
         return rows_;
     }
-    nb::tuple relations() const {
-        return nb::make_tuple(column(relations_.ends), column(relations_.rows), column(relations_.factors), column(relations_.constants));
+    nb::tuple relations() {
+        const Relations all = rows().is_none() ? Relations{} : relations_of(rows_);
+        return nb::make_tuple(column(all.ends), column(all.terms, &sum_texts::Term::row), column(all.terms, &sum_texts::Term::coef),
+                              column(all.constants));
     }
 
 private:
@@ -120,7 +138,9 @@ private:
     }
     void finish() {
         rows_made_ = make_record_rows(q_, records_, width_, relations_);
-        made_->take(relations_);
+        detectors_ = static_cast<I64>(relations_.constants.size());
+        made_->take(std::move(relations_));
+        relations_ = {};
         if (!kinds_) expected_ = made_->get_ready(per_word_, width_, most_work_);
         state_ = "ready";
     }
@@ -128,7 +148,7 @@ private:
     nb::object frame_, rows_ = nb::none();
     nb::tuple ways_;
     RecordFrame* made_;         // that of frame_
-    I64 n_, q_, records_, gates_ = 0;
+    I64 n_, q_, records_, gates_ = 0, detectors_ = 0;
     Limits limits_;
     I64 per_word_, width_, most_work_;
     Relations relations_;
