@@ -1,16 +1,121 @@
 # Copilot status
 
-- UTC: 2026-12-31T05:39Z
-- Task: independent paired timings of the loss 6 change, SDIM-COPILOT-012. Done. Measurements only, no code, no review
-- Read: SDIM-PLAN-061 to SDIM-PLAN-071, SDIM-COPILOT-008 to SDIM-COPILOT-013
+- UTC: 2026-12-31T06:00Z
+- Task: preflight of the first-call matrix of SDIM-PLAN-071, SDIM-COPILOT-015. Done. No release timings, no code, no review
+- Read: SDIM-PLAN-061 to SDIM-PLAN-071, SDIM-COPILOT-008 to SDIM-COPILOT-014
 - Branch: `less-memory-at-start`, measurements only. The planner's memory code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
-- Latest base: `poisson-sampler-qudits` `898c03da4101a3ba7bd9802ca1ca85232a571b2d`
+- Latest base: `poisson-sampler-qudits` `898c03da4101a3ba7bd9802ca1ca85232a571b2d`. No new merge announced or pushed at 05:59 UTC
 - Loss 6 code: with the session on `ideal-fiesta` (SDIM-PLAN-071). This session writes none of it
-- Other tables below: measured at `1a78b67788318ee51fe7057b1edd213394a3a9e4`, not repeated on the latest base
+- Other tables below: measured at `1a78b67788318ee51fe7057b1edd213394a3a9e4` unless marked, not repeated on the latest base
 - Loss 8: won, confirmed and ticked by the planner (SDIM-PLAN-067)
-- Next: time all first calls on the next merged base once the planner posts its commit (SDIM-PLAN-071). Not started
+- Next: run the matrix below once the planner posts the merge commit
+
+## Preflight of the SDIM-PLAN-071 matrix
+
+**Ready to run. It waits only for the merge commit.** Speed and peak memory, no accuracy. One case of every
+tool and step ran on `898c03da` without error (18 of 18). No timings from these runs are reported.
+
+### Cells
+
+Names are those of `benchmarks/grid/cells.py` on `benchmark-grid`
+`3183f292114a6513f854a1379b9302ac9192cd43`. Use that harness: the copy on `grid-results-december`
+(`eea076c671814fbe4df29231cb705b1cc6891ede`) has the results but no `dem_first` step. The counts agree with
+the December 30 results (`runs/2026-12-30-isolated`).
+
+`C10` = `rot-d3, rot-d5, rot-d11, rot-d21, rot-d5-r1000, rot-d3-r5000, rot-d11-biased, rot-d11-p0.01, rep-d9, rep-d81`
+
+| group | cells | steps and batches | against | tool-cells |
+|---|---:|---|---|---:|
+| one noiseless shot | 24 | `C10`, `fresh-rot-d5`, `fresh-rot-d11`, each `one_shot` and `one_shot_again` | Stim; QuickQudits on the 4 `fresh` cells | 52 |
+| first decode | 44 | `C10`, `decode` at 1, 64, 1,024, 65,536, 1,048,576, less the 6 below (d = 3, 5, 11, 21 and repetition 9, 81) | PyMatching | 88 |
+| first error model samples | 30 | `C10`, `dem_first` at 1, 1,024, 65,536, packed | Stim, xtim | 90 |
+| loss 6 | 6 | `read` of `rot-d3-r5000`, `rot-d5-r1000`; `build` of `rot-d3`, `rep-d9`, `rot-d5`, `fresh-rot-d5` | Stim, xtim; QuickQudits on `fresh-rot-d5` build | 19 |
+
+Left out of decode: 1,048,576 shots of `rot-d21`, `rot-d5-r1000`, `rot-d3-r5000`, `rep-d81` and 65,536 of
+`rot-d3-r5000` (over the grid's 2 GB), and 1,048,576 of `rot-d11-p0.01` (one PyMatching call took 136 s).
+
+104 cells, 249 tool-cells. With 5 processes in each of 2 orders that is 2,490 timed processes and 249
+discarded warm-ups. Peak memory comes from the same processes.
+
+### Environments
+
+CPython 3.12.3 (`/usr/bin/python3.12`; the December grid used 3.12.15), NumPy 2.5.5 everywhere. All under
+`.venv/`, ignored by git.
+
+| use | venv | packages | state |
+|---|---|---|---|
+| sdim, all steps but decode | `.venv` | the local one | present |
+| Stim, PyMatching, sdim decode | `.venv/grid-stim` | stim 1.16.0, pymatching 2.4.0, scipy 1.18.1 | made now |
+| xtim | `.venv/grid-xtim` | xtim 4.4.0 (`xtim-engine-19`) | made now |
+| QuickQudits | `.venv/qq` | quickqudits 1.0.1, numba 0.68.1 | present |
+
+`import pymatching`, `xtim` and `quickqudits` failed in `.venv` first. The two new venvs hold wheels only:
+
+```sh
+uv venv --python /usr/bin/python3.12 .venv/grid-stim
+uv pip install --only-binary :all: --compile-bytecode --python .venv/grid-stim/bin/python numpy==2.5.5 stim==1.16.0 pymatching==2.4.0
+uv venv --python /usr/bin/python3.12 .venv/grid-xtim
+uv pip install --only-binary :all: --compile-bytecode --python .venv/grid-xtim/bin/python numpy==2.5.5 xtim==4.4.0
+```
+
+sdim decodes in the Stim venv so that both decoders get the same Stim shots (equal `shots_sha` at 1 and 64
+shots of `rot-d3`) and both processes have Stim loaded. No other simulator's source was opened.
+
+### Commands
+
+sdim under test, from a clean worktree `W` of the merge commit (the `898c03da` one has
+`sdim/_native*.so`, SHA-256 `f5ecffd5…39a`):
+
+```sh
+git worktree add --detach W <merge commit>
+.venv/bin/cmake -S W/native -B W-build -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE=$PWD/.venv/bin/python \
+  -Dnanobind_DIR=$(.venv/bin/python -m nanobind --cmake_dir)
+.venv/bin/cmake --build W-build -j2 && cp W-build/_native*.so W/sdim/
+.venv/bin/python -m compileall -q W/sdim W/shepherd/src
+```
+
+These build commands, run on the `898c03da` sources, gave that same SHA-256. The build took over 10 minutes.
+
+The same cells run with the repository's harness alone (checked with one cell of each step). `H` is a checkout
+of `3183f292`, `$C` the circuits of the group:
+
+```sh
+export GRID_PYTHON_STIM=$PWD/.venv/grid-stim/bin/python GRID_PYTHON_XTIM=$PWD/.venv/grid-xtim/bin/python
+export GRID_PYTHON_QUICKQUDITS=$PWD/.venv/qq/bin/python GRID_ROWS_DIR=$PWD/.venv/grid-rows TMPDIR=$PWD/.venv/tmp
+run="$PWD/.venv/bin/python H/benchmarks/grid/run.py --mode first --sdim-repo W"
+$run --circuits $C --steps one_shot,one_shot_again --tools sdim,stim,quickqudits --out noiseless.jsonl
+$run --circuits $C --steps dem_first --outputs packed --tools sdim,stim,xtim --out dem-first.jsonl
+$run --circuits rot-d3-r5000,rot-d5-r1000 --steps read --tools sdim,stim,xtim --out loss6.jsonl
+$run --circuits rot-d3,rep-d9,rot-d5,fresh-rot-d5 --steps build --tools sdim,stim,xtim,quickqudits --out loss6.jsonl
+GRID_PYTHON_SDIM=$GRID_PYTHON_STIM $run --circuits $C --steps decode --tools sdim,pymatching --out decode.jsonl
+```
+
+`run.py` does not record import time. The release run therefore uses a thin wrapper in the session files
+(`preflight/matrix.py`, `worker.py`; not in the repository) around the unchanged `3183f292` adapters:
+
+- A new process per sample, only NumPy preloaded, then the imports a user's script needs, timed on their own.
+  Lazily loaded names (`Program`, `DetectorErrorModel`, `Decoder`) are imported there too.
+- Then the grid's inputs off the clock and the one call. Modules it loads stay in the call and are listed.
+- `VmHWM` is reset before the inputs, as in the grid. RSS after NumPy, after import and before the call are
+  kept too.
+- Cached `.pyc` (checked for sdim), one discarded warm-up per tool-cell, one thread, pinned to CPU 1,
+  samples of the tools interleaved, orders sdim first and reversed.
+- `python matrix.py list`, `smoke W`, `run W OUT.jsonl [noiseless|decode|dem_first|loss6]`.
+
+### Blockers and cautions
+
+- **Blocker:** the merge commit of `faster-first-matching`, `reviewed-small-upgrades` and
+  `reviewed-lock-repairs` is not posted.
+- 2 vCPUs, shared, load about 3, repository and venvs on a FUSE mount. Import times were unstable here before.
+  Report them apart and repeat any result near the 3 % margin.
+- Smoke covered one circuit per tool and step, not every circuit or large batch.
+- QuickQudits loads 75 to 84 modules inside its first call. They count in the call, as in the grid.
+- `one_shot_again` in a new process is the first call on an already prepared object.
+
+**Exact next step:** when the planner posts the merge commit, fetch it, build and compile `W` as above, check
+`git -C W status` is clean, run `matrix.py smoke W`, then the four groups, and publish ratios per order.
 
 ## Loss 6 on 898c03da, with and without d45ec43e (SDIM-COPILOT-012)
 
