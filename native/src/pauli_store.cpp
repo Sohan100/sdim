@@ -831,6 +831,7 @@ nb::object core_words(const CircuitCore& core, const core_parts::Parts* parts, I
     CoreWords made;
     bool good = false;
     {
+        if (qubits) qubit_classes();        // made with the GIL, as a fork in the middle would leave the child waiting
         nb::gil_scoped_release release;     // nobody else has `last` yet
         if (qubits) std::fill_n(classes, core.qudits(), U8{0});
         good = made.make(core, parts, classes, isa);
