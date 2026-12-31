@@ -1777,6 +1777,7 @@ bool same_short_bindings(nb::tuple groups, nb::dict state) {
         if (!(size & 1)) return false;
         PyObject* source = PyTuple_GET_ITEM(group, 0);
         PyObject* dict;
+        nb::object owned;
         if (source == Py_None) {
             dict = state.ptr();
         } else if (PyModule_CheckExact(source)) {
@@ -1785,7 +1786,10 @@ bool same_short_bindings(nb::tuple groups, nb::dict state) {
         } else if (PyType_CheckExact(source)) {
             auto* cls = reinterpret_cast<PyTypeObject*>(source);
             if (cls->tp_base != &PyBaseObject_Type) return false;
-            dict = PyType_GetDict(cls);
+            // Unlike PyModule_GetDict this returns a new reference.
+            owned = nb::steal(PyType_GetDict(cls));
+            dict = owned.ptr();
+            if (!dict) throw nb::python_error();
         } else if (PyDict_CheckExact(source)) {
             dict = source;
         } else return false;
