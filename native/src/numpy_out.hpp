@@ -8,6 +8,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
+#include "cpu.hpp"
 #include "output_pool.hpp"
 
 #include <cstdint>
@@ -44,15 +45,19 @@ struct Numpy {
                                        int, PyObject*);
     PyTypeObject* array_type = nullptr;
     NewFromDescr new_from_descr = nullptr;
+    // What int64_row uses before ok() was asked.
+    PyObject* row_dtype = nullptr;
+    PyTypeObject* row_type = nullptr;
+    NewFromDescr row_maker = nullptr;
+    bool row_checked = false, no_row = false;
 
     // The data pointer of an array that new_from_descr made: the field after the object header.
     static char* data_of(PyObject* array) {
         return *reinterpret_cast<char**>(reinterpret_cast<char*>(array) + sizeof(PyObject));
     }
 
-    // Takes the C API from the capsule, and keeps it only if it makes what numpy.empty makes here:
-    // an exact ndarray of the dtype and shape asked for, whose buffer starts at data_of.
-    void load_api() {
+    // The table of NumPy's C API, null where it is not found.
+    static void** api_table() {
         // NumPy is imported, so the module is looked up and not imported: an import runs Python code, in
         // which a signal handler can raise, and the errors here are cleared.
         const auto loaded = [](const char* name) -> PyObject* {
@@ -70,6 +75,13 @@ struct Numpy {
             api = static_cast<void**>(PyCapsule_GetPointer(capsule, nullptr));
         Py_XDECREF(capsule);
         PyErr_Clear();
+        return api;
+    }
+
+    // Takes the C API from the capsule, and keeps it only if it makes what numpy.empty makes here:
+    // an exact ndarray of the dtype and shape asked for, whose buffer starts at data_of.
+    void load_api() {
+        void** const api = api_table();
         if (api == nullptr) return;
         PyObject* numpy = PyImport_ImportModule("numpy");
         PyObject* ndarray = numpy ? PyObject_GetAttrString(numpy, "ndarray") : nullptr;
@@ -133,6 +145,51 @@ struct Numpy {
         }
         data = view.buf;
         PyBuffer_Release(&view);
+        return array;
+    }
+
+    // An array of int64 of shape (1, cols) as empty() makes it, or null without an error set where the C API is not at hand.
+    // The first shot of a process asks for this one type only, which takes a third of what ok() does. It is checked as
+    // load_api does, on the first array made here.
+    SDIM_HOT PyObject* int64_row(size_t cols, void*& data) {
+        if (new_from_descr != nullptr) {
+            PyObject* array = empty(i64, 2, 1, cols, data);
+            if (array == nullptr) throw nb::python_error();
+            return array;
+        }
+        if (no_row) return nullptr;
+        if (row_maker == nullptr) {
+            void** const api = api_table();
+            // PyArray_DescrFromType with NPY_LONG or NPY_LONGLONG, the one that numpy.dtype("int64") is.
+            row_dtype = api ? reinterpret_cast<PyObject* (*)(int)>(api[45])(sizeof(long) == 8 ? 7 : 9) : nullptr;
+            PyErr_Clear();
+            if (row_dtype == nullptr) {
+                no_row = true;
+                return nullptr;
+            }
+            row_type = static_cast<PyTypeObject*>(api[2]);
+            row_maker = reinterpret_cast<NewFromDescr>(api[94]);
+        }
+        const Py_ssize_t dims[2] = {1, static_cast<Py_ssize_t>(cols)};
+        PyObject* array = row_maker(row_type, Py_NewRef(row_dtype), 2, dims, nullptr, nullptr, 0, nullptr);
+        if (array == nullptr) throw nb::python_error();
+        if (!row_checked) {
+            Py_buffer view;
+            bool good = Py_TYPE(array) == row_type && PyObject_GetBuffer(array, &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) == 0;
+            if (good) {
+                good = view.buf == data_of(array) && view.itemsize == 8 && view.len == static_cast<Py_ssize_t>(8 * cols);
+                PyBuffer_Release(&view);
+            }
+            if (!good) {
+                PyErr_Clear();
+                Py_DECREF(array);
+                no_row = true;
+                row_maker = nullptr;
+                return nullptr;
+            }
+            row_checked = true;
+        }
+        data = data_of(array);
         return array;
     }
 

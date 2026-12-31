@@ -1544,13 +1544,12 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
 
 // Values as a new array of shape (1, values).
 SDIM_HOT nb::object row_of(const std::vector<I64>& values) {
-    auto& np = numpy_out_detail::numpy();
-    if (!values.empty() && values.size() * sizeof(I64) <= numpy_out_detail::kCopyBytes && np.new_from_descr) {
-        const Py_ssize_t dims[2] = {1, static_cast<Py_ssize_t>(values.size())};
-        nb::object made = nb::steal(np.new_from_descr(np.array_type, Py_NewRef(np.i64), 2, dims, nullptr, nullptr, 0, nullptr));
-        if (!made.is_valid()) throw nb::python_error();
-        std::memcpy(np.data_of(made.ptr()), values.data(), values.size() * sizeof(I64));
-        return made;
+    if (!values.empty() && values.size() * sizeof(I64) <= numpy_out_detail::kCopyBytes) {
+        void* data = nullptr;
+        if (nb::object made = nb::steal(numpy_out_detail::numpy().int64_row(values.size(), data)); made.is_valid()) {
+            std::memcpy(data, values.data(), values.size() * sizeof(I64));
+            return made;
+        }
     }
     auto* data = new I64[values.size() + 1];
     nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
@@ -2037,7 +2036,8 @@ SDIM_HOT PyObject* program_state(PyObject*, PyObject* const* args, Py_ssize_t co
 // generator that of `random`. `state` is the program's __dict__, which keeps the shot. None, with nothing drawn or changed, where
 // a check says no.
 SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t count) {
-    if (count != 2 || !PyDict_CheckExact(args[0])) throw nb::type_error("program_shot(state, known)");
+    if (count != 2) throw nb::type_error("program_shot(state, known)");
+    if (!PyDict_CheckExact(args[0])) Py_RETURN_NONE;
     const nb::handle state = args[0];
     const KnownParts known(args[1]);
     const ShotNames names = known.names();
@@ -2060,6 +2060,8 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
     // Whoever holds the lock of the store may be in the middle of an edit, and the usual way waits for the end of it.
     I64 readers = 0;
     if (!instruction_int64(store_slot(store.ptr(), store_slots.readers), readers) || readers) Py_RETURN_NONE;
+    // A circuit with noise gates runs another way. Asked before the checks below, of which it needs none.
+    if (noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && store_has_noise(store.ptr())) Py_RETURN_NONE;
     const nb::object n_object = attribute(start, names[kQudits]), d_object = attribute(start, names[kDimension]);
     I64 n = 0, d = 0, least = 0;
     if (!instruction_int64(n_object.ptr(), n) || !instruction_int64(d_object.ptr(), d) || n < 1

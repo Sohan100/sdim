@@ -1060,13 +1060,6 @@ NB_MODULE(_native, m) {
     sdim_native::bind_magic_compile(m);
     sdim_native::bind_worker_wait(m);
     (void)sdim_native::best_isa();       // asks the CPU now, not in the first call of a kernel
-    // Likewise the dtypes and the array maker of NumPy, where that is loaded already.
-    if (PyObject* const loaded = PyImport_GetModule(nb::str("numpy").ptr())) {
-        Py_DECREF(loaded);
-        (void)sdim_native::numpy_out_detail::numpy().ok();
-    } else {
-        PyErr_Clear();
-    }
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);

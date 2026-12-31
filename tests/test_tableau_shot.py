@@ -14,6 +14,7 @@ import random
 import subprocess
 import sys
 import threading
+from collections import OrderedDict
 
 import numpy as np
 import pytest
@@ -1075,6 +1076,54 @@ def test_other_circuits_and_programs_do_not_take_the_one_call(monkeypatch):
         Program(magic)
     empty = Circuit(3, 2)
     assert Program(empty).sample_measurements(1, method="tableau").shape == (1, 0)
+
+
+@_with_flat_shot
+def test_programs_that_the_one_call_leaves_alone(monkeypatch):
+    c = random_circuit(2, 5, 4, 30)
+    noisy = random_circuit(2, 5, 4, 30)
+    noisy.add_gate("N1", 1, prob=0.5, noise_channel="d")
+    noisy.add_gate("M", 1)
+
+    def other_dict():
+        p = Program(c)
+        p.__dict__ = OrderedDict(p.__dict__)        # not an exact dict
+        return p
+
+    for make in (other_dict, lambda: Program(noisy)):
+        rows = []
+        for off in (False, True):
+            with monkeypatch.context() as m:
+                spy = one_call(m, off)
+                random.seed(3)
+                p = make()
+                rows.append([p.sample_measurements(1, method="tableau").tolist() for _ in range(3)] + [random.getstate()])
+                assert off or spy.did == [True, False, False, False]
+        assert rows[0] == rows[1]
+    # The circuit read for a noiseless shot before, whose arrays then tell of the noise.
+    p, q = Program(noisy), Program(noisy)
+    p._tableau_noise_enabled = False
+    p.sample_measurements(1, method="tableau")
+    random.seed(3)
+    assert [q.sample_measurements(1, method="tableau").tolist() for _ in range(3)] == rows[0][:3]
+
+
+def test_the_first_row_of_a_process_is_a_usual_array():
+    code = """
+import pickle, numpy as np
+from sdim import Circuit, Program
+c = Circuit(2, 2)
+c.add_gate("X", 1)
+c.add_gate("M", [0, 1])
+rows = [Program(c).sample_measurements(1, method="tableau") for _ in range(3)]
+rows.append(np.array([[0, 1]], np.int64))
+for row in rows:
+    print(type(row), row.tolist(), row.dtype is np.dtype("int64"), row.flags.num, row.base, row.strides, pickle.dumps(row))
+rows[0][0, 0] = 5
+assert rows[1][0, 0] == 0
+"""
+    lines = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert len(lines) == 4 and len(set(lines)) == 1
 
 
 @_with_flat_shot

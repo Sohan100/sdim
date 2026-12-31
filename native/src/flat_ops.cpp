@@ -87,6 +87,14 @@ SDIM_HOT int store_has_gate(PyObject* store, const bool* gates, std::int64_t siz
     return 0;
 }
 
+SDIM_HOT bool store_has_noise(PyObject* store) {
+    StoreView view;
+    if (!view.read(store)) throw nb::python_error();
+    for (std::int64_t r = 0; r < view.count; ++r)
+        if (view.rows[r].gate == kN1 || view.rows[r].gate == kN2) return true;
+    return false;
+}
+
 // The interned "expr", the key of a detector's text.
 static PyObject* expr_key() {
     static PyObject* key = PyUnicode_InternFromString("expr");
