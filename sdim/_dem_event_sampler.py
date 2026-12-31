@@ -412,7 +412,7 @@ class _Rest:
         bits = self._dimension == 2
         width = (self._num_detectors + 7) // 8 if bits else self._num_detectors * dtype.itemsize
         step = max(1, _SPARSE_PIECE_BYTES // max(1, width * self._events.plan.shots)) * self._events.plan.shots
-        # The place in the stream, for a call that raises between two pieces.
+        # Restore the stream if drawing the pieces or joining them fails.
         before = self._events._next
         try:
             for lo in range(0, shots, step):
@@ -426,12 +426,12 @@ class _Rest:
                     det = np.empty((len(part), self._num_detectors), dtype=dtype)
                     self._events.fill(det, part, False)
                     parts.append(_sparsify(det))
+            if not parts:
+                return _no_sparse(shots, dtype), obs
+            return parts[0] if len(parts) == 1 else _join_sparse(parts, dtype), obs
         except BaseException:
             self._events._next = before
             raise
-        if not parts:
-            return _no_sparse(shots, dtype), obs
-        return parts[0] if len(parts) == 1 else _join_sparse(parts, dtype), obs
 
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         return self._default().fault_count_distribution(*window, kmin=kmin, kmax=kmax)
