@@ -9,6 +9,7 @@
 // 2 or 4 bytes otherwise. The kernel is the same for all of them.
 #include "circuit_store.hpp"
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 #include "frame_counts.hpp"
 #include "gate_rounds.hpp"
 #include "core_engines.hpp"
@@ -1237,7 +1238,7 @@ nb::object read_list_sums(nb::list operations, I64 at, I64 seen, I64 measured, i
 class FillJump {
 public:
     void apply(Lanes& lanes, int64_t steps) {
-        std::call_once(made_, [&] { make(steps); });
+        made_.call([&] { make(steps); });
         for (int lane = 0; lane < kLanes; ++lane) {
             uint64_t to[4] = {};
             const uint64_t* row = rows_.data();
@@ -1270,7 +1271,7 @@ private:
         rows_ = std::move(rows);
     }
 
-    std::once_flag made_;
+    sdim_native::Once<> made_;
     std::vector<uint64_t> rows_;
 };
 constexpr int64_t kJump = 512;      // steps from which the map is faster
@@ -4207,7 +4208,7 @@ private:
     }
 
     nb::object slow_count_;
-    mutable std::once_flag counted_;
+    mutable std::once_flag counted_;     // only under the GIL, so no fork of Python finds it taken
     bool ready_ = false;
     std::shared_ptr<const CircuitCore> held_core_;      // of read_core_kinds()
 };

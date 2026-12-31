@@ -6,6 +6,7 @@
 // detector, goes through the records with up to 512 shots at a time, and turns the records back into rows of shots.
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 #include "frame_small.hpp"
 #include "poisson_rows.hpp"
 #include "record_draw.hpp"
@@ -25,7 +26,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -853,7 +853,7 @@ public:
 #endif
         job.shifts = q == 2 || count < kFewestShifted ? nullptr : shifts_for(kernel);
         if (!job.shifts && q != 2 && count > 8 && plan_.slots * std::min<int64_t>((count + 63) / 64, 4) * 64 * value_bytes(q) > kPlainBytes) {
-            std::call_once(made_, [this] { blocks_ = std::make_unique<const Blocks>(plan_); });
+            made_.call([this] { blocks_ = std::make_unique<const Blocks>(plan_); });
             job.blocks = blocks_.get();
         }
         ScratchLease<Scratch> scratch;
@@ -932,7 +932,7 @@ private:
             return nullptr;
         }
         Shifts& own = shifts_[wide];
-        std::call_once(own.made, [&] {
+        own.made.call([&] {
             std::vector<ShiftRows::Record> all;
             all.reserve(plan_.records.size());
             for (const Record& r : plan_.records) {
@@ -949,13 +949,13 @@ private:
 
     Plan plan_;
     struct Shifts {
-        std::once_flag made;
+        sdim_native::Once<> made;
         std::unique_ptr<const ShiftRows> rows;
     };
     mutable Shifts shifts_[2];      // for avx2 and avx512
     std::atomic<int> way_{-1};
     // Made by the first call that takes blocks.
-    mutable std::once_flag made_;
+    mutable sdim_native::Once<> made_;
     mutable std::unique_ptr<const Blocks> blocks_;
 };
 
