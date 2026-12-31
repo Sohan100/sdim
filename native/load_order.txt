@@ -1,10 +1,17 @@
 # The functions of the extension that a new process runs in its first calls, in the order they get in the file.
 # load_order.cmake puts them next to each other. A name that no function has any more does nothing.
 #
-# A line with @ names the place of the lines after it. The functions of @circuit and @shot lie between functions that
-# run while the extension loads. Loading then maps their pages too, 64 KiB at a time, and the first circuit and the
-# first shot don't wait for that, about 10 us for each 64 KiB. Each of the two places should stay
+# A line with @ names the place of the lines after it. The functions of @read, @circuit and @shot lie between functions
+# that run while the extension loads. Loading then maps their pages too, 64 KiB at a time, and the first text, the first
+# circuit and the first shot don't wait for that, about 10 us for each 64 KiB. Each of the three places should stay
 # below 64 KiB, or a part of it lies next to nothing that loading runs.
+
+@read
+
+# The circuit of a Stim text
+all_original  circuit_of_text  CircuitCore::check  CircuitCore::close_loop  CircuitCore::count  CircuitCore::kind_index
+CircuitCore::open_loop  Handle::~Handle  on_module_change  read_core  TextReader::finish_line  TextReader::instruction
+TextReader::line_end  TextReader::lookbacks  TextReader::qudits
 
 @circuit
 
@@ -12,10 +19,11 @@
 best_isa  decide_x86  sdim_numpy_before_2_1  supported_isas  x86_bmi_kernel  x86_words
 
 # A circuit, and most of the first calls below
-append  configure_store  drop_list  drop_table  emit  equal  find_slots  Found::~Found  guarded  instruction_int64
-int64_list  intern_names  isa_from_name  isa_name  isa_supported  numpy_out_detail::Numpy::load_api  on_dict_event
-plain_type_check  pristine_copy  qudit_values  retire  store_append  store_configure  StoreView::read  StoreWriter::call
-StoreWriter::grow  StoreWriter::grow_slowly  StoreWriter::head  StoreWriter::param  StoreWriter::put  StoreWriter::ready
+append  configure_store  dict_of  drop_list  drop_table  emit  equal  find_slots  Found::~Found  guarded
+instruction_int64  int64_list  intern_names  isa_from_name  isa_name  isa_supported  numpy_out_detail::Numpy::load_api
+on_dict_event  plain_gate_id  plain_type_check  pristine_copy  qudit_values  resolve  retire  store_append
+store_configure  StoreView::read  StoreWriter::call  StoreWriter::grow  StoreWriter::grow_slowly  StoreWriter::head
+StoreWriter::param  StoreWriter::put  StoreWriter::ready  upper_of  watch
 
 @shot
 
@@ -57,7 +65,7 @@ KeptCounts::Table::make  log_series  long_rate  plain_rate  Run::sort_events  Ru
 stream_key_of  sum_texts::Texts::read  uniform_rate  without_zero  write_columns  write_rows
 
 # Measurement records
-Bits::each  Circuit::operator=  CircuitCore::append  CircuitCore::check  CircuitCore::count  CircuitCore::kind_index
+Bits::each  Circuit::operator=  CircuitCore::append
 Column::Column  Columns::Columns  Columns::~Columns  core_of  core_of_store  count_store  draw_records  find_quiet
 find_relations  find_rounds  FrameForward::ask_for_counts  FrameForward::block_count  FrameForward::column_words
 FrameForward::gate_factors  FrameForward::gate_list  FrameForward::get_ready  FrameForward::read_core

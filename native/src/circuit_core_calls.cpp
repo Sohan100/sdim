@@ -858,8 +858,10 @@ nb::object circuit_of_text(nb::handle text, nb::handle dimension, nb::handle par
     }
     const auto bytes = utf8_of(text.ptr());
     if (!bytes) return nb::none();
+    const I64 most = PyLong_AsLongLong(item(item(parts.ptr(), kLimits), 0));
+    if (most == -1 && PyErr_Occurred()) throw nb::python_error();
     I64 uses = 0;
-    std::shared_ptr<CircuitCore> core = read_core(*bytes, q, nb::cast<I64>(nb::handle(item(item(parts.ptr(), kLimits), 0))), uses);
+    std::shared_ptr<CircuitCore> core = read_core(*bytes, q, most, uses);
     if (!core) return nb::none();
     const I64 qudits = core->qudits();
     Handle made{std::move(core)};

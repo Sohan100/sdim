@@ -37,7 +37,7 @@ function(sdim_section_pattern name out)
 endfunction()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/load_order.txt")
-foreach(place IN ITEMS circuit shot rest)
+foreach(place IN ITEMS read circuit shot rest)
   set(sdim_order_${place} "")
 endforeach()
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/load_order.txt" sdim_lines REGEX "^[^#]")
@@ -54,8 +54,9 @@ foreach(line IN LISTS sdim_lines)
 endforeach()
 
 # First what runs while the extension loads (nanobind itself, the module, the functions that bind its parts and small
-# helpers of the standard library) with the names for a circuit and for a shot in between, each with the functions that
-# nanobind makes to call them. Then those for an error model, the other names of the list and the rest of nanobind.
+# helpers of the standard library) with the names for a text, for a circuit and for a shot in between, each with the
+# functions that nanobind makes to call them. Then those for an error model, the other names of the list and the rest
+# of nanobind.
 set(SDIM_LOAD_ORDER "${CMAKE_CURRENT_BINARY_DIR}/load_order.ld")
 file(CONFIGURE OUTPUT "${SDIM_LOAD_ORDER}" @ONLY CONTENT "SECTIONS
 {
@@ -63,8 +64,9 @@ file(CONFIGURE OUTPUT "${SDIM_LOAD_ORDER}" @ONLY CONTENT "SECTIONS
   {
     *libnanobind*:*(.text .text.*)
     *(.text.PyInit_* .text._Z*nanobind__native_exec*)
+@sdim_order_read@    *(.text._ZN8nanobind6detail9wrap_moveIN11sdim_native12_GLOBAL__N_16HandleE* .text._ZSt16__introsort_loopIN9__gnu_cxx17__normal_iteratorIPiSt6vectorIiSaIiEEEEl*)
     *(.text._ZN*[0-9]bind_*module_E .text._ZL*[0-9]bind_*module_E .text._Z*[0-9]register_*module_E)
-@sdim_order_circuit@    *(.text._ZZN8nanobind6detail11func_createILb0ELb1ERPFvNS_4dictEE* .text._ZZN8nanobind6detail11func_createILb0ELb1ERPFvNS_6handleES?_E*)
+@sdim_order_circuit@    *(.text._ZN8nanobind6objectaSERKS0_* .text._ZZN8nanobind6detail11func_createILb0ELb1ERPFvNS_4dictEE* .text._ZZN8nanobind6detail11func_createILb0ELb1ERPFvNS_6handleES?_E*)
     *(.text._ZN11sdim_native12_GLOBAL__N_1*[0-9]bind_* .text._ZZN11sdim_native16bind_qubit_sweep* .text._ZZN11sdim_native17bind_frame_kernel*)
 @sdim_order_shot@    *(.text._ZZN8nanobind6detail11func_createI*16bind_tableau_run* .text._ZZN8nanobind6detail11func_createI*11FlatRecords* .text._ZN8nanobind6detail*11FlatRecords*)
     *(.text._ZN8nanobind7module_3def* .text._ZNK8nanobind6detail3apiI*8str_attr* .text.Py_XDECREF* .text._Z*10Py_XDECREF*)
