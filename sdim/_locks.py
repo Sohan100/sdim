@@ -10,16 +10,8 @@ This module imports nothing of sdim, so any module can use it.
 from _thread import RLock, get_ident
 from time import monotonic, sleep
 
-# Held while `sdim._dem_event_first` loads the module that its later calls share.
+# Held while `sdim._dem_event_first` loads the module that its later calls share. See `_rest` there.
 LOADING = RLock()
-
-
-def release_after_fork() -> None:
-    """Gives LOADING back to where it was before the fork."""
-    try:
-        LOADING.release()
-    except RuntimeError:    # a signal handler raised before the lock was taken
-        pass
 
 
 # For a call that draws while this thread is already in one: a signal handler or a finalizer made it. An RLock would let

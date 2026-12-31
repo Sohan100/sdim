@@ -43,7 +43,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import _magic_qubit, _magic_qubit_decisions
+from . import _dem_event_first, _magic_qubit, _magic_qubit_decisions
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
@@ -1529,6 +1529,8 @@ class DecisionSampler:
                 decisions (shots, num_decisions), residues mod q in the sampler's dtype, then the
                 `Hypothesis` with `return_fired` and the `MagicCoins` with `return_coins`.
         """
+        if self._has_mechanisms and not self._split:
+            _dem_event_first._rest()    # for `self._walk`, before the lock
         return alone_under_lock(self._lock, self._go_back_on_error, shots, input_frame, return_fired, return_coins)
 
     def _go_back_on_error(self, shots: int, input_frame, return_fired: bool, return_coins: bool):

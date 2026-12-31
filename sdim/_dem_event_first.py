@@ -16,7 +16,7 @@ import threading
 import numpy as np
 
 from . import _backend
-from ._locks import LOADING, alone_under_lock, release_after_fork, under_lock
+from ._locks import LOADING, alone_under_lock, under_lock
 from ._model_store import ModelStore
 from . import _poisson_plan as rules
 from ._poisson_rows import native_rows
@@ -103,7 +103,12 @@ _whole = None
 
 
 def _rest():
-    """`sdim._dem_event_sampler`, for a caller without a lock of a sampler. The first call loads it."""
+    """
+    `sdim._dem_event_sampler`. The first call loads it, and no thread holds another lock of sdim during that call.
+
+    Otherwise a signal handler of the thread that is loading could wait for that lock, and its holder for the load. So a
+    call that takes a lock and can need the module below it calls `_rest` first (tests/test_late_load.py checks this).
+    """
     return under_lock(LOADING, _load) if _whole is None else _whole
 
 
@@ -126,11 +131,11 @@ def _load():
     return module
 
 
-# A fork waits for LOADING: the child does not have the thread that was loading the module, and would wait forever for the
-# import lock of that thread. The hook is made here, after that of `sdim.circuit`, so that a fork takes it first. The other
-# one notes which locks are held, and has to do so after the wait.
+# A fork first loads the module, or waits for the thread that is loading it: the child does not have that thread, and would
+# wait forever for its import lock. The hook then holds nothing, since other hooks can wait for a thread that needs the
+# module. It runs before that of `sdim.circuit`, which is older and lets no thread take a lock until the fork is over.
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(before=LOADING.acquire, after_in_parent=release_after_fork, after_in_child=release_after_fork)
+    os.register_at_fork(before=_rest)
 
 
 class _Later:

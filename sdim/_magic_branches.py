@@ -35,7 +35,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
-from . import _ancilla
+from . import _ancilla, _dem_event_first
 from ._born_decisions import BornDecisions, DrawnSampler, JoinedState, port_decisions
 from ._locks import CopiedLock, alone_under_lock, under_lock
 from ._magic_decisions import DecisionModel, _decision_model, _group_rows
@@ -319,6 +319,7 @@ class PartitionedSampler:
                 returns it. Observables have no mask: an observable of a block the shot did not
                 take reads 0, and `branched.live(pattern)` gives its positions.
         """
+        _dem_event_first._rest()        # for the samplers of the patterns, before the lock
         return alone_under_lock(self._lock, self._sample, inputs)
 
     def _sample(self, inputs):

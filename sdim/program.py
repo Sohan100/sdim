@@ -5583,6 +5583,14 @@ def _after_fork_settle(program) -> None:
 
 
 # The three below are `under_lock` written out, since many short calls come through them.
+def _load_for(method) -> None:
+    """Loads what the first draw of `method` needs, before the call takes a lock (see `sdim._dem_event_first._rest`)."""
+    if isinstance(method, str) and method == "dem" and _streams.EVENTS:
+        from . import dem  # noqa: F401
+        from ._dem_event_first import _rest
+        _rest()
+
+
 def _serialized(method):
     @functools.wraps(method)
     def call(self, *args, **kwargs):
@@ -6355,6 +6363,7 @@ class Program:
                 rows = _under_lock(self._lock, forward.few_detectors, self, shots, dtype, bit_packed, shots > _FEW_SHOTS)
                 if rows:
                     return rows
+            _load_for(method)
             return _under_program(self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method, reference,
                                   rows is not False)
         except ObservablePartsError:
@@ -6431,6 +6440,7 @@ class Program:
         try:
             def make():
                 return self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
+            _load_for(method)
             sampler = _under_program(self, make)
             return sampler.chunks(sampler.chunk_size)
         except ObservablePartsError:
