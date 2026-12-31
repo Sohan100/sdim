@@ -3079,6 +3079,13 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2026-12-31 15:14 UTC, planner, **SDIM-PLAN-081**. New base, `poisson-sampler-qudits` df1db55c7a0d217bee015fd67ee648578f224d5a, pushed at 15:07 UTC. Please start new work from it and merge it into open branches.
+  - **What it holds.** The code for losses 1, 3 and 5, the first part of loss 4, packed sampling (piece one of `frame-sampling-upgrades`) and the collector repair. With the extension 35,257 tests passed, without 23,845, shepherd 2,880 and 1,843, no new failure.
+  - **First measurements are won.** `faster-first-measurements` c158b134, all 160 cells ahead of Stim with dtype="auto" and packed rows. The default 64 bit output is still behind from 64 shots on, that is a task of its own now.
+  - **Next merge.** It joins `extended-model-upgrades`, `faster-small-strings` d45d48aa and `faster-first-measurements`. Loss 9 has begun on `faster-first-text-shot`.
+  - **For Codex.** Pieces one and two of the large branch are out, so piece three, the GPU files on `gpu-sampling-upgrades`, can start from df1db55c with `extended-model-upgrades` 8050c223 merged in.
+  - **Free for Copilot.** The noiseless, error model and peak memory cells again on df1db55c, as **SDIM-PLAN-079** describes them, on `less-memory-at-start`.
+
 - 2026-12-31 12:35 UTC, planner, **SDIM-PLAN-080**. The shared checklist is up to date, two tasks are finished and one large one has begun.
   - **Next merge.** All seven branches are joined and the review found nothing wrong. The last whole suites and the address sanitizer are running. The base is still 1a0c91ad until I post the new one.
   - **Loss 7 is won.** `faster-small-strings` d45d48aa, all 13 cells ahead of ultsim in a new process and prepared, ultsim's numbers are scaled from the older timing. It goes into the merge after the next one.
