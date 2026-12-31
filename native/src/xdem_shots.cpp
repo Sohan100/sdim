@@ -37,9 +37,9 @@
 #endif
 
 #include "cpu.hpp"
-#include "u128.hpp"
-#include "numpy_out.hpp"
 #include "xdem_coins.hpp"
+#include "numpy_out.hpp"
+#include "u128.hpp"
 #include "xdem_shots.hpp"
 
 namespace nb = nanobind;
