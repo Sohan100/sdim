@@ -1610,7 +1610,7 @@ class DetectorErrorModel:
                 out.mechanisms = store
                 return out
             mechs, pls = list(self.mechanisms), pls.tolist()
-        while_paused(_expand_lines, out, mechs, pls, d)
+        while_paused(_append_lines, out, mechs, pls, d)
         return out
 
     def _line_inputs(self, max_lines_per_mechanism: int, approximate: bool) -> tuple:
@@ -11202,7 +11202,7 @@ def _canonical_line(gen: dict, d: int):
     return tuple(scaled.items()), scaled
 
 
-def _expand_lines(out: DetectorErrorModel, mechs: list, pls: list, d: int) -> None:
+def _append_lines(out: DetectorErrorModel, mechs: list, pls: list, d: int) -> None:
     """The expansion of `DetectorErrorModel.to_lines` into `out`, from the lists of `_line_inputs`."""
     lines = _lines_from_arrays(mechs, pls, d)
     if lines is not None:
