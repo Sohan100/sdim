@@ -8,7 +8,6 @@ sdim.dem instead when the dimension fits the fixed-width kernels.
 
 from bisect import bisect_right
 from collections import defaultdict
-from contextlib import nullcontext
 from itertools import accumulate, chain, repeat
 import operator
 from random import Random
@@ -453,7 +452,8 @@ def compile_sampler(template: Circuit, *, dimension: int, seed: int | None = Non
     template = one_added_up(template, dimension=q)
     def build():
         ops = operations_of(template)
-        with ops if type(ops) is _OperationStore else nullcontext():
-            return WideSampler(q, *_compile(ops, template.num_qudits, q), seed)
+        compiled = ops.held(_compile, ops, template.num_qudits, q) if type(ops) is _OperationStore else \
+            _compile(ops, template.num_qudits, q)
+        return WideSampler(q, *compiled, seed)
 
     return under_lock(_run_lock_of(template), build)

@@ -15,7 +15,7 @@ import operator
 
 import numpy as np
 
-from ._locks import under_lock
+from ._locks import alone_under_lock, under_lock
 from ._magic_engine import _SHOTS, StateSampler, _room, _run, _samplers
 
 #: The refusals of `decision_model` that these decisions go around.
@@ -230,6 +230,8 @@ class DrawnSampler:
     `return_fired` and `return_coins` raise a ValueError.
     """
 
+    _lock = None        # shared by all patterns when this belongs to a PartitionedSampler
+
     def __init__(self, model: JoinedState, seed=None, dtype=np.int64):
         self._model, self._sampler = model, model.compile_sampler(seed, dtype)
 
@@ -258,6 +260,11 @@ class DrawnSampler:
 
     def sample(self, shots: int, input_frame=None, *, return_fired: bool = False, return_coins: bool = False) -> tuple:
         """The next `shots` shots as (detectors, observables, decisions), see `DecisionSampler.sample`."""
+        if self._lock is not None:
+            return alone_under_lock(self._lock, self._sample, shots, input_frame, return_fired, return_coins)
+        return self._sample(shots, input_frame, return_fired, return_coins)
+
+    def _sample(self, shots: int, input_frame, return_fired: bool, return_coins: bool):
         from ._magic_decisions import _read_frame
 
         if return_fired or return_coins:

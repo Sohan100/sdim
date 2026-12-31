@@ -9,6 +9,7 @@
 // 2 or 4 bytes otherwise. The kernel is the same for all of them.
 #include "circuit_store.hpp"
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 #include "frame_counts.hpp"
 #include "gate_rounds.hpp"
 #include "core_engines.hpp"
@@ -1363,7 +1364,8 @@ struct Table {
     bool frequent_paulis = false;
     uint64_t combine_once = 0, combine_total = 0;       // shots of one call or of all that make the lookup, see set_combine
     mutable std::atomic<uint64_t> eligible_shots{0};
-    mutable std::once_flag combined;
+    mutable sdim_native::ForkLock combine_lock;         // of the call that makes the lookup, which has no GIL
+    mutable std::atomic<bool> combined{false};          // made, or given up. Set last, after the lookup itself.
     mutable std::unique_ptr<Combinations[]> combinations;
     mutable std::atomic<size_t> combination_bytes{0};
 
@@ -1470,8 +1472,8 @@ struct Table {
     }
 
     const Combinations* short_paulis(int64_t first, int64_t count, int64_t tile, int64_t width) const {
-        // Only complete tiles can use it. Count work independently of the
-        // once flag, which publishes the finished lookup to all threads.
+        // Only complete tiles can use it. Count work independently of
+        // `combined`, which publishes the finished lookup to all threads.
         if (eligible_shots.load(std::memory_order_relaxed) < combine_total) {
             const int64_t prefix = (tile - first % tile) % tile;
             const auto full = static_cast<uint64_t>((count - prefix) / tile * tile);
@@ -1480,44 +1482,54 @@ struct Table {
             if (!credit || eligible_shots.fetch_add(credit, std::memory_order_relaxed) < combine_total - credit)
                 return nullptr;
         }
-        std::call_once(combined, [&] {
-            constexpr size_t limit = 2 << 20;
-            if (groups.empty() || groups.size() > 4096) return;
-            try {
-                auto all = std::make_unique<Combinations[]>(groups.size());
-                size_t used = groups.size() * sizeof(Combinations);
-                for (size_t i = 0; i < groups.size(); ++i) {
-                    const Sources& s = groups[i];
-                    if ((s.rank != 2 && s.rank != 4) || s.sets.empty()) continue;
-                    const size_t sources = s.sets.size() / s.rank, masks = size_t{1} << s.rank;
-                    const size_t room = (limit - used) / sizeof(uint64_t);
-                    // Use the original full-mask representation when it fits.
-                    if (s.kinds.empty() && sources <= room / masks) {
-                        std::unique_ptr<uint64_t[]> entries(new uint64_t[sources * masks]);
-                        if (combine(s, entries.get())) {
-                            used += sources * masks * sizeof(uint64_t);
-                            all[i].entries = std::move(entries);
-                            continue;
-                        }
-                    }
-                    if (width > 32768) continue;
-                    int pairs = s.rank / 2;
-                    if (!s.kinds.empty() && std::all_of(paulis.begin(), paulis.end(), [](uint8_t p) { return p < 4; }))
-                        pairs = 1;
-                    if (sources > room / pairs) continue;
-                    std::unique_ptr<uint64_t[]> entries(new uint64_t[sources * pairs]);
-                    if (!pair_columns(s, entries.get(), pairs)) continue;
-                    used += sources * pairs * sizeof(uint64_t);
-                    all[i] = {std::move(entries), pairs};
-                }
-                if (used == groups.size() * sizeof(Combinations)) return;
-                combinations = std::move(all);
-                combination_bytes.store(used, std::memory_order_relaxed);
-            } catch (const std::bad_alloc&) {
-                // The original table alone suffices.
-            }
-        });
+        if (!combined.load(std::memory_order_acquire)) make_combinations(width);
         return combinations.get();
+    }
+
+private:
+    void make_combinations(int64_t width) const {
+        const std::lock_guard<sdim_native::ForkLock> hold(combine_lock);
+        if (combined.load(std::memory_order_relaxed)) return;       // another thread made it meanwhile
+        combine_groups(width);
+        combined.store(true, std::memory_order_release);
+    }
+
+    void combine_groups(int64_t width) const {
+        constexpr size_t limit = 2 << 20;
+        if (groups.empty() || groups.size() > 4096) return;
+        try {
+            auto all = std::make_unique<Combinations[]>(groups.size());
+            size_t used = groups.size() * sizeof(Combinations);
+            for (size_t i = 0; i < groups.size(); ++i) {
+                const Sources& s = groups[i];
+                if ((s.rank != 2 && s.rank != 4) || s.sets.empty()) continue;
+                const size_t sources = s.sets.size() / s.rank, masks = size_t{1} << s.rank;
+                const size_t room = (limit - used) / sizeof(uint64_t);
+                // Use the original full-mask representation when it fits.
+                if (s.kinds.empty() && sources <= room / masks) {
+                    std::unique_ptr<uint64_t[]> entries(new uint64_t[sources * masks]);
+                    if (combine(s, entries.get())) {
+                        used += sources * masks * sizeof(uint64_t);
+                        all[i].entries = std::move(entries);
+                        continue;
+                    }
+                }
+                if (width > 32768) continue;
+                int pairs = s.rank / 2;
+                if (!s.kinds.empty() && std::all_of(paulis.begin(), paulis.end(), [](uint8_t p) { return p < 4; }))
+                    pairs = 1;
+                if (sources > room / pairs) continue;
+                std::unique_ptr<uint64_t[]> entries(new uint64_t[sources * pairs]);
+                if (!pair_columns(s, entries.get(), pairs)) continue;
+                used += sources * pairs * sizeof(uint64_t);
+                all[i] = {std::move(entries), pairs};
+            }
+            if (used == groups.size() * sizeof(Combinations)) return;
+            combinations = std::move(all);
+            combination_bytes.store(used, std::memory_order_relaxed);
+        } catch (const std::bad_alloc&) {
+            // The original table alone suffices.
+        }
     }
 };
 
