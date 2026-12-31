@@ -1170,7 +1170,7 @@ def test_the_functions_of_the_load_order_exist():
     if not os.path.isdir(os.path.join(root, "src")):
         pytest.skip("needs the native/ sources")
     with open(os.path.join(root, "load_order.txt"), encoding="utf-8") as f:
-        names = [name for line in f if not line.startswith("#") for name in line.split()]
+        names = [name for line in f if not line.startswith(("#", "@")) for name in line.split()]
     assert names and len(names) == len(set(names))
     text = ""
     for name in sorted(os.listdir(os.path.join(root, "src"))):

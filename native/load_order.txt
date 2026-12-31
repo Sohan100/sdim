@@ -13,11 +13,14 @@ best_isa  decide_x86  sdim_numpy_before_2_1  supported_isas  x86_bmi_kernel  x86
 
 # A circuit, and most of the first calls below
 append  configure_store  drop_list  drop_table  emit  equal  find_slots  Found::~Found  guarded  instruction_int64
-int64_list  intern_names  isa_from_name  isa_name  isa_supported  keep  numpy_out_detail::Numpy::load_api  on_dict_event
+int64_list  intern_names  isa_from_name  isa_name  isa_supported  numpy_out_detail::Numpy::load_api  on_dict_event
 plain_type_check  pristine_copy  qudit_values  retire  store_append  store_configure  StoreView::read  StoreWriter::call
 StoreWriter::grow  StoreWriter::grow_slowly  StoreWriter::head  StoreWriter::param  StoreWriter::put  StoreWriter::ready
 
 @shot
+
+# For a circuit too, but @circuit is full
+keep
 
 # One shot without noise
 check_store  column_liveness  column_shot  Columns::between  Columns::find_candidates  flat_column_shot  flat_ops
@@ -48,9 +51,9 @@ FrameForward::prepare  FrameForward::read_plain  new_small_frame  read_store  Sm
 sum_texts::read_sum
 
 # Detectors and measurement records
-check_store  Circuit::add_group  exact_rate  FrameForward::draw  FrameForward::FrameForward  FrameForward::make_ready
+Circuit::add_group  exact_rate  FrameForward::draw  FrameForward::FrameForward  FrameForward::make_ready
 FrameForward::run  FrameForward::sizes  FrameForward::~FrameForward  Group::add  KeptCounts::count
-KeptCounts::Table::make  log_series  long_rate  plain_rate  Run::sort_events  Run::take  spread_rows  store_has_gate
+KeptCounts::Table::make  log_series  long_rate  plain_rate  Run::sort_events  Run::take  spread_rows
 stream_key_of  sum_texts::Texts::read  uniform_rate  without_zero  write_columns  write_rows
 
 # Measurement records
