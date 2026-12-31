@@ -2698,23 +2698,36 @@ private:
             }
             return;
         }
-        size_t m = 0;
+        size_t m = 0, room = targets_.size();
+        uint64_t* targets = targets_.data();
         for (size_t i = 0; i < n; ++i) {
             const uint32_t* from = places + ends[set[i]];
             const size_t size = ends[set[i] + 1] - ends[set[i]];
-            if (targets_.size() < m + size + kNear) targets_.resize(2 * (m + size) + 4096);
-            uint64_t* to = targets_.data() + m;
+            if (room < m + size + kNear) {
+                targets_.resize(room = 2 * (m + size) + 4096);
+                targets = targets_.data();
+            }
+            uint64_t* to = targets + m;
             for (int k = 0; k < kNear; ++k) to[k] = set_at[i] + (uint64_t{from[k]} << shift);
             if (size > kNear) {
                 for (size_t k = kNear; k < size; ++k) to[k] = set_at[i] + (uint64_t{from[k]} << shift);
             }
             m += size;
         }
-        const uint64_t* to = targets_.data();
+        const uint64_t* const to = targets;
         if (ahead) {
             for (size_t i = 0; i < m; ++i) SDIM_FF_FETCH_TO(rows + (to[i] >> 6));
         }
-        for (size_t i = 0; i < m; ++i) rows[to[i] >> 6] ^= uint64_t{1} << (to[i] & 63);
+        // Four at a time, since the speed of so short a loop depends on its place in the library.
+        const auto flip = [rows](uint64_t at) SDIM_FF_INLINE_LAMBDA { rows[at >> 6] ^= uint64_t{1} << (at & 63); };
+        size_t i = 0;
+        for (; i + 4 <= m; i += 4) {
+            flip(to[i]);
+            flip(to[i + 1]);
+            flip(to[i + 2]);
+            flip(to[i + 3]);
+        }
+        for (; i < m; ++i) flip(to[i]);
     }
 
     // Calls emit(block, run, pair, source, shot, exponents) for the events of the tiles that land on shots from .. to - 1
