@@ -209,9 +209,9 @@ q = 2 with equal weights. The first matching pass has the weight of the flat one
   the flat graph takes less than 1 GiB. A tie may then fall differently from the flat decoder. It depends on the
   model and the events only, and not on the batch or the number of threads.
 - A flat model has to keep its predictions bit for bit (`as_whole=True`). Union-find does. Matching at
-  q = 2 does when the kernel proves one class of least weight. For a tie it builds the flat graph once and
-  takes its answer. So it does for events so far apart that either decoder may round its weights
-  ([below](#clusters-that-are-too-long-for-the-integers)). Matching at q > 2 refuses, and stays on the flat graph.
+  q = 2 does when the kernel proves one class of least weight. A tie gets the answer of the flat graph
+  ([mostly without that graph](#a-tie-without-the-whole-graph)). For events so far apart that either decoder may round its weights
+  it builds the flat graph once ([below](#clusters-that-are-too-long-for-the-integers)). Matching at q > 2 refuses, and stays on the flat graph.
 
 ### Which detectors stand for the passes
 
@@ -248,8 +248,8 @@ Our kernel knows both, and we check them before every call of PyMatching:
 PyMatching itself scales the largest weight to 2^24 - 1 and rounds, so an edge is wrong by at most 3 parts in 10^8 of it.
 Each halving of the weights doubles this. On rounded weights two matchings of nearly the same weight can swap.
 
-A test has events up to 29,000 edges from the only boundary, at q = 2 and 3. With `as_whole` a tie goes to the flat
-graph, after the same check.
+A test has events up to 29,000 edges from the only boundary, at q = 2 and 3. With `as_whole` a tie gets the
+answer of the flat graph, after the same check.
 
 ### Very long flat graphs
 
@@ -426,23 +426,22 @@ piece. At 12,000 to 15,000 edges its batches were up to 28 % slower there, from 
 +8 % or faster. Matching at q = 2 takes it from 5 times the passes of the piece on, where making it takes as long as making the whole
 graph. The whole graph with its tables can decode many shots up to 3 times as fast. So matching changes over to it after
 15 events for each edge, while that graph takes less than 1 GiB. It also does when more than half of the shots needed the
-whole graph for a tie. From 1 GiB on, which is about 9,900 rounds at d = 5, only ties and rounded shots can still ask for it.
+whole graph for a tie. From 1 GiB on, which is about 9,900 rounds at d = 5, only rounded shots and ties with very many events around them can still ask for it.
 
 **Dense shots without a boundary.** On a code without a boundary, a shot with many events can be one part from end to end. Each longer graph solved it
 again, up to the whole one. One shot with events on half of the detectors of a ring of 4 checks took 22 s at 4,000 rounds. Now matching goes to the whole graph after one longer
 graph, while the whole one takes less than 1 GiB, and such a shot takes 62 ms with the making of the graph. Above 1 GiB it is as before.
 
 **No memory for the whole graph.** Where the whole graph only saves time and there is no memory for it, the decoder stays on the
-short graph and does not ask again. A tie still needs it, and raises the error for that call.
+short graph and does not ask again. A tie that still needs it raises the error for that call.
 
 **Very long models.** The guard of the flat graph got no usable bound from 2^23 detectors on, and every
 shot would have needed the whole graph. Now we look at the short graph once. If each detector has a path to the boundary
 that is shorter than PyMatching's limit, no shot can be rounded, and the whole graph is not needed for that.
 
-**What a tie costs.** Set-up never builds the whole graph, but matching needs it for the first shot with a tie, as only PyMatching on that graph
-gives the same answer. Time and memory then grow with the rounds. Our own circuits had no tie in 1,000 shots. On Stim's rotated
-memory 11 of 1,000 shots had one at d = 3 and 1,000 rounds, 40 at 4,000 rounds, and 1 at d = 5 and 1,000 rounds. At d = 3, 10,000 rounds and 300 shots,
-set-up, first shot and batch still took 1.7 s in sum against 3.3 s. Union-find never needs the whole graph for a tie.
+**What a tie costs.** Set-up never builds the whole graph. A tie at q = 2 is decoded on the short graph too
+([below](#a-tie-without-the-whole-graph)), so it needs the whole one only where the events around it reach further than
+half of a longer graph, or where a detector has no path to the boundary. Union-find never needs the whole graph for a tie.
 
 **Where the short graph is not taken**, set-up still takes less than half of the time from before. The
 walk is done already, and it writes the model of `from_circuit` out in less time.
@@ -523,22 +522,111 @@ first prediction. MiB is the growth up to there, which misses memory that the pr
 <!-- end -->
 Still missing:
 
-- a public way in. `Task`, `collect` and `run_batch` still sample from the written-out model, so they have it anyway,
 - hyperedges for union-find, matching at q > 2 from a circuit, and a second long loop in one circuit,
 - a union-find shot that starts again from a point near the far cluster and not from its beginning (a window now
   keeps the clusters of the 32 passes before it, and with that at most 1 shot in a cell began again),
 - tables of the exact kernel that are made only around the events, which would shorten the set-up at q = 2.
 
-### Open: a tie without the whole graph
+### A tie without the whole graph
 
-This is an idea, and nothing of it is tested. The edges of matching are sorted by their two detectors. So the edges around a detector have the
-same order in the piece as in the whole graph, and pass and place give their numbers. The weights are the same too. That leaves the
-order in which PyMatching handles steps at the same time as the likely cause of the 60 shots of 68,661 with a tie that differed at d = 5. Events
-far away may change that order. We have not shown this. The way to an answer:
+A shot with a tie has two corrections of least weight that move different observables. PyMatching takes one of them, and we
+want the one that it takes on the whole graph. The edges around a detector have the same order and the same weights on the
+short graph. So the question is which of the other events can change the choice.
 
-1. Decode the tied shots of the table with only the events near the tie, then with more and more of the others, and see which ones change the answer.
-2. If only events in reach of the tied part count, write out the passes that they need and decode them there. The tests above can then check it.
-3. If far events count, no part of the graph is enough. Then a tie needs the whole graph, or a rule of our own, which would change predictions.
+All regions of PyMatching grow at the same speed, and a region that gets to the boundary is matched there. So a region
+never reaches further from an event than that event is away from the boundary. Two events a and b whose distance is longer than
+their two distances to the boundary together have regions that never meet. We take the events of the tie, add each event
+that can meet one of them, then those that can meet these, and so on. What PyMatching does with this set does
+not depend on the other events.
+
+`tie_events` in `native/src/tie_events.cpp` finds the set with one search on the short graph. It starts at the events of
+the tie, each with its distance to the boundary as what it has left, and goes on while a detector could still be met. The search
+gives up when it comes to a detector whose edges on the short graph may not be those of the whole one. Then a graph of twice the
+passes is tried. PyMatching decodes the set on the graph where the search ended. sdim's kernel has already decoded the other
+clusters. Where the set has more events than the tie, the kernel decodes the rest of the shot once more, without the set.
+
+This needs a path to the boundary for every detector, and one that is shorter than the limit of PyMatching's clock. On other
+models a tie takes the whole graph, as before.
+
+We checked it as follows:
+
+- On the whole graph alone we cut 80,000 shots of four codes into groups of events with a gap of at least 5 passes, and decoded each group
+  by itself. The sum was the prediction of the whole shot every time. With gaps of 3 and 4 passes 34 shots differed.
+- We put clumps of events at the start, at the end and between, on surface and repetition codes and on random looped
+  circuits. About 25,000 shots had a tie, and all predictions were those of the whole graph. All ties that still went to the
+  whole graph were on random circuits with dense clumps.
+- A test compares the search with the steps written out, on random graphs.
+
+### From a task
+
+`Task`, `collect` and `run_batch` take this way by themselves for `union_find` at every prime q and `pymatching` at q = 2. The code is in
+`shepherd/src/shepherd/_loop_task.py`, `sdim/_loop_model.py`, `native/src/loop_text.cpp` and `native/src/loop_rows.cpp`.
+
+**The id.** `Task.strong_id` is a hash of a JSON text that has the whole model in it, and every id has to stay what it is. We write
+the model with K and K + 1 passes and compare the two texts. What the second one has more is one pass of lines. The two passes before it
+have to be the same lines with smaller numbers, and the lines behind it have to be those of the first text with larger ones. Then
+each pass is written into the hash from this one, with its numbers of detectors and of operations raised. Where the
+texts do not go on like that, the model is written out for its id.
+
+**The sampler.** The lines come in sections: those before the loop, one pass of it, those behind it. Each section has a random
+stream of its own, and pass p of shot s is one more shot of the stream of the pass. The rows of all passes are added up mod q. Lines are drawn
+independently in the written-out model too, so the law is the same. A task never had a seed, so no rows change that somebody could have asked for again.
+
+**The loop.** `run_batch` draws and decodes some 65,000 events for each thread at a time and then forgets them. So a batch holds a few
+MiB whatever its number of shots is, plus the events of one shot where a single one has more.
+
+**What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
+postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the
+decoder cache, and loops of fewer than about 48 passes. The predictions, the ids and the messages are the same on both ways.
+
+<!-- task table -->
+Times in ms from `Task(circuit, decoder)` to the end of the first `run_batch` of 1,000 shots, and the growth of the peak memory in MiB. Each
+number is the median of new processes, five of them and three at 100,000 rounds, with the order of the tools turned round each time, at p = 0.001 on 4
+cores. NumPy was loaded before the clock, and PyMatching too wherever it decodes. The circuits at q = 2 are Stim's own memory circuits.
+Stim makes its error model and its samples from the same circuit there, and PyMatching decodes bit-packed rows. "Set-up" is without the id. At
+d = 5 and 100,000 rounds the way before needs more memory than this machine has.
+
+| code | q | rounds | decoder | before | after | Stim + PyMatching | id after | set-up after | batch after | MiB before | after | Stim + PyMatching |
+| :-- | --: | --: | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| surface 3 | 2 | 100 | union-find | 10.8 | 8.3 | 12.3 | 4.4 | 1.9 | 2.1 | 7.0 | 3.9 | 2.3 |
+| surface 3 | 2 | 100 | matching | 16.8 | 12.4 | 12.3 | 5.2 | 3.3 | 3.7 | 9.3 | 6.4 | 2.3 |
+| surface 3 | 3 | 100 | union-find | 11.7 | 8.5 | - | 3.7 | 1.9 | 2.8 | 7.7 | 4.7 | - |
+| surface 5 | 2 | 100 | union-find | 27.2 | 21.9 | 44.2 | 11.8 | 4.7 | 5.5 | 17.3 | 9.7 | 7.6 |
+| surface 5 | 2 | 100 | matching | 38.5 | 29.9 | 44.2 | 12.9 | 5.5 | 11.5 | 25.0 | 16.9 | 7.6 |
+| surface 5 | 3 | 100 | union-find | 33.1 | 26.6 | - | 13.2 | 5.2 | 8.5 | 20.9 | 11.0 | - |
+| repetition 9 | 2 | 100 | union-find | 7.7 | 5.9 | 6.2 | 3.5 | 1.4 | 1.0 | 5.1 | 3.4 | 2.0 |
+| repetition 9 | 2 | 100 | matching | 13.9 | 11.7 | 6.2 | 4.7 | 3.1 | 3.9 | 7.6 | 5.6 | 2.0 |
+| repetition 9 | 3 | 100 | union-find | 8.0 | 6.3 | - | 3.1 | 1.4 | 1.6 | 6.1 | 4.0 | - |
+| surface 3 | 2 | 1,000 | union-find | 92.4 | 41.6 | 95.0 | 12.7 | 11.7 | 14.6 | 56.0 | 11.7 | 18.8 |
+| surface 3 | 2 | 1,000 | matching | 146 | 74.3 | 95.0 | 15.0 | 12.7 | 45.5 | 87.5 | 14.1 | 18.8 |
+| surface 3 | 3 | 1,000 | union-find | 108 | 44.1 | - | 13.0 | 11.5 | 16.9 | 58.2 | 12.3 | - |
+| surface 5 | 2 | 1,000 | union-find | 337 | 74.3 | 496 | 26.6 | 13.7 | 34.3 | 156 | 23.7 | 69.3 |
+| surface 5 | 2 | 1,000 | matching | 664 | 101 | 496 | 27.6 | 27.7 | 41.3 | 302 | 28.8 | 69.3 |
+| surface 5 | 3 | 1,000 | union-find | 386 | 84.1 | - | 27.5 | 14.3 | 41.6 | 183 | 27.3 | - |
+| repetition 9 | 2 | 1,000 | union-find | 51.2 | 37.5 | 61.8 | 11.0 | 19.1 | 7.3 | 36.7 | 17.3 | 17.5 |
+| repetition 9 | 2 | 1,000 | matching | 80.1 | 45.1 | 61.8 | 10.8 | 13.8 | 20.7 | 66.0 | 9.5 | 17.5 |
+| repetition 9 | 3 | 1,000 | union-find | 62.8 | 35.8 | - | 9.6 | 15.5 | 10.2 | 42.6 | 18.6 | - |
+| surface 3 | 2 | 10,000 | union-find | 1,298 | 186 | 1,716 | 54.6 | 12.3 | 118 | 403 | 36.6 | 197 |
+| surface 3 | 2 | 10,000 | matching | 2,021 | 239 | 1,716 | 65.9 | 12.9 | 160 | 680 | 43.0 | 197 |
+| surface 3 | 3 | 10,000 | union-find | 1,298 | 206 | - | 53.5 | 11.2 | 146 | 432 | 44.4 | - |
+| surface 5 | 2 | 10,000 | union-find | 5,044 | 525 | 7,446 | 177 | 17.1 | 334 | 1,153 | 49.5 | 671 |
+| surface 5 | 2 | 10,000 | matching | 7,175 | 551 | 7,446 | 178 | 23.8 | 348 | 1,958 | 59.7 | 671 |
+| surface 5 | 3 | 10,000 | union-find | 5,322 | 552 | - | 158 | 14.6 | 380 | 1,359 | 84.2 | - |
+| repetition 9 | 2 | 10,000 | union-find | 591 | 117 | 1,202 | 34.1 | 11.5 | 71.5 | 274 | 27.5 | 184 |
+| repetition 9 | 2 | 10,000 | matching | 1,003 | 146 | 1,202 | 37.3 | 13.8 | 94.5 | 546 | 31.8 | 184 |
+| repetition 9 | 3 | 10,000 | union-find | 759 | 121 | - | 34.5 | 10.7 | 76.3 | 317 | 34.0 | - |
+| surface 3 | 2 | 100,000 | union-find | 19,322 | 1,749 | 38,231 | 559 | 14.6 | 1,164 | 3,963 | 47.9 | 1,902 |
+| surface 3 | 2 | 100,000 | matching | 34,935 | 1,805 | 38,231 | 512 | 11.7 | 1,273 | 6,045 | 53.4 | 1,902 |
+| surface 3 | 3 | 100,000 | union-find | 18,225 | 1,837 | - | 447 | 14.6 | 1,393 | 4,223 | 87.7 | - |
+| surface 5 | 2 | 100,000 | union-find | - | 5,235 | - | 1,785 | 14.8 | 3,436 | - | 55.5 | - |
+| surface 5 | 2 | 100,000 | matching | - | 5,307 | - | 1,748 | 24.1 | 3,536 | - | 68.2 | - |
+| surface 5 | 3 | 100,000 | union-find | - | 5,441 | - | 1,644 | 13.7 | 3,808 | - | 93.1 | - |
+| repetition 9 | 2 | 100,000 | union-find | 8,701 | 1,153 | 28,297 | 282 | 11.9 | 858 | 2,708 | 46.2 | 1,775 |
+| repetition 9 | 2 | 100,000 | matching | 11,632 | 1,174 | 28,297 | 289 | 13.0 | 873 | 4,781 | 49.3 | 1,775 |
+| repetition 9 | 3 | 100,000 | union-find | 8,614 | 1,007 | - | 270 | 12.2 | 726 | 3,074 | 63.5 | - |
+
+Stim with PyMatching is still faster on the repetition code at 100 rounds. There the first calls of Python code take most of the time.
+Models of fewer than 2,000 detectors in the loop are written out, as the way by passes has more to load than it saves.
 
 ## Where the time goes today
 

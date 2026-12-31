@@ -47,6 +47,8 @@ def always(monkeypatch):
     monkeypatch.setattr(_from_circuit, "_FEWEST", dict.fromkeys(_from_circuit._FEWEST, (0, 0)))
     monkeypatch.setattr(_folded, "_LONGEST", 24)
     monkeypatch.setattr(_loop_task, "_FEWEST", 1)
+    monkeypatch.setattr(_loop_task, "_SMALLEST", 0)
+    monkeypatch.setattr(_loop_task, "_TINY", 0)
 
 
 def id_before(task: Task) -> str:
@@ -267,6 +269,8 @@ def test_counts_of_equal_events(always, monkeypatch, name, q):
         monkeypatch.setattr(_from_circuit, "_FEWEST", dict.fromkeys(_from_circuit._FEWEST, (0, 0)))
         monkeypatch.setattr(_folded, "_LONGEST", 24)
         monkeypatch.setattr(_loop_task, "_FEWEST", 1)
+        monkeypatch.setattr(_loop_task, "_SMALLEST", 0)
+        monkeypatch.setattr(_loop_task, "_TINY", 0)
         assert stats.shots == 500 == sum(len(rows[0]) - 1 for rows in drawn) and len(drawn) > 1
         assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
 
@@ -383,9 +387,12 @@ def test_an_older_sdim(always, monkeypatch):
     """Without the names that sdim 2.1 has, a task writes its model out."""
     circuit = random_circuit(6, 2, 60)
     name = Task(circuit, "union_find").strong_id()
-    for module in ("sdim._loop_model", "sdim._core_errors"):
+    for module in ("sdim._circuit_object", "sdim._core_errors", None):
         with monkeypatch.context() as patch:
-            patch.setitem(sys.modules, module, None)
+            if module is None:
+                patch.delattr("sdim._core_errors.FoldedErrorModel._sections")
+            else:
+                patch.setitem(sys.modules, module, None)
             task = Task(circuit, "union_find")
             assert task.strong_id() == name and type(task._model()) is DetectorErrorModel
 

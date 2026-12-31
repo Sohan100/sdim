@@ -20,6 +20,10 @@ import numpy as np
 _EVENTS = 1 << 16
 # A loop of fewer passes than so many times those of the short model is written out, which takes no longer.
 _FEWEST = 4
+# Nor does one of fewer detectors than this. The first call would be slower, as the way by passes has more to load.
+_SMALLEST = 2000
+# With fewer detectors than this in the circuit even the walk that keeps the loop has more to load than it saves.
+_TINY = 400
 
 
 class LoopModel:
@@ -86,31 +90,40 @@ def _loaded(circuit: Any) -> Any:
 def model_of(circuit: Any) -> Any | None:
     """
     The LoopModel of a circuit, or its DetectorErrorModel where the loops are too short for one, or None for a circuit without
-    loops and for one that only `DetectorErrorModel.from_circuit` reads.
+    loops, for a very small one and for one that only `DetectorErrorModel.from_circuit` reads.
     """
     try:
         from sdim._circuit_object import held_core
-        from sdim._core_errors import FoldedErrorModel, _one_observable_in_several_lines
-        from sdim._loop_model import text_pieces  # noqa: F401
         from sdim.circuit import _has_loops
+        held = held_core(circuit) if _has_loops(circuit) else None
+        if held is None or held[0].totals()[3] < _TINY:
+            return None
+        from sdim._core_errors import FoldedErrorModel, _one_observable_in_several_lines
     except ImportError:         # an older sdim
         return None
-    if not _has_loops(circuit):
-        return None
-    held = held_core(circuit)
-    if held is None or _one_observable_in_several_lines(circuit):
+    if not hasattr(FoldedErrorModel, "_sections") or _one_observable_in_several_lines(circuit):
         return None
     folded = FoldedErrorModel.from_core(held[0], held[1])
     if folded is None:
         return None
+    # A look at the size first, as the modules for the way by passes take longer to load than a small model to write.
+    if max((passes * detectors for passes, detectors, *_ in folded.blocks), default=0) >= _SMALLEST:
+        found = _by_passes(circuit, held[0], folded)
+        if found is not None:
+            return found
+    return folded._written(True)
+
+
+def _by_passes(circuit: Any, core: Any, folded: Any) -> LoopModel | None:
     from shepherd.decoders._from_circuit import longest_block, short_passes
     block = longest_block(folded)
-    if block is not None:
-        passes, detectors, *_ = folded.blocks[block]
-        short = short_passes(folded.spans[block])
-        if detectors and passes >= _FEWEST * short and folded.with_passes(block, short) is not None:
-            return LoopModel(circuit, held[0], folded, block, short)
-    return folded._written(True)
+    if block is None:
+        return None
+    passes, detectors, *_ = folded.blocks[block]
+    short = short_passes(folded.spans[block])
+    if not detectors or passes < _FEWEST * short or folded.with_passes(block, short) is None:
+        return None
+    return LoopModel(circuit, core, folded, block, short)
 
 
 def takes(decoder: Any, q: int) -> bool:
