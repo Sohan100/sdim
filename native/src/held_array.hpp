@@ -40,8 +40,7 @@ public:
             return false;
         }
         held_ = true;
-        if (view_.ndim != D || view_.itemsize != static_cast<Py_ssize_t>(sizeof(T)) || !of_type(view_.format) ||
-            reinterpret_cast<std::uintptr_t>(view_.buf) % alignof(T) != 0)
+        if (view_.ndim != D || view_.itemsize != static_cast<Py_ssize_t>(sizeof(T)) || !of_type(view_.format))
             return false;
         for (int k = 0; k < D; ++k) shape_[k] = static_cast<std::size_t>(view_.shape[k]);       // `shape` can point into the view
         if (Last != 0 && shape_[D - 1] != Last) return false;
@@ -50,9 +49,11 @@ public:
     }
 
 private:
-    // One letter is an integer in the byte order of the machine.
+    // One letter is an integer in the byte order of the machine. NumPy writes a = before it for an array that isn't aligned, which the
+    // kernels take as they always did.
     static bool of_type(const char* format) noexcept {
         if (format == nullptr) format = "B";
+        if (format[0] == '=') ++format;
         if (format[0] == '\0' || format[1] != '\0') return false;
         for (const char* c = std::is_signed_v<std::remove_const_t<T>> ? "bhilq" : "BHILQ"; *c; ++c)
             if (*c == format[0]) return true;

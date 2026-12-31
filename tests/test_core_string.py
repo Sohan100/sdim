@@ -133,7 +133,7 @@ def test_more_kinds_than_one_table_holds():
 
 
 def test_a_wide_circuit():
-    # The prefetches of the string start at 2^18 qubits.
+    # The kernel for the arrays has prefetches from 2^18 qubits on.
     rng = np.random.default_rng(7)
     n = 300000
     core, rows = new_core(n, 2), draw_rows(rng, n, 3000, 40)

@@ -40,7 +40,7 @@ def _array(words):
 def store_words(circuit, n: int, q: int, backend: str = "auto"):
     """(words, count, last, scalars) of a PauliRun, or None."""
     module = _backend._choose(backend)
-    made = None if module is None else module.circuit_words(circuit, n, q, _backend.native_isa())
+    made = None if module is None else module.circuit_words(circuit, n, q, _backend._default_isa)
     if made is not None:
         words, count, last, scalars = made
         return _array(words), count, None if last is None else np.frombuffer(last, np.uint8), scalars

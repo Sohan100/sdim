@@ -142,7 +142,7 @@ struct BitRows {
     }
 };
 
-// Rows of up to kWords words go word by word, each with 64 lines, as most of a square would be empty.
+// Rows of up to kWords words go word by word, each with 64 lines, as they don't fill a square.
 struct NarrowRows {
     U64* rows;
     I64 stride, n;

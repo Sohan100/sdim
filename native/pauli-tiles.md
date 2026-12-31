@@ -24,8 +24,9 @@ tile lie across the rows, so that one gate works on one or two rows of bits or d
 | 5 to 32,749 | `pauli_digits.cpp` | 128 | uint8 below 2^7, else uint16 |
 | above | `pauli_digits.cpp` | 64 | uint32 |
 
-At q = 2 a tile turns its strings in squares of 512 by 512 bits. Up to 384 qubits most of such a square
-would be empty, so each word of the rows goes in a square of 64 lines instead.
+At q = 2 a tile turns its strings in squares of 512 by 512 bits. Up to 384 qubits a row has
+at most six words and doesn't fill such a square. There each word of the rows goes in a square of 64
+lines instead, which was faster at 100 and 300 qubits.
 
 The last strings, if they are few, go in tiles of one cache line. The phase of the letters (the Weyl
 operator) follows from the counts that the last pass of a tile has anyway, so the kernels write it next to

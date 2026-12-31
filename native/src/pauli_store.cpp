@@ -10,9 +10,9 @@
 // qudit out of range, parameters in an unusual form.  That code has the messages.  They run without the GIL (see
 // HeldStore), and take it for a moment every few milliseconds to see whether Ctrl-C was pressed.
 #include "circuit_store.hpp"
-#include "circuit_walk.hpp"
 #include "core_engines.hpp"
 #include "core_groups.hpp"
+#include "core_parts.hpp"
 #include "pauli_store.hpp"
 #include "frame_events_shared.hpp"
 #include "held_array.hpp"
@@ -53,7 +53,7 @@ using U8 = std::uint8_t;
 constexpr I64 kPadding = 16;            // sdim._pauli_run.PADDING
 constexpr I64 kFarQubits = I64{1} << 18, kAheadOps = 24;
 constexpr int kIds = 36;                // gate ids, and kMul is MUL's
-constexpr int kMul = 22;
+constexpr int kMul = core_groups::kCoreMul;
 
 enum Kind : U8 { kSkip, kOne, kTwo, kOther };
 
@@ -371,49 +371,93 @@ public:
             const ClassSteps steps(qubit_classes().compose);
             const core_groups::Rows rows(core);
             const core_groups::GroupReader reader(rows, isa == Isa::avx512);
-            each_row(core, loops, [&](I64 r, I64 end) SDIM_STORE_LAMBDA {
+            const auto run_rows = [&](I64 r, I64 end) SDIM_STORE_LAMBDA {
                 core_groups::Group group;
                 for (; end - r >= core_groups::kGroup; r += core_groups::kGroup) {
                     reader.ahead<false>(r);
-                    if (reader.read(r, group)) qubit_group(group, steps);
+                    if (reader.read(r, group)) qubit_group(group.gate, group.pair, group.count, steps);
                     else qubit_rows(core, r, r + core_groups::kGroup, steps);
                 }
                 if (r < end) qubit_rows(core, r, end, steps);
-            });
+            };
+            if (!loops) {
+                in_parts(0, core.rows(), run_rows);
+            } else {
+                core_parts::Parts parts;
+                if (!core_parts::keep_loops(rows, parts)) return false;
+                core_parts::run_parts<false>(parts.list, [&](const core_parts::Part& part) {
+                    if (part.type == core_parts::Part::rows) in_parts(part.first, part.end, run_rows);
+                    else in_parts(part.first, part.end, [&](I64 first, I64 end) {
+                        qubit_group(parts.gate.data() + first, parts.pair.data() + first, end - first, steps);
+                    });
+                    return true;
+                });
+            }
         } else {
             pair_of_.assign(core.kinds().size(), -1);
-            each_row(core, loops, [&](I64 r, I64 end) SDIM_STORE_LAMBDA { qudit_rows(core, r, end); });
+            if (loops) qudit_loops(core);
+            else in_parts(0, core.rows(), [&](I64 r, I64 end) { qudit_rows(core, r, end); });
         }
         words.grow(0);
-        return rounds_ <= kMost;
+        return true;
     }
 
 private:
     static constexpr std::int32_t kNothing = -1;
-    static constexpr I64 kMost = I64{1} << 27;      // operations, and rounds of loops, that are written out here
+    static constexpr I64 kMost = I64{1} << 27;      // operations that are written out here
     std::vector<std::int32_t> gates_;               // by kind
     std::vector<I64> pair_of_;                      // by kind, the row of `pairs` of a MUL
-    I64 rounds_ = 0, since_ = 0, most_ = 1;         // words of a gate on two qubits
+    I64 since_ = 0, most_ = 1;         // words of a gate on two qubits
     U8* last_ = nullptr;
 
-    // rows(first, end) for all rows in the order in which they run.
+    // rows(first, end) for rows without a loop, in parts, so that a signal doesn't wait.
     template <class Rows>
-    void each_row(const CircuitCore& core, bool loops, const Rows& rows) {
+    static void in_parts(I64 first, I64 end, const Rows& rows) {
         constexpr I64 kPart = 1 << 12;
-        if (!loops) {
-            for (I64 r = 0; r < core.rows(); r += kPart) rows(r, std::min(core.rows(), r + kPart));
-            return;
-        }
-        struct Visit {
-            const Rows& rows;
-            CoreWords& self;
-            void call(I64 r) const { rows(r, r + 1); }
-            bool round(I64, I64) const {
-                self.look(1);
-                return ++self.rounds_ <= kMost;
-            }
+        for (; first < end; first += kPart) rows(first, std::min(end, first + kPart));
+    }
+
+    // Writes the loops of a circuit at q > 2. A round has the same words each time, so they are made once and copied.
+    void qudit_loops(const CircuitCore& core) {
+        struct Open {
+            I64 end, rounds, from;
         };
-        walk_circuit(core, 0, core.rows(), Visit{rows, *this});
+        std::vector<Open> open;
+        I64 row = 0;
+        while (true) {
+            while (!open.empty() && row == open.back().end) {
+                const Open done = open.back();
+                open.pop_back();
+                const I64 size = words.count - done.from;
+                if (size > 0) copy_words(done.from, size, done.rounds - 1);
+            }
+            if (row >= core.rows()) return;
+            const I64 body = core.body(row);
+            if (body < 0) {
+                const I64 stop = open.empty() ? core.rows() : open.back().end, first = row;
+                while (row < stop && core.body(row) < 0) ++row;
+                in_parts(first, row, [&](I64 r, I64 end) { qudit_rows(core, r, end); });
+            } else if (body == 0 || core.rounds(row) <= 0) {
+                row += 1 + body;
+            } else {
+                open.push_back({row + 1 + body, core.rounds(row), words.count});
+                ++row;
+            }
+        }
+    }
+
+    // Adds the `size` words from `from` on, the last ones there are, `times` more times.
+    void copy_words(I64 from, I64 size, I64 times) {
+        constexpr I64 kPart = 1 << 16;
+        for (I64 left = size * times; left > 0;) {
+            // Twice as much from round to round, as what was copied before repeats too.
+            const I64 part = std::min({left, words.count - from, std::max(size, kPart / size * size)});
+            words.grow(part);
+            std::memcpy(words.data.get() + words.count, words.data.get() + from, static_cast<std::size_t>(part) * 8);
+            words.count += part;
+            left -= part;
+            look(part);
+        }
     }
 
     void look(I64 steps) {
@@ -424,16 +468,16 @@ private:
     }
 
     // The same as qubit_rows for a group of operations.
-    void qubit_group(const core_groups::Group& group, const ClassSteps& steps) {
-        words.grow(most_ * group.count + 1);
-        look(group.count);
+    void qubit_group(const U32* const gates, const U64* const pairs, const I64 operations, const ClassSteps& steps) {
+        words.grow(most_ * operations + 1);
+        look(operations);
         U64* const to = words.data.get() + words.count;
         U8* const classes = last_;
         I64 count = 0;
-        for (I64 i = 0; i < group.count; ++i) {
-            const U64 pair = group.pair[i], a = static_cast<U32>(pair), b = pair >> 32;
-            const bool swap = group.gate[i] == 16 * 13;
-            const ClassSteps::Gate& step = steps.of[swap ? 9 : group.gate[i] / 16];
+        for (I64 i = 0; i < operations; ++i) {
+            const U64 pair = pairs[i], a = static_cast<U32>(pair), b = pair >> 32;
+            const bool swap = gates[i] == 16 * 13;
+            const ClassSteps::Gate& step = steps.of[swap ? 9 : gates[i] / 16];
             const U64 ca = classes[a], cb = classes[b];
             to[count] = ca | U64{step.before[cb]} << 5 | a << 10 | b << 37;
             count -= static_cast<I64>(step.two);
@@ -767,6 +811,7 @@ QubitClasses make_classes() {
 }  // namespace
 
 nb::object store_words(nb::handle store, I64 n, I64 q) {
+    if (n < 0) return nb::none();
     if (q > 2) {
         const nb::object made = store_words_qudits(store, n, q);
         return made.is_none() ? made : nb::object(nb::make_tuple(made[0], made[1], nb::none(), made[2]));

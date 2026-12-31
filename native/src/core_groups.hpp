@@ -24,8 +24,10 @@ using U16 = std::uint16_t;
 
 constexpr I64 kGroup = 64, kWide = 4;       // rows, and operations of a row
 constexpr I64 kAheadRows = 512, kAheadWords = 768;
+constexpr I32 kCoreMul = 22;               // the gate id of MUL
 
-// What the kind of a row means here. 0 to 13 are the gates. A row that does nothing can have words, such as those of a detector.
+// What the kind of a row means here. 0 to 13 are the gates. A row that does nothing can have words, such as those of a detector or of
+// a MUL, whose factor is 1 at q = 2.
 enum : U32 { kNothing = 14, kLeft = 15 };
 
 // The operations of a group. `gate` has 16 times the gate, and `pair` qubit a in the low half and qubit b in the high one. b = a for
@@ -50,7 +52,7 @@ struct Rows {
             const I32 g = kind.gate;
             const bool one = g >= 0 && g <= 8 && kind.shape == CoreShape::one, two = g >= 9 && g <= 13 && kind.shape == CoreShape::two;
             const bool nothing = g == kCoreDetector || g == kCoreObservable || g == kCoreTick || g == kCoreOutput ||
-                                 g == kCoreDecision;
+                                 g == kCoreDecision || (g == kCoreMul && kind.shape == CoreShape::one && kind.factor != 0);
             gate.push_back(one || two ? static_cast<U16>(16 * g) : nothing ? 16 * kNothing : 16 * kLeft);
         }
         few = gate.size() <= kFew;

@@ -665,7 +665,21 @@ Ready ready_circuit(nb::handle circuit, bool only_unread = false) {
 
 // The phase of a string that goes through a circuit that is ready. None for another circuit or array, and -1 as from core_string.
 // `isa` is None before the first call of native_isa.
-nb::object circuit_string(nb::handle circuit, I64 q, nb::handle state, bool inverse, bool letters, nb::handle isa) {
+// The instruction set for a call, from the one that sdim._backend has chosen or None. A wrong name in SDIM_NATIVE_ISA is no error here,
+// as not every kind of circuit needs the name.
+Isa chosen_isa(nb::handle isa) {
+    if (isa.is_none() && std::getenv("SDIM_NATIVE_ISA") == nullptr) return best_isa();
+    try {
+        return named_isa(nb::cast<std::string_view>(isa.is_none() ? nb::module_::import_("sdim._backend").attr("native_isa")() : nb::borrow(isa)));
+    } catch (nb::python_error& error) {
+        if (!error.matches(PyExc_ValueError)) throw;
+        return Isa::scalar;
+    }
+}
+
+nb::object circuit_string(nb::handle circuit, nb::handle dimension, nb::handle state, bool inverse, bool letters, nb::handle isa) {
+    if (!PyLong_CheckExact(dimension.ptr())) return nb::none();
+    const I64 q = nb::cast<I64>(dimension);
     // At q > 2 the arrays, once they are there, are as fast as an object, and they need no memory for words.
     const Ready ready = ready_circuit(circuit, q > 2);
     if (!ready.core.is_valid() && !ready.store.is_valid()) return nb::none();
@@ -675,10 +689,7 @@ nb::object circuit_string(nb::handle circuit, I64 q, nb::handle state, bool inve
         HeldArray<std::uint8_t> bytes;
         if (!bytes.read(state.ptr()) || !fits(bytes)) return nb::none();
         if (self == nullptr) return nb::int_(store_string_qubits(ready.store, std::move(bytes), inverse, letters));
-        Isa chosen = best_isa();
-        if (!isa.is_none() || std::getenv("SDIM_NATIVE_ISA") != nullptr)
-            chosen = named_isa(nb::cast<std::string_view>(isa.is_none() ? nb::module_::import_("sdim._backend").attr("native_isa")() : nb::borrow(isa)));
-        return nb::int_(pauli_string(*self, bytes, inverse, letters, chosen));
+        return nb::int_(pauli_string(*self, bytes, inverse, letters, chosen_isa(isa)));
     }
     HeldArray<std::uint32_t, 2, 2> digits;
     if (!digits.read(state.ptr()) || !fits(digits)) return nb::none();
@@ -686,11 +697,11 @@ nb::object circuit_string(nb::handle circuit, I64 q, nb::handle state, bool inve
 }
 
 // (words, count, last, scalars) as in pauli_store.hpp for a circuit that is ready, else None.
-nb::object circuit_words(nb::handle circuit, I64 n, I64 q, const char* isa) {
+nb::object circuit_words(nb::handle circuit, I64 n, I64 q, nb::handle isa) {
     const Ready ready = ready_circuit(circuit);
     if (ready.core.is_valid()) {
         const std::shared_ptr<const CircuitCore> core = nb::cast<const Handle&>(ready.core).core;
-        return core_words(*core, named_isa(isa));
+        return core_words(*core, chosen_isa(isa));
     }
     return ready.store.is_valid() ? store_words(ready.store, n, q) : nb::none();
 }
@@ -717,8 +728,8 @@ void bind_circuit_core(nb::module_& m) {
         const Ready ready = ready_circuit(circuit);
         return ready.core.is_valid() ? ready.core : nb::none();
     });
-    m.def("circuit_words", &circuit_words);
-    m.def("circuit_string", &circuit_string, nb::arg("circuit"), nb::arg("q"), nb::arg("state"), nb::arg("inverse"), nb::arg("letters"),
+    m.def("circuit_words", &circuit_words, nb::arg("circuit"), nb::arg("n"), nb::arg("q"), nb::arg("isa").none());
+    m.def("circuit_string", &circuit_string, nb::arg("circuit"), nb::arg("dimension"), nb::arg("state"), nb::arg("inverse"), nb::arg("letters"),
           nb::arg("isa").none());
     nb::class_<HeldFrame>(m, "_CoreFrame")
         .def_prop_ro("shots", [](const HeldFrame& f) { return core_frame_tile(*f.frame); })

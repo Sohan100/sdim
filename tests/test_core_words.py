@@ -211,3 +211,97 @@ def test_an_object_that_is_no_circuit():
         setattr(fields, name, getattr(c, name))
     assert ready_core(fields) is None
     same(PauliRun(fields), PauliRun(c))
+
+
+def loop_text(rng, n, depth):
+    """(a text with loops, its lines without them)"""
+    short, long = [], []
+    for _ in range(int(rng.integers(1, 5))):
+        if depth and rng.random() < 0.6:
+            inner, lines = loop_text(rng, n, depth - 1)
+            rounds = int(rng.choice([1, 2, 3, 7, 100, 513]) if depth == 1 else rng.integers(1, 5))
+            short += [f"REPEAT {rounds} {{", *inner, "}"]
+            long += lines * rounds
+            continue
+        for _ in range(int(rng.choice([0, 1, 3, 70]))):
+            gate = str(rng.choice(["H", "S", "S_DAG", "X", "Z", "CX", "CZ", "SWAP", "TICK"]))
+            size = int(rng.choice([1, 2, 5]))
+            qubits = rng.permutation(n)[:2 * size if gate in ("CX", "CZ", "SWAP") else size]
+            line = gate if gate == "TICK" else f"{gate} {' '.join(map(str, qubits))}"
+            short.append(line)
+            long.append(line)
+    return short, long
+
+
+@pytest.mark.parametrize("isa", _backend.native_supported_isas())
+@pytest.mark.parametrize("q", (2, 3, 2147483629))
+def test_loops_against_their_gates_written_out(q, isa, monkeypatch):
+    monkeypatch.setattr(_backend, "_default_isa", isa)
+    rng = np.random.default_rng(q)
+    n = 11
+    for _ in range(25):
+        short, long = loop_text(rng, n, 2)
+        # With this line both have n qudits.
+        loops, plain = (from_stim("\n".join([f"H {n - 1}", *lines, "S 0"]), q) for lines in (short, long))
+        run = PauliRun(loops)
+        assert ready_core(loops) is not None
+        same(run, by_arrays(plain, monkeypatch))
+        for inverse in (False, True):
+            state = draw_state(rng, n, q)
+            other = state.copy()
+            assert string_through(loops, state, inverse=inverse) == string_through(plain, other, inverse=inverse) is not None
+            assert np.array_equal(state, other)
+
+
+def test_a_long_body_and_many_rounds(monkeypatch):
+    rng = np.random.default_rng(3)
+    body = [f"CX {a} {b}" if k % 3 else f"H {a}" for k, (a, b) in enumerate(rng.permuted(np.tile(np.arange(50), (6000, 1)), axis=1)[:, :2])]
+    for lines, rounds in ((body, 3), (["H 0", "CX 0 1", "S 1"], 70001)):
+        loops = from_stim("\n".join([f"REPEAT {rounds} {{", *lines, "}"]))
+        plain = from_stim("\n".join(lines * rounds))
+        same(PauliRun(loops), by_arrays(plain, monkeypatch))
+        for inverse in (False, True):
+            state = draw_state(rng, loops.num_qudits, 2)
+            other = state.copy()
+            assert string_through(loops, state, inverse=inverse) == string_through(plain, other, inverse=inverse)
+            assert np.array_equal(state, other)
+
+
+def test_a_wrong_instruction_set_is_no_error_here(monkeypatch):
+    monkeypatch.setattr(_backend, "_default_isa", None)
+    monkeypatch.setenv("SDIM_NATIVE_ISA", "no such name")
+    for q in (2, 3):
+        c = from_stim("H 0\nCX 0 1", q)
+        assert PauliRun(c).count == (1 if q == 2 else 2)
+        assert string_through(c, draw_state(np.random.default_rng(1), 2, q)) is not None
+    with pytest.raises(ValueError, match="is not supported here"):
+        _backend.native_isa()
+
+
+def test_odd_sizes_and_arrays():
+    for make in (lambda: from_stim("H 0\nCX 0 1"), lambda: from_stim("H 0\nY 0\nCX 0 1"), lambda: Circuit(2, 2)):
+        c = make()
+        c.num_qudits = -1
+        with pytest.raises(ValueError, match="negative dimensions are not allowed"):
+            PauliRun(c)
+        c = make()
+        c.dimension = 2.0
+        assert string_through(c, np.zeros(2, np.uint8)) == 0
+    c = from_stim("H 0\nCX 0 1", 3)
+    start = np.array([[1, 2], [0, 1]], np.uint32)
+    odd = np.zeros(17, np.uint8)[1:].view(np.uint32).reshape(2, 2)
+    for through in (lambda s: string_through(c, s), PauliRun(c).run):
+        odd[:], even = start, start.copy()
+        assert not odd.flags.aligned and through(odd) == through(even)
+        assert np.array_equal(odd, even)
+
+
+def test_a_multiplication_at_q_2_goes_straight_through():
+    c = Circuit(2, 2)
+    for k in range(100):
+        c.add_gate("H", k % 2)
+        c.add_gate("MUL", 0, a=1)
+    bits = np.array([1, 2], np.uint8)
+    old = bits.copy()
+    phase = PauliRun(c).run(old)
+    assert held_core(c) is not None and string_through(c, bits) == phase and np.array_equal(bits, old)
