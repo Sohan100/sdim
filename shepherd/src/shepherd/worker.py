@@ -126,16 +126,17 @@ def sampler_dtype(compiled_decoder: Any) -> Any:
     return np.dtype(np.int64)
 
 
-def _get_compiled(strong_id: str, state: WorkerState | None = None) -> _Compiled:
+def _get_compiled(strong_id: str, state: WorkerState | None = None, by_passes: bool = True) -> _Compiled:
+    """The compiled task, which is kept. Without `by_passes` it is made anew, from the written-out model."""
     state = _state if state is None else state
-    if strong_id in state.compiled:
+    if by_passes and strong_id in state.compiled:
         state.compiled.move_to_end(strong_id)
         return state.compiled[strong_id]
     task = state.tasks[strong_id]
     decoder = _resolve_decoder(task.decoder, state)
     if isinstance(task.dem, _loop_task.LoopModel):
         # Neither of the two writes the passes out. The model is written out where one of them does not take it.
-        compiled_decoder = task.dem.decoder(decoder)
+        compiled_decoder = task.dem.decoder(decoder) if by_passes else None
         sampler = None if compiled_decoder is None else task.dem.sampler()
         if sampler is not None:
             compiled = _Compiled(sampler, compiled_decoder, np.zeros(0, dtype=np.int64), task.dimension, by_passes=True)
@@ -552,10 +553,20 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
         errors, discards = run_loop_batch(compiled, shots, state.tasks[strong_id].correction)
         return strong_id, AnonTaskStats(shots=shots, errors=errors, discards=discards,
                                         seconds=time.perf_counter() - start)
-    if compiled.by_passes:
-        errors = _loop_task.count_errors(compiled.sampler, compiled.decoder, shots)
-        return strong_id, AnonTaskStats(shots=shots, errors=errors, seconds=time.perf_counter() - start)
     totals = AnonTaskStats()
+    while compiled.by_passes:
+        done, errors = _loop_task.count_errors(compiled.sampler, compiled.decoder, shots - totals.shots)
+        totals = totals + AnonTaskStats(shots=done, errors=errors)
+        if totals.shots >= shots:
+            totals.seconds = time.perf_counter() - start
+            return strong_id, totals
+        # So many events are for the whole graph. From here on it goes as for a circuit without loops.
+        paused = time.perf_counter()
+        try:
+            compiled = _get_compiled(strong_id, state, by_passes=False)
+        except MemoryError:
+            compiled.decoder._whole_fails = True        # it only saves time
+        start += time.perf_counter() - paused
     while True:
         left = shots - totals.shots
         part = _counted_in_one_loop(compiled, left)

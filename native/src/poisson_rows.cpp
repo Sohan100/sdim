@@ -603,6 +603,11 @@ public:
         if (!drawn) throw std::runtime_error("a tile was drawn before its count tables were there");
     }
 
+    void draw_passes(const Passes& section, int64_t from, int64_t tiles, Isa isa, PassRows& rows) override {
+        if (!with_plan(true, [&](const auto& p) { return pass_events(p, section, from, tiles, rows, isa); }))
+            throw std::runtime_error("a tile was drawn before its count tables were there");
+    }
+
     int64_t blocks() const { return n_blocks_; }
 
     // The mean number of events of a shot.

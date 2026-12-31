@@ -16,8 +16,14 @@ from typing import Any
 
 import numpy as np
 
-# A batch is drawn and decoded in pieces of about so many events for each thread, whose rows take a few MiB.
-_EVENTS = 1 << 16
+# A thread draws and decodes about so many events at a time. The rows of more would leave the cache, which took up to a third
+# longer with 65,000 of them, and with 8,000 the calls cost up to a quarter more (d = 3 to 9, 2,000 and 20,000 rounds, 4 cores).
+_EVENTS = 20_000
+# Nor do their rows take more than so many bytes while they are drawn, a bit for each detector at q = 2. With four times as many a
+# batch took up to a third longer.
+_BYTES = 3 << 20
+# The pieces whose places in the stream are taken at a time.
+_PIECES = 1024
 # A loop of fewer passes than so many times those of the short model is written out, which takes no longer.
 _FEWEST = 4
 # A circuit of fewer operations than this goes the way without loops, before anything is loaded for the way by passes. Loading
@@ -133,16 +139,36 @@ def takes(decoder: Any, q: int) -> bool:
     return _takes(decoder, q) and not is_cacheable(decoder)
 
 
-def count_errors(sampler: Any, decoder: Any, shots: int) -> int:
-    """Draws `shots` shots, decodes them, and counts those with a wrong prediction. It holds the rows of a few of them at a time."""
+def count_errors(sampler: Any, decoder: Any, shots: int) -> tuple[int, int]:
+    """
+    Draws up to `shots` shots, decodes them, and returns how many it did and how many of them have a wrong prediction. It stops
+    before the last one where the whole graph would now decode them sooner. Each thread draws, decodes and counts a piece of the
+    shots at a time, so no rows are joined and none are held for longer than that.
+    """
+    from sdim.dem import _run_tasks
+
     from shepherd.decoders._sample_decode import _team
-    threads = _team()
-    step = max(1, int(threads * _EVENTS / max(sampler.events, 1.0)))
-    errors = done = 0
+    threads = _team() if decoder._releases else 1
+    events = max(sampler.events, 1.0)
+    # At least one piece for each thread, if they have something to do.
+    step = min(int(min(_EVENTS, max(_EVENTS / 4, shots * events / threads)) / events), _BYTES // max(1, sampler.row_bytes))
+    step = max(1, step)
+    done = errors = 0
     while done < shots:
-        now = min(step, shots - done)
-        *rows, observables = sampler.sample_sparse(now, threads)
-        predictions = decoder._decode_shots_sparse_threads(*rows, threads)
-        errors += int(np.count_nonzero((predictions != observables).any(axis=1)))
-        done += now
-    return errors
+        sizes = [min(step, shots - at) for at in range(done, min(shots, done + _PIECES * step), step)]
+        places, found = sampler.places(sizes), [None] * len(sizes)
+
+        def piece(i: int) -> None:
+            # Asked before the draw: shots that were drawn count, whatever they are.
+            if decoder._wants_whole():
+                return
+            *rows, observables = sampler.rows(places[i])
+            found[i] = int(np.count_nonzero((decoder._decode_piece(*rows) != observables).any(axis=1)))
+
+        _run_tasks(piece, len(sizes), threads)
+        counted = [(size, wrong) for size, wrong in zip(sizes, found) if wrong is not None]
+        done += sum(size for size, _ in counted)
+        errors += sum(wrong for _, wrong in counted)
+        if len(counted) < len(sizes):
+            break
+    return done, errors

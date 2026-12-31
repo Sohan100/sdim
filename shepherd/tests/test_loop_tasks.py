@@ -199,7 +199,7 @@ def test_the_law_of_the_shots(always, q):
         sampler, width = LoopSampler.of(model._folded, seed), written.num_detectors + written.num_observables
         rows = np.zeros((shots, width), dtype=np.int64)
         for lo in range(0, shots, 20_000):
-            offsets, detectors, values, obs = sampler.sample_sparse(20_000, split=1 + lo // 20_000)
+            offsets, detectors, values, obs = sampler.sample_sparse(20_000)
             shot = np.repeat(np.arange(20_000), np.diff(offsets))
             assert (np.diff(detectors)[np.diff(shot) == 0] > 0).all()
             assert values.min() > 0 and values.max() < q
@@ -240,12 +240,15 @@ def test_the_sections_are_the_lines_of_the_model(always):
 
 @native
 def test_shots_split_over_calls_and_threads(always):
-    """Calls go on where the last one ended, and threads that draw at once get rows of their own."""
+    """Calls go on where the last one ended, places can be drawn in any order, and threads that draw at once get rows of their own."""
     from sdim._loop_model import LoopSampler
     folded = _loop_task.model_of(random_circuit(1, 3, 2000))._folded
     a, b = LoopSampler.of(folded, 5), LoopSampler.of(folded, 5)
-    for shots, split in ((1, 1), (7, 4), (300, 3), (0, 1), (2, 8)):
-        x, y = a.sample_sparse(shots, split), b.sample_sparse(shots, split)
+    sizes = [1, 7, 300, 0, 2]
+    places = b.places(sizes)
+    later = [b.rows(place) for place in reversed(places)][::-1]
+    for shots, y in zip(sizes, later):
+        x = a.sample_sparse(shots)
         assert all(map(np.array_equal, x, y)) and len(x[0]) == shots + 1 and x[3].shape == (shots, 1)
     found = []
     threads = [threading.Thread(target=lambda: found.append(a.sample_sparse(50))) for _ in range(6)]
@@ -281,9 +284,8 @@ def test_counts_of_equal_events(always, monkeypatch, name, q):
             continue
         assert isinstance(compiled.decoder, _Folded) and task.__dict__.get("detector_error_model") is None
         flat = Decoder.create(name).compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
-        drawn, draw = [], type(compiled.sampler).sample_sparse
-        monkeypatch.setattr(type(compiled.sampler), "sample_sparse",
-                            lambda self, *a: drawn.append(draw(self, *a)) or drawn[-1])
+        drawn, draw = [], type(compiled.sampler).rows
+        monkeypatch.setattr(type(compiled.sampler), "rows", lambda self, *a: drawn.append(draw(self, *a)) or drawn[-1])
         monkeypatch.setattr(_loop_task, "_EVENTS", 100)
         _, stats = run_batch("it", 500, state)
         monkeypatch.undo()
@@ -293,6 +295,65 @@ def test_counts_of_equal_events(always, monkeypatch, name, q):
         monkeypatch.setattr(_loop_task, "_SMALLEST", 0)
         assert stats.shots == 500 == sum(len(rows[0]) - 1 for rows in drawn) and len(drawn) > 1
         assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
+
+
+@native
+@pytest.mark.parametrize("memory", (True, False))
+def test_from_many_events_on_the_whole_graph_decodes(always, monkeypatch, memory):
+    """
+    A batch that has so many events goes on with the written-out model in the middle, and so do the next ones. Where there is no
+    memory for it they stay with the short graph. Every shot is drawn once.
+    """
+    from shepherd.decoders import _sample_decode
+    circuit = random_circuit(7, 2, 200, equal=True)
+    task = Task(circuit, "pymatching")
+    state = state_of(task)
+    compiled = _get_compiled("it", state)
+    assert compiled.by_passes and isinstance(compiled.decoder, _Folded)
+    drawn, whole, draw, loop = [], [], type(compiled.sampler).rows, _sample_decode.count_errors
+    monkeypatch.setattr(type(compiled.sampler), "rows", lambda self, *a: drawn.append(draw(self, *a)) or drawn[-1])
+
+    def counted(*args, **settings):
+        found = loop(*args, **settings)
+        whole.extend([] if found is None else [found.shots])
+        return found
+
+    monkeypatch.setattr(_sample_decode, "count_errors", counted)
+    monkeypatch.setattr(_loop_task, "_EVENTS", 100)
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 1)
+    if not memory:
+        def none(self):
+            raise MemoryError
+        monkeypatch.setattr(LoopModel, "written", none)
+    shots = 20_000
+    _, stats = run_batch("it", shots, state)
+    first = sum(len(rows[0]) - 1 for rows in drawn)
+    assert stats.shots == shots and 0 <= stats.errors <= shots and stats.seconds > 0
+    assert _get_compiled("it", state).by_passes is not memory
+    if memory:
+        assert 0 < first < shots and sum(whole) <= shots - first
+        _, more = run_batch("it", 300, state)
+        assert more.shots == 300 and first == sum(len(rows[0]) - 1 for rows in drawn)
+    else:
+        assert first == shots and not whole
+        flat = Decoder.create("pymatching").compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
+        assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
+
+
+@native
+def test_detectors_outside_the_model_are_refused(always):
+    """The native call writes to the detectors that the sections name, so the sampler looks at them first."""
+    from sdim._loop_model import LoopSampler, _within
+    folded = _loop_task.model_of(random_circuit(1, 3, 100))._folded
+    detectors, observables, written, blocks, sections = folded._sections()
+    assert LoopSampler.of(folded) is not None
+    for i, (shift, model) in enumerate(sections):
+        passes, step = blocks[i // 2] if i % 2 else (1, 0)
+        last = shift + (passes - 1) * step
+        assert _within(model, written, shift, last, detectors)
+        if i == 1:
+            assert not _within(model, written, shift, last + detectors, detectors)
+            assert not _within(model, written, shift - detectors, last, detectors)
 
 
 @native

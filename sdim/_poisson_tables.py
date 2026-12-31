@@ -15,8 +15,8 @@ import numpy as np
 from ._poisson_rates import RATE_BITS, _choice_lists, choice_weights as choice_weights
 
 _WORD = 1 << 64
-# The largest mean of a count table, in events. A tile has at most 1024 shots. A mechanism without a table has a rate
-# of at most 53 ln 2 < 37. The probabilities of a table are multiples of 2**-1074, so 1 minus their sum is 0 or at
+# The largest mean of a count table, in events. A tile has at most 1024 shots, and one of sdim._loop_model, whose
+# models have no tables, 4096. A mechanism without a table has a rate of at most 53 ln 2 < 37. The probabilities of a table are multiples of 2**-1074, so 1 minus their sum is 0 or at
 # least 2**-1074, and its rate is at most 1074 ln 2 < 745.
 MAX_MEAN = 1 << 20
 

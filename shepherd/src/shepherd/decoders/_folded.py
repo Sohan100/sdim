@@ -605,6 +605,15 @@ class _Folded:
         """Whether a call with so many events is for the whole graph, where that gives the same predictions sooner."""
         return False
 
+    def _wants_whole(self) -> bool:
+        """Whether the next shots are for the whole graph, and there is memory for it as far as is known."""
+        return not self._whole_fails and self._whole_pays(0)
+
+    def _decode_piece(self, ptr, det, val) -> np.ndarray:
+        """The predictions of rows of sdim's own sampler, on the calling thread and on the short graph."""
+        self._whole_pays(int(ptr[-1]))          # counts the events
+        return self._decode(ptr, det, val)[0]
+
     def _parts(self, ptr, det, val, every: bool) -> tuple:
         """
         (out, whole, far, parts, counts): the predictions of what the kernel decodes, the shots that it

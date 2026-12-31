@@ -577,11 +577,15 @@ each pass is written into the hash from this one, with its numbers of detectors 
 texts do not go on like that, the model is written out for its id.
 
 **The sampler.** The lines come in sections: those before the loop, one pass of it, those behind it. Each section has a random
-stream of its own, and pass p of shot s is one more shot of the stream of the pass. The rows of all passes are added up mod q. Lines are drawn
+stream of its own, and pass p of shot s is one more shot of the stream of the pass. An event goes straight to the row of its shot, with its
+detectors moved by the pass, and is added up there mod q. A pass without an event is never looked at, so the time goes with the events. Lines are drawn
 independently in the written-out model too, so the law is the same. A task never had a seed, so no rows change that somebody could have asked for again.
+The stream has tiles of 4,096 shots, four times those of other samplers, because one pass has few events.
 
-**The loop.** `run_batch` draws and decodes some 65,000 events for each thread at a time and then forgets them. So a batch holds a few
-MiB whatever its number of shots is, plus the events of one shot where a single one has more.
+**The loop.** Each thread takes a piece of the batch of some 20,000 events, draws it, decodes it, counts its errors and forgets it. So a batch
+holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. The matching decoder
+makes the whole graph after 15 events for each of its edges, if that graph is not too large, because it decodes faster from there on.
+Then the task goes on as one without loops, with the sampler of the written-out model.
 
 **What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the

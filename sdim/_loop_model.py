@@ -10,9 +10,11 @@ from collections.abc import Iterator
 import numpy as np
 
 from . import _backend
-from ._dem_event_sampler import _rows_of
+from ._dem_event_sampler import _EventRows, _native_key, _rows_of
 from ._locks import CopiedLock, alone_under_lock
-from ._poisson_plan import MAX_PAIRS
+from ._model_store import ModelStore
+from ._poisson_plan import DEM_STREAM, MAX_PAIRS, MOST_TILE_SHOTS, row_bytes
+from ._poisson_rows import native_rows
 from .dem import _held_mechanisms
 
 # The pieces of the text have at least so many bytes.
@@ -99,10 +101,28 @@ def text_pieces(folded, block: int, short: int) -> Iterator[bytes] | None:
     return text()
 
 
+def _within(model, written: int, first: int, last: int, detectors: int) -> bool:
+    """Whether the lines have detectors below `detectors` in every pass, whose shifts are `first` to `last`. native.loop_rows needs it."""
+    held = _held_mechanisms(model)
+    targets = held.target if type(held) is ModelStore else np.array([t for m in held for g in m.generators for t in g], dtype=np.int64)
+    found = targets[targets < written]
+    return not found.size or min(first, last) + int(found.min()) >= 0 and max(first, last) + int(found.max()) < detectors
+
+
+def _long_tiles(model, seed):
+    """
+    `_rows_of` with the longest tiles, or None for a model with tables. A shot of the stream is one pass, which has few events, and
+    a tile costs something even without one. A batch took 2 to 14 % less than with tiles of 1,024 shots.
+    """
+    key = _native_key(seed)
+    made = None if key is None else native_rows(model, *key, DEM_STREAM, tile=MOST_TILE_SHOTS)
+    return None if made is None else _EventRows(model, seed, made=(key, made))
+
+
 class LoopSampler:
     """
     Shots of a `FoldedErrorModel` with the law of `folded.unroll()`, as sparse rows. A pass of lines is drawn for each pass of each
-    shot, so nothing here grows with the number of passes but the rows. They are not the rows that a sampler of the
+    shot, and only those with an event are read, so nothing here grows with the number of passes but the rows. They are not the rows that a sampler of the
     written-out model gives for the seed.
     """
 
@@ -116,38 +136,56 @@ class LoopSampler:
         self = cls.__new__(cls)
         self.num_detectors, self.num_observables, written, blocks, sections = found
         self.dimension = folded.dimension
+        self.row_bytes = row_bytes(self.num_detectors + self.num_observables, self.dimension)
         self._native, self._isa, self._lock = native, _backend.native_isa(), CopiedLock()
-        self._sections, self._blocks = [], 1
+        self._sections, self._tiles, self._blocks = [], [], 1
         self.events = 0.0           # the mean number of events of a shot
         seeds = np.random.SeedSequence(seed).spawn(len(sections))
         for i, ((shift, model), key) in enumerate(zip(sections, seeds)):
             passes, step = blocks[i // 2] if i % 2 else (1, 0)
             if not passes or not len(_held_mechanisms(model)):
                 continue
-            rows = _rows_of(model, key)
-            if rows is None or rows._rows is None:
+            rows = _long_tiles(model, key) or _rows_of(model, key)
+            if rows is None or rows._rows is None or not _within(model, written, shift, shift + (passes - 1) * step,
+                                                                 self.num_detectors):
                 return None
             self.events += passes * rows._rows.events
             self._sections.append((rows._rows, passes, shift, step, written))
+            self._tiles.append(rows.plan.shots)
             self._blocks = max(self._blocks, rows._rows.blocks)
         self._next = [0] * len(self._sections)
         return self
 
-    def sample_sparse(self, shots: int, split: int = 1) -> tuple:
-        """
-        (offsets, detectors, values, observables) of the next `shots` shots, in int64: the fired detectors of shot s and their
-        values at offsets[s] .. offsets[s + 1] - 1, and a row of observables for each shot. `split` threads draw them.
-        """
-        return alone_under_lock(self._lock, self._sample_sparse, shots, split)
+    def places(self, sizes: list[int]) -> list[tuple]:
+        """The next shots of the stream, sizes[i] of them in place i. `rows` draws those of a place, on any thread."""
+        return alone_under_lock(self._lock, self._places, sizes)
 
-    def _sample_sparse(self, shots: int, split: int) -> tuple:
-        nothing = np.zeros(0, dtype=np.int64)
+    def _places(self, sizes: list[int]) -> list[tuple]:
+        found, first = [], self._next
+        for shots in sizes:
+            # Whole tiles, so that no two places have one in common.
+            past = [at + -(-passes * shots // tile) * tile
+                    for at, (_, passes, *_), tile in zip(first, self._sections, self._tiles)]
+            if max(past, default=0) * self._blocks > MAX_PAIRS:
+                raise ValueError("the stream of this seed has no more shots")
+            found.append((shots, first))
+            first = past
+        self._next = first
+        return found
+
+    def rows(self, place: tuple) -> tuple:
+        """
+        (offsets, detectors, values, observables) of the shots of a place, in int64: the fired detectors of shot s and their
+        values at offsets[s] .. offsets[s + 1] - 1, and a row of observables for each shot.
+        """
+        shots, first = place
         if shots <= 0 or not self._sections:
-            shots = max(shots, 0)
+            shots, nothing = max(shots, 0), np.zeros(0, dtype=np.int64)
             return np.zeros(shots + 1, dtype=np.int64), nothing, nothing, np.zeros((shots, self.num_observables), dtype=np.int64)
-        parts = [(rows, first, *rest) for (rows, *rest), first in zip(self._sections, self._next)]
-        if max(first + passes * shots for _, first, passes, *_ in parts) * self._blocks > MAX_PAIRS:
-            raise ValueError("the stream of this seed has no more shots")
-        offsets, detectors, values, obs, after = self._native(parts, shots, self.num_observables, split, self._isa)
-        self._next = after
+        parts = [(rows, at, *rest) for (rows, *rest), at in zip(self._sections, first)]
+        offsets, detectors, values, obs = self._native(parts, shots, self.num_detectors, self.num_observables, self._isa)
         return offsets, detectors, values, obs.reshape(shots, self.num_observables)
+
+    def sample_sparse(self, shots: int) -> tuple:
+        """`rows` of the next `shots` shots."""
+        return self.rows(self.places([shots])[0])

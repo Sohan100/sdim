@@ -17,8 +17,8 @@ using namespace nb::literals;
 namespace sdim_native {
 namespace {
 
-// The most shots of a tile (sdim._poisson_plan.tile_shots).
-constexpr int64_t kMostTileShots = 1024;
+// The most shots of a tile (MOST_TILE_SHOTS of sdim._poisson_plan).
+constexpr int64_t kMostTileShots = 4096;
 
 // What sdim._poisson_build._row_rules and _plan_rules say about a model, and the key of its stream.
 struct RowRules {
