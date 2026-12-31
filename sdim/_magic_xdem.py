@@ -2981,6 +2981,8 @@ def _one_layout(model, flat) -> bool:
 @lru_cache(maxsize=None)
 def _short_compatible(make, version, medium=False):
     """Verify NumPy's binomial, hit and collision draws before fast seeded batches."""
+    if not medium:
+        return _small_compatible(make)
     # Each target below identifies exactly one source. A disagreement
     # anywhere in the initial draws or collision redraws changes its column.
     ptr, ix = np.arange(9, dtype=np.int64), np.arange(8, dtype=np.int64)
@@ -2990,34 +2992,63 @@ def _short_compatible(make, version, medium=False):
     draw = make(ptr, ix, zeros, empty, empty, zeros, empty, words, words, empty, 8)
     # Wider dense requests probe the live Generator separately. Compare
     # public NumPy operations only, including on older NumPy ABIs.
-    cases = ((3, 0), (1024, 2 ** 64 - 1))
-    if medium:
-        cases = ((1025, 2 ** 32),)
-    for n, seed in cases:
-        p = np.array([0., 1., .75 / n, .125 / n, 1. - .5 / n, 2. / n, min(8. / n, .5), 1. / n])
-        # Include a mixed BTPE, inversion and complement probe. Any
-        # incompatible NumPy stream keeps the original sampler for this build.
-        if n >= 1024:
-            p = np.array([.125, .5, .75 / n, .875, 1. - .5 / n, 8. / n, 0., 1.])
-        got = np.empty((n, 8 if medium else 1), dtype=np.uint8)
-        if medium:
-            if not draw._draw_dense(seed, p, got, "scalar"):
-                return False
-        elif not draw._draw_packed(seed, p, 8, got, np.empty((n, 0), dtype=np.uint8), "scalar"):
-            return False
-        rng = _GENERATOR(_PCG64(np.random.SeedSequence(seed, spawn_key=(0,))))
-        counts = rng.binomial(n, p)
-        shots = rng.integers(0, n, size=int(counts.sum()), dtype=np.int64)
-        lines = np.repeat(ptr[:-1], counts)
-        # The hits of each line in each shot. A line that hits a shot twice draws all its shots again.
-        hits = np.bincount(lines * n + shots, minlength=8 * n).reshape(8, n)
-        for i in np.flatnonzero(hits.max(axis=1) > 1).tolist():
-            hits[i] = 0
-            hits[i, rng.choice(n, size=counts[i], replace=False)] = 1
-        wanted = hits.T if medium else np.packbits(hits.astype(np.uint8), axis=0, bitorder="little")[0]
-        if not np.array_equal(wanted, got if medium else got[:, 0]):
-            return False
-    return True
+    n, seed = 1025, 2 ** 32
+    # Include a mixed BTPE, inversion and complement probe. Any
+    # incompatible NumPy stream keeps the original sampler for this build.
+    p = np.array([.125, .5, .75 / n, .875, 1. - .5 / n, 8. / n, 0., 1.])
+    got = np.empty((n, 8), dtype=np.uint8)
+    if not draw._draw_dense(seed, p, got, "scalar"):
+        return False
+    rng = _GENERATOR(_PCG64(np.random.SeedSequence(seed, spawn_key=(0,))))
+    counts = rng.binomial(n, p)
+    shots = rng.integers(0, n, size=int(counts.sum()), dtype=np.int64)
+    lines = np.repeat(ptr[:-1], counts)
+    # The hits of each line in each shot. A line that hits a shot twice draws all its shots again.
+    hits = np.bincount(lines * n + shots, minlength=8 * n).reshape(8, n)
+    for i in np.flatnonzero(hits.max(axis=1) > 1).tolist():
+        hits[i] = 0
+        hits[i, rng.choice(n, size=counts[i], replace=False)] = 1
+    return np.array_equal(hits.T, got)
+
+
+# The first small batch of a process waits for this check, so it is one draw of 70 shots whose
+# hits are compared in plain Python. Below 10,000 shots NumPy draws the same way for every number
+# of shots. The seed has two words. The rates reach 0 and 1, inversion, and BTPE on both sides of
+# 1/2, whose proposals fall into its triangle, its parallelogram and both tails. Some are refused.
+# Lines with several hits are left with and without a redraw. The number of hits is odd, so
+# the first redraw starts with the held half of a word.
+_SMALL_SEED = 12126978744158587866
+_SMALL_RATES = .01, .5, 0., .99, .08, .55, 1., .03
+
+
+def _small_compatible(make):
+    """The check of `_short_compatible` for batches of at most 1,024 shots."""
+    n, lines = 70, len(_SMALL_RATES)
+    p, ptr = np.array(_SMALL_RATES), np.arange(lines + 1, dtype=np.int64)
+    # Line i flips column i alone, so its hits are bit i of each row.
+    native = _native()
+    plan = getattr(native, "_xdem_short_plan", None)
+    if plan is not None and make is getattr(native, "_stock_xdem_shots", None):
+        draw = plan(p, ptr, ptr[:-1], None, b"", lines, 0, 0)
+    else:
+        empty, zeros, words = ptr[:0], np.zeros_like(ptr), np.empty((0, 1), dtype=np.uint64)
+        draw = make(ptr, ptr[:-1], zeros, empty, empty, zeros, empty, words, words, empty, lines)
+    got = np.empty((n, 1), dtype=np.uint8)
+    if not draw._draw_packed(_SMALL_SEED, p, lines, got, got[:, :0], "scalar"):
+        return False
+    rng = _GENERATOR(_PCG64(np.random.SeedSequence(_SMALL_SEED, spawn_key=(0,))))
+    counts = rng.binomial(n, p).tolist()
+    shots = rng.integers(0, n, size=sum(counts), dtype=np.int64).tolist()
+    rows, end = bytearray(n), 0
+    for i, count in enumerate(counts):
+        hits = shots[end:end + count]
+        end += count
+        # A line that hits a shot twice draws all its shots again.
+        if len(set(hits)) < count:
+            hits = rng.choice(n, size=count, replace=False).tolist()
+        for shot in hits:
+            rows[shot] |= 1 << i
+    return got.tobytes() == rows
 
 
 class _FreshPair(tuple):
