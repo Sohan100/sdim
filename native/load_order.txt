@@ -1,23 +1,38 @@
 # The functions of the extension that a new process runs in its first calls, in the order they get in the file.
 # load_order.cmake puts them next to each other. A name that no function has any more does nothing.
+#
+# A line with @ names the place of the lines after it. The functions of @circuit and @shot lie between functions that
+# run while the extension loads. Loading then maps their pages too, 64 KiB at a time, and the first circuit and the
+# first shot don't wait for that, about 10 us for each 64 KiB. Each of the two places should stay
+# below 64 KiB, or a part of it lies next to nothing that loading runs.
+
+@circuit
 
 # While the extension loads
 best_isa  decide_x86  sdim_numpy_before_2_1  supported_isas  x86_bmi_kernel  x86_words
 
-# Most of the first calls below
-append  configure_store  drop_list  drop_table  emit  equal  find_slots  Found::~Found  guarded  indices_repeat
-instruction_int64  int64_list  intern_names  isa_from_name  isa_name  isa_supported  keep
-numpy_out_detail::Numpy::load_api  on_dict_event  plain_type_check  pristine_copy  qudit_values  retire  scan_rows
-store_append  store_configure  StoreView::read  StoreWriter::call  StoreWriter::grow  StoreWriter::grow_slowly
-StoreWriter::head  StoreWriter::param  StoreWriter::put  StoreWriter::ready
+# A circuit, and most of the first calls below
+append  configure_store  drop_list  drop_table  emit  equal  find_slots  Found::~Found  guarded  instruction_int64
+int64_list  intern_names  isa_from_name  isa_name  isa_supported  keep  numpy_out_detail::Numpy::load_api  on_dict_event
+plain_type_check  pristine_copy  qudit_values  retire  store_append  store_configure  StoreView::read  StoreWriter::call
+StoreWriter::grow  StoreWriter::grow_slowly  StoreWriter::head  StoreWriter::param  StoreWriter::put  StoreWriter::ready
+
+@shot
+
+# One shot without noise
+check_store  column_liveness  column_shot  Columns::between  Columns::find_candidates  flat_column_shot  flat_ops
+flat_store_shot  FlatOps::read  FlatRecords::row  has_fast_pext  numpy_copy  numpy_wrap  residue_shot  row_of
+stock_getrandbits  store_has_gate
+
+@rest
 
 # An error model from a circuit
 BackwardSweep::add  block_columns  dem_compile_store  dem_from_blocks  dem_mechanisms  dem_prep_core  dem_responses_core
-DemResponses::~DemResponses  dict_get  exact_int  flat_columns  key  mechanisms_core  merge_pair_exact  model_columns
-model_columns_of_rows  ModelColumns::ModelColumns  noise_rows_core  numpy_array  numpy_out_detail::Numpy::ok
-numpy_vector  only_text  plain_params  plain_rows  probe_layout_ok  row_params  rows_of  scale_rank_one  slot_dict
-source_start  split_noise_core  store_arrays  store_ir_core  store_params_list  store_terms_core  StoreTerms::StoreTerms
-StoreTerms::~StoreTerms  trim_vectors
+DemResponses::~DemResponses  dict_get  exact_int  flat_columns  indices_repeat  key  mechanisms_core  merge_pair_exact
+model_columns  model_columns_of_rows  ModelColumns::ModelColumns  noise_rows_core  numpy_array
+numpy_out_detail::Numpy::ok  numpy_vector  only_text  plain_params  plain_rows  probe_layout_ok  row_params  rows_of
+scale_rank_one  scan_rows  slot_dict  source_start  split_noise_core  store_arrays  store_ir_core  store_params_list
+store_terms_core  StoreTerms::StoreTerms  StoreTerms::~StoreTerms  trim_vectors
 
 # A sample of an error model
 add_lines  checked_isa  close_rate  cut_group  draw_few_rows  draw_with  event_rows_of_model  EventRows::sample_new
@@ -27,10 +42,6 @@ Model::read  Model::rows_of  numpy_out_detail::Numpy::empty  plan_arrays  plan_o
 PlanParts::fixed  PlanParts::PlanParts  PlanParts::sources  PlanParts::write_cells  PlanParts::write_entries
 PlanParts::~PlanParts  Probabilities::index  quick_count  quotient  residue_bytes  seed_stream_key  widen_rows
 write_residues
-
-# One shot without noise
-column_liveness  column_shot  Columns::between  Columns::find_candidates  flat_column_shot  flat_ops  flat_store_shot
-FlatOps::read  FlatRecords::row  has_fast_pext  numpy_copy  numpy_wrap  residue_shot  row_of  stock_getrandbits
 
 # Detectors
 FrameForward::prepare  FrameForward::read_plain  new_small_frame  read_store  SmallCalls::draw  SmallCalls::first
