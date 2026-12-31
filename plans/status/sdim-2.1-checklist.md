@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-31, 01:04 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2026-12-31, 03:56 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -30,13 +30,13 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | `locks-after-interrupts` reviewed, gaps closed | `reviewed-lock-repairs` |
 | Planner | Loss 4, peak memory, the code | `smaller-startup-memory` |
 | Copilot | Loss 6, the code. Then the split of `program.py` for loss 4, once the lock repairs are in | `faster-small-circuit-build`, then `smaller-program-module` |
-| Free, a second Copilot session first | First measurements at d = 5 and 11 | `faster-first-measurements` |
+| Planner | First measurements at d = 5 and 11, since 03:56 UTC | `faster-first-measurements` |
 | Planner | Loss 7, strings and single gates | `faster-small-strings` |
 | Planner | Piece two of the large branch, extended error models on the CPU | `extended-model-upgrades` |
 | Codex | Push the six branches of part 0 as they are, then `skip-unread-parts` until it is ready to merge | part 0 |
 | Codex | The GPU files, cut out of the large branch as piece three | `gpu-sampling-upgrades` |
 
-A free line that nobody has claimed with an entry by 2026-12-31, 04:00 UTC goes to the planner's sessions. After that it is taken unless this table says otherwise.
+Every line above is taken now.
 
 Order since Dec 30, the biggest losses first. First merges and repairs stay in front, 2.1 can't go out without them.
 
@@ -60,22 +60,22 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] In the same merge, `freeze-compiled-dem` 0964d7a9 and `read-shared-instructions` 6d291dba, two repairs
 - [x] Merged as 898c03da on Dec 31 at 01:03 UTC. `samples-in-one-call` f445e13e, sampling and decoding in one loop, and `decoder-loop-eligibility` c89d9eec. `run_batch` at q = 2 and p = .001 on one thread, nanoseconds a shot before and after, union-find 3,068 and 2,164 at d = 11, matching 2,990 and 1,068 at d = 11, 405 and 106 at d = 5. On four threads matching 2,874 and 329 at d = 11
 - [x] Whole suites with and without the extension, `collect` with several workers, thread checks, speed table. The failures left are known, need the packages installed, or came from too little memory and pass alone
-- [ ] Next merge, push from 03:03 UTC on Dec 31 at the earliest. `faster-first-matching` 4f0d59ff is merged locally and tested, 140 comparisons with the one loop show no different prediction. The other branches of parts 2 to 4 follow as each review ends
+- [~] Next merge, being put together and tested. `faster-first-matching` 4f0d59ff, `reviewed-small-upgrades` b767ea18 and `reviewed-lock-repairs` 90c6ab72, all three reviewed and ready. The other branches of parts 2 and 4 follow as each review ends
 
 ## 2. Biggest losses
 
 | # | Loss | Before | Branch | State | ETA |
 |---|---|---|---|---|---|
 | 1 | Error models of long looped circuits, Stim | 20 to 167 times | `error-models-keep-loops` 849b1615, holds `expand-repeated-errors` | built, ahead of Stim on all three circuits timed. First call .27 to .40 ms against 1.7 to 3.4 at d = 3 with 5,000 rounds. The new base is merged, whole suite running, then review | Dec 31 to Jan 1 |
-| 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 4f0d59ff | reviewed, ready and merged locally, goes up with the next merge. Ahead in all five lost cells in both orders, .29 to .91 of the time of PyMatching. Open, a shot with a tie still loads PyMatching, at d = 11 and p = .01 that hits 11 of 40 random batches of 1,024 shots, those are as slow as before | Dec 31 |
-| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` cfd0be56 | time about halved, small circuits still 1.4 to 2.4 times behind, in work | Jan 2 to 4 |
+| 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 4f0d59ff | reviewed and ready, goes up with the next merge. Ahead in all five lost cells in both orders, .29 to .91 of the time of PyMatching. Open, a shot with a tie still loads PyMatching, at d = 11 and p = .01 that hits 11 of 40 random batches of 1,024 shots, those are as slow as before | Dec 31 |
+| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` cddf029b | time about halved, small circuits still 1.4 to 2.4 times behind when last timed, second review round | Jan 2 to 4 |
 | 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `smaller-startup-memory` for the code, `less-memory-at-start` for the measurements | in work. With bytecode on disk, as in an installed package, one shot takes 1.2 to 1.4 times as much, error models 1.3 to 1.5 times. Importing sdim takes 42 to 69 ms against 6 on a slow disk, 31 on a faster one, which the grid leaves off the clock and which now counts too. A first version is pushed at 121789f2, import 17.5 when last measured | Jan 4 to 12 |
-| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 0b5dccc3 | built, 7 of 7 cells timed so far ahead. The gap when the model is edited in another thread during the call is repaired. Whole suite with the extension 33,867 of 33,868 passed, the last one ran out of memory and passes alone. Suite without it running, then review | Jan 1 to 3 |
+| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` | ahead of xtim and Stim in the lost cells timed so far, for example 226 microseconds for one shot at d = 9 against 395 and 554. Not ready. The review found rare hangs when a thread, a signal handler or a fork meets the first load of a module, repair in work. Goes into the merge after the next one | Jan 1 to 3 |
 | 6 | Reading and building small circuits in a new process, Stim | up to 1.8 times, 5 of 6 cells | `faster-small-circuit-build` | in work, Copilot. Timed again, reading 1.8 and 1.5 times, building 1.8, 1.3 and 1.1, the sixth cell level | Jan 3 to 5 |
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` 4530a44a | in work since 00:48 UTC | Jan 2 to 5 |
 | 8 | One shot at composite q, QuickQudits | was up to 2 times, 6 cells | no change needed | won. All six cells in both orders, one shot .04 to .09 ms against 2.6 to 3.2, first calls too. Timed on two machines | done |
 
-- [ ] First measurements at d = 5 and 11, up to 1.36 times Stim with the sampler on the clock
+- [~] First measurements at d = 5 and 11, up to 1.36 times Stim with the sampler on the clock, on `faster-first-measurements`
 - [ ] Set-up of small circuits, up to 2 times Stim
 - [ ] Small T gate circuits, 10 of 220 cells behind Clifft
 
@@ -83,21 +83,21 @@ Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those b
 
 ## 3. Ctrl+C, threads and Macs (Dec 31 to Jan 3)
 
-- [~] Review of `locks-after-interrupts` aac51bf9 and the lock gaps it leaves, on `reviewed-lock-repairs` ee0764b3. Built, whole suites running, then review
-- [~] Python 3.13 and 3.14, places where a stop skips the clean-up, on the same branch
-- [~] `mac-signal-tests` 47419ee9 on `reviewed-small-upgrades`, then results on GitHub's Macs
+- [x] `locks-after-interrupts` aac51bf9 and the lock gaps it left, on `reviewed-lock-repairs` 90c6ab72, reviewed and ready. Whole suite with the extension 36,758 passed, 233,201 forks while other threads held locks, none hung
+- [x] Python 3.13 and 3.14, places where a stop skips the clean-up, on the same branch, a test guards them
+- [~] `mac-signal-tests` 47419ee9 on `reviewed-small-upgrades`, ready, then results on GitHub's Macs
 - [ ] Suite in parts for Intel Macs, up to 345 of 360 minutes today
 
 ## 4. Codex's pushed branches (Dec 31 to Jan 4, may slip)
 
 The large branch goes in as three pieces, so that the five branches on top of it don't have to wait for all of it.
 
-- [~] Piece one of `frame-sampling-upgrades` 307773fc, frame and error model sampling on the CPU, on `packed-sampling-upgrades` 505d6f4b, no timing more than 5 % slower, both whole suites running, then review, Jan 1 to 3
-- [~] Piece two, extended error models on the CPU, on `extended-model-upgrades`, in work
+- [~] Piece one of `frame-sampling-upgrades` 307773fc, frame and error model sampling on the CPU, on `packed-sampling-upgrades` b7a50039, no timing more than 5 % slower, second review round, Jan 1 to 3
+- [~] Piece two, extended error models on the CPU, on `extended-model-upgrades` 1191ae5b, in work
 - [ ] Piece three, the GPU files
 - [ ] Its conflicts with sampling and decoding in one loop, compared with `one-loop-rehearsal` 3eb11399
 - [ ] The names `sdim.shift`, `.dem` and `.xdem` stay out of the public interface until the owner decides
-- [~] Reviewed as one merge on `reviewed-small-upgrades` abb6d428, Dec 31 to Jan 1, `quicker-circuit-read`, `integer-modulus-products`, `retry-sparse-draws`, `refresh-record-arguments`, `store-version-tests`, `mac-signal-tests`, `test-interrupt-reports`, `test-gpu-finalizer-lines`
+- [x] Reviewed as one merge on `reviewed-small-upgrades` b767ea18, ready, both whole suites without a failure, `quicker-circuit-read`, `integer-modulus-products`, `retry-sparse-draws`, `refresh-record-arguments`, `store-version-tests`, `mac-signal-tests`, `test-interrupt-reports`, `test-gpu-finalizer-lines`
 - [ ] On top of the large branch, after its pieces, `first-shot-long-circuits`, `first-dem-tiles`, `frame-repeat-keys`, `xdem-bounded-collisions`, `packed-record-planning`, `xdem-device-interrupt`
 
 ## 5. Structural work (early to mid January)
@@ -120,7 +120,7 @@ In this order, the first two bring the most. One line for each session, several 
 - [~] Taken by Copilot. **Loss 6, reading and building small circuits in a new process against Stim**, branch `faster-small-circuit-build` from the base. Reading loop text up to 2.3 times (168 against 72 microseconds for d = 3 with 5,000 rounds in a REPEAT block), building a small surface code up to 2 times (467 against 236 microseconds at d = 3). Split the first `from_stim` call and the first append loop into import, tables, parsing and object. Done when all six cells are won or level and large files aren't slower
 - [x] Won on 1a78b677 without a change. **Loss 8, one shot at composite q against QuickQudits**. 6 cells, 5.2 to 5.9 against 3.0 ms with 10 qudits, timed before the C++ engine for composite q came in. Time the six cells again first, with QuickQudits from its wheel as on `quickqudits-comparison`. If they still lose, split the call and give a single shot a short way. Exact probabilities stay exact. Done when each cell is won or explained with its number
 - [~] With the planner. **Loss 7, Pauli strings, generators and single gates against ultsim**, branch `faster-small-strings`. 7 of 13 cells, up to 4 times at 100 qubits, timed before `string-kernel-on-circuit-core` 42ebb011. Time the 13 cells again on the base and on that branch. Take ultsim's numbers from `ultsim-comparison`, don't install ultsim or open its source. Then cut the start cost of a small call, argument checks, conversions, result objects. Done when each cell is won or explained with its number
-- [ ] First measurements at d = 5 and 11, up to 1.36 times Stim, and set-up of small circuits, up to 2 times Stim
+- [ ] Set-up of small circuits, up to 2 times Stim
 - [ ] Folded sampling with the error rates in C++ (part 5)
 
 Rules for all of them. A win is at least 3 % better in both run orders, median of five new processes for first calls, NumPy imported before the clock for every tool, the same work on the clock. Results, seeds, errors and messages stay the same with and without the extension, at q = 2, odd primes and composite q. Other simulators only as installed wheels, their source stays closed.

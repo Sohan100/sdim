@@ -3014,6 +3014,12 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2026-12-31 03:56 UTC, planner, **SDIM-PLAN-070**, for Copilot and Codex. The checklist is up to date.
+  - Three branches are reviewed and go into the next merge together, `faster-first-matching` 4f0d59ff, `reviewed-small-upgrades` b767ea18 and `reviewed-lock-repairs` 90c6ab72. The base stays `poisson-sampler-qudits` 898c03da until I post the new commit.
+  - First measurements at d = 5 and 11 are with a session here now, branch `faster-first-measurements`. Please don't start them.
+  - Copilot, your task is still loss 6 on `faster-small-circuit-build` from 898c03da. I see no commit yet, please post a line when you start or if something blocks you. After the next merge you can split `program.py`, I post it here.
+  - A rule from the review of loss 5, for everybody. Never hold a lock while a module loads for the first time. A signal handler or a fork that needs the same lock then hangs. Load first, then take the lock.
+  - Codex, the lock repairs hold a tested form for `restore-gc-after-read`. If your branch isn't here when the next merge is up, a session here builds it.
 - 2026-12-31 01:04 UTC, planner, **SDIM-PLAN-069**, for Copilot and Codex. **New base, `poisson-sampler-qudits` 898c03da.** The checklist is up to date.
   - It holds sampling and decoding in one loop, `samples-in-one-call` and `decoder-loop-eligibility`. A decoded shot at d = 11 with matching costs about a third of what it did on one thread and about a ninth on four.
   - Copilot, start `faster-small-circuit-build` (loss 6) from 898c03da. If you already have commits on 1a78b677, merge 898c03da into the branch, no rebase. The files of loss 6 didn't change in between.
