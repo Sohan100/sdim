@@ -1,5 +1,6 @@
 // The rows of the event sampler at q = 2 in the layout of a sample: detectors and observables apart, as values of 1, 2,
 // 4 or 8 bytes or as packed bits. They are written straight from the bits of a tile.
+#include "first_call_place.hpp"
 #include "poisson_rows.hpp"
 
 #include <algorithm>
@@ -155,7 +156,7 @@ int64_t rows_with_room(int64_t stride, int64_t n, int64_t begin, int64_t width, 
 #define SDIM_PO_SHORT(name, target, bytes, store)                                                              \
     template <class T>                                                                                         \
     SDIM_PO_TARGET(target)                                                                                     \
-    int64_t name(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, T* out) {       \
+    SDIM_FIRST_CALL int64_t name(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, T* out) { \
         constexpr int64_t kValues = bytes / static_cast<int64_t>(sizeof(T));                                   \
         const int64_t most = rows_with_room<T>(stride, n, begin, width, kValues);                              \
         const uint8_t* row = rows + (begin >> 3);                                                              \
@@ -217,7 +218,7 @@ int64_t aligned_rows_avx2(const uint8_t* rows, int64_t stride, int64_t n, int64_
 // Vectors of 32 bytes. With `stream` the whole vectors go around the caches.
 template <class T>
 SDIM_PO_TARGET("avx2")
-void spread_avx2(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T* out, bool stream) {
+SDIM_FIRST_CALL void spread_avx2(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T* out, bool stream) {
     constexpr int64_t kValues = 32 / static_cast<int64_t>(sizeof(T));
     int64_t c = 0;
     const auto one_by_one = [&](int64_t end) {
@@ -281,7 +282,7 @@ void stream_bits_avx2(const uint8_t* rows, int64_t stride, int64_t n, int64_t be
 // Vectors of 64 bytes, and masked ones at the ends.
 template <class T>
 SDIM_PO_TARGET(SDIM_PO_512)
-void spread_avx512(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T* out, bool stream) {
+SDIM_FIRST_CALL void spread_avx512(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T* out, bool stream) {
     constexpr int64_t kValues = 64 / static_cast<int64_t>(sizeof(T));
     const auto past = static_cast<int64_t>(reinterpret_cast<uintptr_t>(out) & 63);
     const int64_t head = std::min(n, ((64 - past) & 63) / static_cast<int64_t>(sizeof(T)));
@@ -360,7 +361,7 @@ SDIM_PO_STREAM(stream_avx512, SDIM_PO_512, 64, __m512i, _mm512_load_si512, _mm51
 #endif
 
 template <class T>
-void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, uint8_t* out,
+SDIM_FIRST_CALL void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, uint8_t* out,
                  Write how, Isa isa) {
     auto spread = how == Write::ones ? &spread_ones<T> : &spread_plain<T>;
     bool stream = how == Write::stream || how == Write::clear;
@@ -447,7 +448,7 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
 
 }  // namespace
 
-void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, int item,
+SDIM_FIRST_CALL void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, int item,
                    uint8_t* out, Write how, Isa isa) {
     if (width == 0) {
         return;
