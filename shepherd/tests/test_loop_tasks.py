@@ -49,6 +49,7 @@ def always(monkeypatch):
     monkeypatch.setattr(_loop_task, "_FEWEST", 1)
     monkeypatch.setattr(_loop_task, "_SMALLEST", 0)
     monkeypatch.setattr(_loop_task, "_TINY", 0)
+    monkeypatch.setattr(_loop_task, "_MOST_LEFT", 1)
 
 
 def id_before(task: Task) -> str:
@@ -155,11 +156,31 @@ def characters(model, probes: list[dict]) -> np.ndarray:
             if m.table is None:
                 mean *= 1.0 if not any(sums) else 1.0 - m.probability
             else:
-                each = np.exp(2j * np.pi * (np.asarray(m.table.rows) @ sums) / q)
+                each = np.exp(2j * np.pi * (np.asarray(m.table.coefficients) @ sums) / q)
                 p = m.table.probabilities
                 mean *= 1 - p.sum() + (p * each).sum()
         out.append(mean)
     return np.array(out)
+
+
+def table_circuit(q: int, passes: int, loops: int = 1) -> Circuit:
+    """Two data qudits and a check with an N1 channel given by a table, in one loop or in several equal ones."""
+    head, body, tail = Circuit(3, q), Circuit(3, q), Circuit(3, q)
+    body.add_gate("N1", 0, pauli_probs={(1, 0): 0.02, (q - 1, 1): 0.01})
+    body.add_gate("N1", 1, prob=0.01)
+    for circuit in (head, body, tail):
+        circuit.add_gate("CNOT", 0, 2)
+        circuit.add_gate("CNOT_INV", 1, 2)
+        circuit.add_gate("M", 2)
+        circuit.add_gate("RESET", 2)
+    for circuit in (body, tail):
+        circuit.add_gate("DETECTOR", expr=f"rec[-1] + {q - 1}*rec[-2]")
+    tail.add_gate("M", 0)
+    tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    out = head
+    for _ in range(loops):
+        out = out + body * passes + tail
+    return out
 
 
 @native
@@ -170,8 +191,8 @@ def test_the_law_of_the_shots(always, q):
     errors for some 5,000 numbers.
     """
     shots = 60_000
-    for seed in (2, 3, 8):
-        circuit = random_circuit(seed, q, 40)
+    for seed in (2, 3, 8, None):
+        circuit = table_circuit(q, 40) if seed is None else random_circuit(seed, q, 40)
         model, written = _loop_task.model_of(circuit), DetectorErrorModel.from_circuit(circuit)
         assert isinstance(model, LoopModel)
         assert (model.num_detectors, model.num_observables) == (written.num_detectors, written.num_observables)
@@ -185,7 +206,8 @@ def test_the_law_of_the_shots(always, q):
             assert values.min() > 0 and values.max() < q
             rows[lo + shot, detectors] = values
             rows[lo:lo + 20_000, written.num_detectors:] = obs
-        rng = random.Random(seed)
+        assert seed is not None or any(m.table is not None for m in written.mechanisms)
+        rng = random.Random(seed or 0)
         probes = [{t: 1} for t in range(width)]
         probes += [{t: rng.randrange(1, q), t + k: rng.randrange(1, q)} for k in (1, 2, 3, 5) for t in range(width - k)]
         probes += [{rng.randrange(width): 1, rng.randrange(width): 1} for _ in range(100)]
@@ -381,6 +403,29 @@ def test_pickles(always):
         made = pickle.loads(data)
         assert isinstance(made.__dict__["detector_error_model"], DetectorErrorModel) and "_loops" not in made.__dict__
         assert Task(made.circuit, "union_find", {"p": 1}).strong_id() == name
+
+
+class OwnModel(Task):
+    """A task whose model does not come from its circuit alone."""
+
+    def dem(self):
+        return DetectorErrorModel.from_circuit(random_circuit(6, 2, 30))
+
+
+def test_a_task_with_its_own_way_to_a_model():
+    task = OwnModel(random_circuit(6, 2, 4000), "union_find")
+    assert task.strong_id() == Task(random_circuit(6, 2, 30), "union_find").strong_id()
+    assert str(_worker_task("it", task, {}).dem) == str(task.dem())
+
+
+@native
+def test_several_long_loops():
+    """Only one loop is kept, so a model that would mostly be written out anyway is written out."""
+    assert isinstance(_loop_task.model_of(table_circuit(2, 9000)), LoopModel)
+    assert type(_loop_task.model_of(table_circuit(2, 9000, 2))) is DetectorErrorModel
+    for loops in (1, 2, 4):
+        task = Task(table_circuit(3, 3000, loops), "union_find")
+        assert task.strong_id() == id_before(task)
 
 
 def test_an_older_sdim(always, monkeypatch):

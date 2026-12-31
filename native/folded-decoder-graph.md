@@ -534,10 +534,16 @@ want the one that it takes on the whole graph. The edges around a detector have 
 short graph. So the question is which of the other events can change the choice.
 
 All regions of PyMatching grow at the same speed, and a region that gets to the boundary is matched there. So a region
-never reaches further from an event than that event is away from the boundary. Two events a and b whose distance is longer than
-their two distances to the boundary together have regions that never meet. We take the events of the tie, add each event
-that can meet one of them, then those that can meet these, and so on. What PyMatching does with this set does
-not depend on the other events.
+never gets further from an event than that event is away from the boundary. We call the detectors within that distance the reach
+of the event. A region looks at the detectors that it covers and at the other ends of their edges. So two events have nothing to do
+with each other when no detector is in both reaches and no edge goes from one reach to the other. We take the events of the tie, add
+each event that has something to do with one of them, then those for these, and so on. What PyMatching does with this set does not
+depend on the other events.
+
+The length of the edge between two reaches does not matter. It is not enough that the regions can't meet on it, which was our first
+rule. On a line with events at detectors 0 and 2, distances 3 and 5 to the boundary and 9 between them, the regions never meet. Still
+PyMatching takes another correction for the event at 2 when the one at 0 is there. Such edges are common where rates differ by much from one
+qudit to the next. With equal rates we did not find any.
 
 `tie_events` in `native/src/tie_events.cpp` finds the set with one search on the short graph. It starts at the events of
 the tie, each with its distance to the boundary as what it has left, and goes on while a detector could still be met. The search
@@ -548,14 +554,16 @@ clusters. Where the set has more events than the tie, the kernel decodes the res
 This needs a path to the boundary for every detector, and one that is shorter than the limit of PyMatching's clock. On other
 models a tie takes the whole graph, as before.
 
-We checked it as follows:
+We checked the predictions against those of the whole graph on sampled shots and on clumps of events at the start, at the end and between:
 
-- On the whole graph alone we cut 80,000 shots of four codes into groups of events with a gap of at least 5 passes, and decoded each group
-  by itself. The sum was the prediction of the whole shot every time. With gaps of 3 and 4 passes 34 shots differed.
-- We put clumps of events at the start, at the end and between, on surface and repetition codes and on random looped
-  circuits. About 25,000 shots had a tie, and all predictions were those of the whole graph. All ties that still went to the
-  whole graph were on random circuits with dense clumps.
-- A test compares the search with the steps written out, on random graphs.
+| circuits | shots with a tie | different |
+| :-- | --: | --: |
+| repetition codes with 2 or 3 rates that differ by a factor of 2 to 1,000, one per qudit | 346,900 | 0 |
+| Stim's rotated, unrotated and repetition memory, d = 3 and 5, rates drawn for each kind of noise | 6,181 | 0 |
+| surface and repetition codes with equal rates, and random looped circuits | 12,227 | 0 |
+
+About 5 % of the ties of the first row still went to the whole graph. A test compares the search with the steps
+written out, on random graphs, and another one has the line above in a code.
 
 ### From a task
 
@@ -577,35 +585,38 @@ MiB whatever its number of shots is, plus the events of one shot where a single 
 
 **What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the
-decoder cache, and loops of fewer than about 48 passes. The predictions, the ids and the messages are the same on both ways.
+decoder cache, and loops of fewer than about 48 passes or 5,000 detectors. So do circuits that sdim does not keep as an object, such as those
+with labels at their detectors, or with rates that are NumPy numbers and not Python floats. Only one loop is kept. Where the others
+would leave more than 30 % of the detectors, the model is written out too, from the walk that is there already. That takes half of the time
+from before. The predictions, the ids and the messages are the same on both ways.
 
 <!-- task table -->
 Times in ms from `Task(circuit, decoder)` to the end of the first `run_batch` of 1,000 shots, and the growth of the peak memory in MiB. Each
 number is the median of new processes, five of them and three at 100,000 rounds, with the order of the tools turned round each time, at p = 0.001 on 4
 cores. NumPy was loaded before the clock, and PyMatching too wherever it decodes. The circuits at q = 2 are Stim's own memory circuits.
 Stim makes its error model and its samples from the same circuit there, and PyMatching decodes bit-packed rows. "Set-up" is without the id. At
-d = 5 and 100,000 rounds the way before needs more memory than this machine has.
+d = 5 and 100,000 rounds the way before needs more memory than this machine has, and Stim ran once.
 
 | code | q | rounds | decoder | before | after | Stim + PyMatching | id after | set-up after | batch after | MiB before | after | Stim + PyMatching |
 | :-- | --: | --: | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| surface 3 | 2 | 100 | union-find | 10.8 | 8.3 | 12.3 | 4.4 | 1.9 | 2.1 | 7.0 | 3.9 | 2.3 |
-| surface 3 | 2 | 100 | matching | 16.8 | 12.4 | 12.3 | 5.2 | 3.3 | 3.7 | 9.3 | 6.4 | 2.3 |
-| surface 3 | 3 | 100 | union-find | 11.7 | 8.5 | - | 3.7 | 1.9 | 2.8 | 7.7 | 4.7 | - |
-| surface 5 | 2 | 100 | union-find | 27.2 | 21.9 | 44.2 | 11.8 | 4.7 | 5.5 | 17.3 | 9.7 | 7.6 |
-| surface 5 | 2 | 100 | matching | 38.5 | 29.9 | 44.2 | 12.9 | 5.5 | 11.5 | 25.0 | 16.9 | 7.6 |
-| surface 5 | 3 | 100 | union-find | 33.1 | 26.6 | - | 13.2 | 5.2 | 8.5 | 20.9 | 11.0 | - |
-| repetition 9 | 2 | 100 | union-find | 7.7 | 5.9 | 6.2 | 3.5 | 1.4 | 1.0 | 5.1 | 3.4 | 2.0 |
-| repetition 9 | 2 | 100 | matching | 13.9 | 11.7 | 6.2 | 4.7 | 3.1 | 3.9 | 7.6 | 5.6 | 2.0 |
-| repetition 9 | 3 | 100 | union-find | 8.0 | 6.3 | - | 3.1 | 1.4 | 1.6 | 6.1 | 4.0 | - |
-| surface 3 | 2 | 1,000 | union-find | 92.4 | 41.6 | 95.0 | 12.7 | 11.7 | 14.6 | 56.0 | 11.7 | 18.8 |
-| surface 3 | 2 | 1,000 | matching | 146 | 74.3 | 95.0 | 15.0 | 12.7 | 45.5 | 87.5 | 14.1 | 18.8 |
-| surface 3 | 3 | 1,000 | union-find | 108 | 44.1 | - | 13.0 | 11.5 | 16.9 | 58.2 | 12.3 | - |
-| surface 5 | 2 | 1,000 | union-find | 337 | 74.3 | 496 | 26.6 | 13.7 | 34.3 | 156 | 23.7 | 69.3 |
-| surface 5 | 2 | 1,000 | matching | 664 | 101 | 496 | 27.6 | 27.7 | 41.3 | 302 | 28.8 | 69.3 |
-| surface 5 | 3 | 1,000 | union-find | 386 | 84.1 | - | 27.5 | 14.3 | 41.6 | 183 | 27.3 | - |
-| repetition 9 | 2 | 1,000 | union-find | 51.2 | 37.5 | 61.8 | 11.0 | 19.1 | 7.3 | 36.7 | 17.3 | 17.5 |
-| repetition 9 | 2 | 1,000 | matching | 80.1 | 45.1 | 61.8 | 10.8 | 13.8 | 20.7 | 66.0 | 9.5 | 17.5 |
-| repetition 9 | 3 | 1,000 | union-find | 62.8 | 35.8 | - | 9.6 | 15.5 | 10.2 | 42.6 | 18.6 | - |
+| surface 3 | 2 | 100 | union-find | 10.2 | 7.9 | 11.1 | 4.2 | 1.8 | 1.9 | 7.0 | 3.9 | 2.3 |
+| surface 3 | 2 | 100 | matching | 14.8 | 11.9 | 11.1 | 5.3 | 3.0 | 3.6 | 9.2 | 6.6 | 2.3 |
+| surface 3 | 3 | 100 | union-find | 11.4 | 8.5 | - | 3.8 | 1.9 | 2.8 | 7.9 | 4.8 | - |
+| surface 5 | 2 | 100 | union-find | 24.9 | 19.6 | 38.6 | 11.4 | 2.9 | 5.3 | 17.5 | 10.0 | 7.6 |
+| surface 5 | 2 | 100 | matching | 34.8 | 25.0 | 38.6 | 12.1 | 3.4 | 9.6 | 25.1 | 15.2 | 7.6 |
+| surface 5 | 3 | 100 | union-find | 28.9 | 18.8 | - | 9.0 | 3.0 | 6.9 | 21.1 | 9.8 | - |
+| repetition 9 | 2 | 100 | union-find | 7.6 | 6.0 | 6.0 | 3.5 | 1.5 | 1.1 | 5.2 | 3.4 | 2.0 |
+| repetition 9 | 2 | 100 | matching | 11.3 | 9.8 | 6.0 | 3.9 | 2.9 | 3.0 | 7.7 | 5.5 | 2.0 |
+| repetition 9 | 3 | 100 | union-find | 7.9 | 5.9 | - | 3.0 | 1.5 | 1.5 | 6.3 | 4.0 | - |
+| surface 3 | 2 | 1,000 | union-find | 73.5 | 37.6 | 91.4 | 12.7 | 10.9 | 13.4 | 56.0 | 11.6 | 18.8 |
+| surface 3 | 2 | 1,000 | matching | 125 | 69.2 | 91.4 | 12.9 | 10.8 | 42.7 | 87.4 | 14.4 | 18.8 |
+| surface 3 | 3 | 1,000 | union-find | 88.5 | 39.0 | - | 12.3 | 10.7 | 16.5 | 58.1 | 12.2 | - |
+| surface 5 | 2 | 1,000 | union-find | 284 | 72.9 | 462 | 28.0 | 12.9 | 33.6 | 156 | 23.7 | 69.2 |
+| surface 5 | 2 | 1,000 | matching | 429 | 98.9 | 462 | 27.5 | 26.8 | 45.3 | 238 | 28.2 | 69.2 |
+| surface 5 | 3 | 1,000 | union-find | 343 | 81.6 | - | 25.6 | 13.6 | 39.4 | 183 | 27.7 | - |
+| repetition 9 | 2 | 1,000 | union-find | 46.1 | 34.8 | 61.5 | 11.1 | 17.1 | 6.8 | 36.7 | 17.4 | 17.5 |
+| repetition 9 | 2 | 1,000 | matching | 71.9 | 43.4 | 61.5 | 11.1 | 13.8 | 18.0 | 66.1 | 9.8 | 17.5 |
+| repetition 9 | 3 | 1,000 | union-find | 53.8 | 32.1 | - | 9.4 | 14.1 | 8.4 | 42.8 | 18.8 | - |
 | surface 3 | 2 | 10,000 | union-find | 1,298 | 186 | 1,716 | 54.6 | 12.3 | 118 | 403 | 36.6 | 197 |
 | surface 3 | 2 | 10,000 | matching | 2,021 | 239 | 1,716 | 65.9 | 12.9 | 160 | 680 | 43.0 | 197 |
 | surface 3 | 3 | 10,000 | union-find | 1,298 | 206 | - | 53.5 | 11.2 | 146 | 432 | 44.4 | - |
@@ -618,15 +629,15 @@ d = 5 and 100,000 rounds the way before needs more memory than this machine has.
 | surface 3 | 2 | 100,000 | union-find | 19,322 | 1,749 | 38,231 | 559 | 14.6 | 1,164 | 3,963 | 47.9 | 1,902 |
 | surface 3 | 2 | 100,000 | matching | 34,935 | 1,805 | 38,231 | 512 | 11.7 | 1,273 | 6,045 | 53.4 | 1,902 |
 | surface 3 | 3 | 100,000 | union-find | 18,225 | 1,837 | - | 447 | 14.6 | 1,393 | 4,223 | 87.7 | - |
-| surface 5 | 2 | 100,000 | union-find | - | 5,235 | - | 1,785 | 14.8 | 3,436 | - | 55.5 | - |
-| surface 5 | 2 | 100,000 | matching | - | 5,307 | - | 1,748 | 24.1 | 3,536 | - | 68.2 | - |
+| surface 5 | 2 | 100,000 | union-find | - | 5,235 | 173,790 | 1,785 | 14.8 | 3,436 | - | 55.5 | 7,095 |
+| surface 5 | 2 | 100,000 | matching | - | 5,307 | 173,790 | 1,748 | 24.1 | 3,536 | - | 68.2 | 7,095 |
 | surface 5 | 3 | 100,000 | union-find | - | 5,441 | - | 1,644 | 13.7 | 3,808 | - | 93.1 | - |
 | repetition 9 | 2 | 100,000 | union-find | 8,701 | 1,153 | 28,297 | 282 | 11.9 | 858 | 2,708 | 46.2 | 1,775 |
 | repetition 9 | 2 | 100,000 | matching | 11,632 | 1,174 | 28,297 | 289 | 13.0 | 873 | 4,781 | 49.3 | 1,775 |
 | repetition 9 | 3 | 100,000 | union-find | 8,614 | 1,007 | - | 270 | 12.2 | 726 | 3,074 | 63.5 | - |
 
-Stim with PyMatching is still faster on the repetition code at 100 rounds. There the first calls of Python code take most of the time.
-Models of fewer than 2,000 detectors in the loop are written out, as the way by passes has more to load than it saves.
+Stim with PyMatching is still faster than matching at 100 rounds on the repetition code and by 7 % at d = 3. There the first calls of Python
+code take most of the time. Models of fewer than 5,000 detectors in the loop are written out, as the way by passes has more to load than it saves.
 
 ## Where the time goes today
 

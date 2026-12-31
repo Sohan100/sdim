@@ -1,9 +1,11 @@
 // The events that can have a say in a tie of PyMatching's (shepherd/decoders/_folded.py, native/folded-decoder-graph.md).
 //
 // All regions of PyMatching grow at once, and one that gets to the boundary stops there. So a region never reaches further from an
-// event than the boundary is, and two events that are further apart than their two ways to the boundary together never meet. The
-// events that a tie depends on are those that can be reached from it by such steps. The search looks for them on the graph of a
-// few passes. It gives up on a tie when it comes to a detector whose edges there may not be those of the whole graph.
+// event than the boundary is. The detectors within that distance are the reach of the event. A region looks at the detectors that
+// it covers and at the other ends of their edges. So two events have nothing to do with each other when no detector is in both
+// reaches and no edge goes from one to the other, however long that edge is. The events that a tie depends on are those that can be
+// got to from it by such steps. The search looks for them on the graph of a few passes. It gives up on a tie when it comes to a
+// detector whose edges there may not be those of the whole graph.
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -48,7 +50,8 @@ nb::tuple tie_events(I64In1 start, I64In1 other, I64In1 length, I64In2 near, int
         nb::gil_scoped_release released;
         Interrupt interrupt;
         constexpr int64_t kNone = std::numeric_limits<int64_t>::min();
-        // How much of its way to the boundary an event has left at each detector, for the event with the most.
+        // Twice what an event has left of its way to the boundary at each detector, for the event with the most. The detectors
+        // from 0 on are in reach, and one next to them has at least -1.
         std::vector<int64_t> left(static_cast<std::size_t>(n), kNone), seen;
         std::vector<char> in(static_cast<std::size_t>(n), 0);
         for (std::size_t t = 0; t < shot.shape(0); ++t) {
@@ -77,11 +80,11 @@ nb::tuple tie_events(I64In1 start, I64In1 other, I64In1 length, I64In2 near, int
                     } else if (!in[static_cast<std::size_t>(v)]) {
                         in[static_cast<std::size_t>(v)] = 1;
                         out.push_back(v);
-                        reach(v, way[v]);
+                        reach(v, 2 * way[v]);
                     }
                 };
                 for (const int64_t* e = tie; e != tie_end && fits; ++e) add(*e - shift);
-                while (fits && !queue.empty() && queue.top().first >= -most) {
+                while (fits && !queue.empty() && queue.top().first >= -2 * most - 1) {
                     const auto [value, v] = queue.top();
                     queue.pop();
                     if (value != left[static_cast<std::size_t>(v)]) continue;
@@ -89,15 +92,18 @@ nb::tuple tie_events(I64In1 start, I64In1 other, I64In1 length, I64In2 near, int
                         fits = false;
                         break;
                     }
-                    if (!in[static_cast<std::size_t>(v)] && std::binary_search(from, to, v + shift) && (way[v] < 0 || value + way[v] >= 0)) {
+                    if (!in[static_cast<std::size_t>(v)] && std::binary_search(from, to, v + shift) && (way[v] < 0 || value + 2 * way[v] >= -1)) {
                         add(v);
                         if (!fits) break;
                     }
                     const int64_t now = left[static_cast<std::size_t>(v)];
                     const auto first = static_cast<std::size_t>(start(static_cast<std::size_t>(v)));
                     const auto past = static_cast<std::size_t>(start(static_cast<std::size_t>(v) + 1));
-                    for (std::size_t k = first; k < past; ++k)
-                        if (other(k) >= 0 && other(k) < n) reach(other(k), now - length(k));
+                    for (std::size_t k = first; k < past; ++k) {
+                        if (other(k) < 0 || other(k) >= n) continue;
+                        const int64_t next = now - 2 * length(k);
+                        reach(other(k), now >= 0 ? std::max<int64_t>(next, -1) : next);
+                    }
                 }
                 interrupt(seen.size() + 1);
                 for (const int64_t v : seen) left[static_cast<std::size_t>(v)] = kNone, in[static_cast<std::size_t>(v)] = 0;

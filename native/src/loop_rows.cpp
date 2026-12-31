@@ -1,4 +1,4 @@
-// Sparse rows of an error model whose loop is kept as one pass of lines (sdim._loop_sampler, native/core-error-model.md part 4).
+// Sparse rows of an error model whose loop is kept as one pass of lines (sdim._loop_model, native/core-error-model.md part 4).
 //
 // The model comes in sections of lines, and each section has a stream of the event sampler of its own. A section of
 // lines that repeat is drawn once for each pass of each shot: pass p of shot s is shot p * n + s of its stream. The events of a shot

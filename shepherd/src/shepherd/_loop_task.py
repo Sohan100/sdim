@@ -20,8 +20,10 @@ import numpy as np
 _EVENTS = 1 << 16
 # A loop of fewer passes than so many times those of the short model is written out, which takes no longer.
 _FEWEST = 4
-# Nor does one of fewer detectors than this. The first call would be slower, as the way by passes has more to load.
-_SMALLEST = 2000
+# So is one of fewer detectors than this. The first call would be slower, as the way by passes has more to load.
+_SMALLEST = 5000
+# Only the longest loop is kept. A model that would still have more than this share of its detectors is written out.
+_MOST_LEFT = 0.3
 # With fewer detectors than this in the circuit even the walk that keeps the loop has more to load than it saves.
 _TINY = 400
 
@@ -121,7 +123,10 @@ def _by_passes(circuit: Any, core: Any, folded: Any) -> LoopModel | None:
         return None
     passes, detectors, *_ = folded.blocks[block]
     short = short_passes(folded.spans[block])
-    if not detectors or passes < _FEWEST * short or folded.with_passes(block, short) is None:
+    if not detectors or passes < _FEWEST * short:
+        return None
+    every = core.totals()[3]
+    if every - (passes - short) * detectors > _MOST_LEFT * every or folded.with_passes(block, short) is None:
         return None
     return LoopModel(circuit, core, folded, block, short)
 

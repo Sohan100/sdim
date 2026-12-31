@@ -1092,7 +1092,8 @@ class FoldedMatching(_Folded):
         Adds what PyMatching chooses for the clusters `parts` of the shots `ties` to `out`, which has what the kernel found for
         the others, and gives the shots back that need the whole graph for it.
 
-        PyMatching's choice depends on the events whose regions can meet those of the tie, and on no others. sdim finds them
+        PyMatching's choice depends on the events whose regions can come to the same detector as those of the tie, or to the two
+        ends of one edge, and on the events that have as much to do with these. sdim finds them
         (tie_events.cpp), and PyMatching decodes them on the shortest graph that has everything within their reach. Where
         there are more of them than the cluster has, the kernel decodes the rest of the shot once more.
         """

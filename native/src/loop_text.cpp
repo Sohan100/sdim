@@ -1,4 +1,4 @@
-// The ERROR lines of a model with a long loop, piece by piece, for a hash of its text (sdim._core_errors). They are read off the
+// The ERROR lines of a model with a long loop, piece by piece, for a hash of its text (sdim._loop_model). They are read off the
 // texts of the same circuit with a few passes of the loop and with one more: one pass of lines, whose numbers of detectors and
 // of operations grow by the same amount with each pass. native/core-error-model.md says why more passes go on like that.
 #include <nanobind/nanobind.h>

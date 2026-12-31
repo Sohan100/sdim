@@ -356,6 +356,8 @@ class Task:
         `dem()`, or the `LoopModel` that stands for it (see _loop_task.py) while nobody has asked for the written-out model
         of a circuit with a long loop. Both are of the circuit as it was at the first call.
         """
+        if type(self).dem is not Task.dem:      # a subclass with a model of its own
+            return self.dem()
         fields = self.__dict__
         loops = fields.get("_loops")
         if loops is None and fields.get("detector_error_model") is None and not has_t_gates(self.circuit):
