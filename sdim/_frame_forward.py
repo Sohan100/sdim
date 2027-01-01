@@ -33,7 +33,7 @@ from ._poisson_rates import RATE_BITS, _choice_lists, neg_log_ratio, subgroup_ra
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
 from ._signals import raised_by_signal_handler
-from .circuit import _OperationStore, operations_of
+from .circuit import Circuit, _OperationStore, _ROW, operations_of
 from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS, _held_params
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
@@ -1063,7 +1063,10 @@ class FixedFrame(PendingFrame):
         if self.initial is not None:
             return None
         if "_fixed_records" not in kept:
-            kept["_fixed_records"] = _circuit_core().composite_reference(self.plan.circuit())
+            # This read holds the program lock. The plan's own circuit is a store made with add_gates,
+            # so it needs neither the reader of listed instructions nor a first import of _circuit_core.
+            found = _circuit_object.held_core(self.plan.circuit()) if _backend._native() is not None else None
+            kept["_fixed_records"] = None if found is None else _circuit_object.fixed_reference(found[0], self.plan.q)
         return kept["_fixed_records"]
 
     def default_tableau(self):
@@ -1271,12 +1274,14 @@ def takes_few(store) -> bool:
     return len(store.rows) >= 32 * 512
 
 
-def is_small(shots: int, values: int, dtype, bit_packed: bool, work: float) -> bool:
+def is_small(shots: int, detectors: int, observables: int, dtype, bit_packed: bool, work: float) -> bool:
     """
     Whether a call of more than `sdim.program._FEW_SHOTS` shots takes the way of few. That one has one thread and writes through the
     caches, so it is for little `work` in ns and few bytes. It saves about 0.02 ms.
     """
-    return shots * ((values + 7) // 8 if bit_packed else values * dtype.itemsize) <= _SMALL_BYTES and work < 2 * _THREAD_NS
+    # Detector and observable rows are packed separately. Each can have a partial final byte.
+    size = (detectors + 7) // 8 + (observables + 7) // 8 if bit_packed else (detectors + observables) * dtype.itemsize
+    return shots * size <= _SMALL_BYTES and work < 2 * _THREAD_NS
 
 
 def _finish_object(state, made):
@@ -1288,6 +1293,7 @@ def _finish_object(state, made):
 
 
 LOAD_CORE = object()
+LOAD_TASKS = object()
 
 
 def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = False):
@@ -1340,12 +1346,17 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
             plan = kept[1]
         if more and plan is None:
             # The frames of an object share the shots among threads by themselves.
-            values = None if again or store.unread is None or not _runs_objects() else _circuit_core().framed_columns(circuit)
-            if values is None or not is_small(shots, values, dtype, bit_packed, 0):
+            widths = None if again or store.unread is None or not _runs_objects() else _circuit_core().framed_columns(circuit)
+            if widths is None or not is_small(shots, *widths, dtype, bit_packed, 0):
                 return None
-        elif more and (type(plan) is not ForwardPlan or plan.native is None or not is_small(shots, sum(plan.widths), dtype, bit_packed,
-                _work_ns(shots, q > 2, plan.records, sum(plan.widths), plan.expected, plan.takes_table(shots)))):
-            return None
+        elif more:
+            if type(plan) is not ForwardPlan or plan.native is None:
+                return None
+            detectors, observables = plan.widths
+            observables += plan.extra
+            work = _work_ns(shots, q > 2, plan.records, detectors + observables, plan.expected, plan.takes_table(shots))
+            if not is_small(shots, detectors, observables, dtype, bit_packed, work):
+                return None
         if plan is None and store.unread is None:       # a .chp file has no observable of several lines
             refuse(circuits, "The frame event stream")
         # A store written out in full has no loop or unread text for
@@ -1397,7 +1408,54 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     return det, obs
 
 
-def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_columns: bool = True):
+def plain_detectors(program, shots: int, dtype, bit_packed: bool, few: bool, tasks_ready: bool):
+    """
+    The first batch of a plain circuit, while the program and circuit locks are held. No text or loops, and short
+    enough that object_plan would decline, so we need neither the object nor its module. Leave other calls to
+    sample_detectors, which loads the module outside both locks before trying the other samplers.
+    """
+    circuits = program.circuits
+    if (type(circuits) is not list or len(circuits) != 1 or type(circuit := circuits[0]) is not Circuit
+            or type(store := operations_of(circuit)) is not _OperationStore or store.closed
+            or store.unread is not None or store.folded
+            or type(program.__dict__.get("initial_tableau")) not in (PendingIdentity, PendingWeyl)
+            or program.__dict__.get("_event_sums") is not None):
+        return None
+    if store.pending:
+        store._pack()
+    # The last row ends at the number of operations. One add_gates call can have many.
+    if (store.folded or store.odd or store.pending or store.unread is not None
+            or store.rows and _ROW.unpack_from(store.rows, -_ROW.size)[2] > _circuit_object._MOST_WRITTEN):
+        return None
+    refuse(circuits, "This way of sampling")
+    n, q = program._tableau_size()
+    if circuit.dimension != q:
+        return None
+    dtype = _sample_dtype(dtype, q)
+    if bit_packed:
+        _check_bit_packed(q)
+    plan = _kept_plan(program, circuits, n, q, False)
+    if plan is None or plan.native is None:
+        return None
+    # Use the one-thread call on the same terms as few_detectors on a later draw.
+    detectors, observables = plan.widths
+    table = plan.takes_table(shots)
+    work = _work_ns(shots, q > 2, plan.records, detectors + observables, plan.expected, table)
+    if (few and not plan.odd and not plan.constants
+            and is_small(shots, detectors, observables, dtype, bit_packed, work) and (calls := _small_calls()) is not None):
+        det, obs = calls.again(plan.native, shots, dtype, bit_packed, table)
+        pending = _pending(plan, program.__dict__["initial_tableau"], program._reference_seed())
+        return _finish_object(program.__dict__, (det, obs, pending))
+    # ForwardShots.fill may split the work. Load the workers outside both locks before drawing either seed.
+    if not tasks_ready and work >= 2 * _THREAD_NS and shots > max(plan.shots, 512):
+        return LOAD_TASKS
+    sampler = program._forward_sampler(lambda: frame_sampler(program, shots, True, bit_packed, plain_plan=plan),
+                                       None, dtype, bit_packed)
+    return None if sampler is None else sampler.take(shots)
+
+
+def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_columns: bool = True,
+                  *, plain_plan: ForwardPlan | None = None):
     """
     The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
     left to the other frame sampler. Nothing has been drawn then, and nothing about the program has changed.
@@ -1414,7 +1472,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     if type(initial) is not PendingWeyl:
         initial = program._shot_initial()
     made = frame = None
-    if (detectors or reset_columns) and len(circuits) == 1 and type(initial) is PendingIdentity and _runs_objects():
+    if (plain_plan is None and (detectors or reset_columns) and len(circuits) == 1
+            and type(initial) is PendingIdentity and _runs_objects()):
         core = _circuit_core()
         blocks = detectors and core.in_blocks(circuits[0], shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])
         made = core.object_plan(circuits[0], n, detectors, blocks)
@@ -1436,7 +1495,9 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
 
         pending = PendingShot(core, program._reference_seed())
     else:
-        plan = _kept_plan(program, circuits, n, q, not detectors if reset_columns or detectors else MEASURED)
+        plan = plain_plan
+        if plan is None:
+            plan = _kept_plan(program, circuits, n, q, not detectors if reset_columns or detectors else MEASURED)
         if plan is None:
             return None
         seed = _draw_seed()

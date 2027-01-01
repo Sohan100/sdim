@@ -7,6 +7,7 @@ from __future__ import annotations
 from . import _backend
 from . import circuit as _circuit
 from ._locks import load_first
+from ._prime_powers import prime_powers
 from ._signals import raised_by_signal_handler
 from .gatedata import _held_params
 
@@ -27,6 +28,9 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
     p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
     return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
 
+
+# A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
+_MOST_WRITTEN = 1 << 26
 
 _loaded_core = None     # sdim._circuit_core, once a call has needed it
 
@@ -173,6 +177,11 @@ def held_core(circuit):
         if seen == (store.version, len(store.rows)) and not store.pending:
             store.kept_core = *seen, found
             return found
+
+
+def fixed_reference(core, q: int):
+    """The least allowed outcomes of each prime power on a shot from |0...0>, or None for the tableau."""
+    return core.parted_reference([(p, e, 0, 0) for p, e in prime_powers(q)], _backend.native_isa())
 
 
 def arrays_of(unread):

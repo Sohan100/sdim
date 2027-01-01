@@ -6429,7 +6429,22 @@ class Program:
                     rows = _under_lock(self._lock, forward.few_detectors, self, shots, dtype, bit_packed, shots > _FEW_SHOTS)
                 if rows:
                     return rows
-            if ("detectors", type(self.__dict__.get("initial_tableau"))) not in _READY:
+            if ("detectors", kind := type(self.__dict__.get("initial_tableau"))) not in _READY:
+                if (rows is None and type(shots) is int and _FEW_SHOTS < shots < _BEYOND_INT64
+                        and (kind is PendingIdentity or kind is PendingWeyl and shots <= _MORE_SHOTS)
+                        and type(method) is str and method == "frame" and type(reference) is str and reference == "tableau"
+                        and chunk_size is None and type(bit_packed) is bool
+                        and "sdim._circuit_core" not in _sys.modules
+                        and (dtype is np.int64 or type(dtype) is str and dtype == "auto" or isinstance(dtype, np.dtype))
+                        and _backend._native() is not None and (forward := _frame_forward(self)) is not None):
+                    rows = _under_program(self, forward.plain_detectors, self, shots, dtype, bit_packed,
+                                          shots <= _MORE_SHOTS, "_tasks" in _SDIM_MODULES)
+                    if rows is forward.LOAD_TASKS:
+                        _sdim_module("_tasks")
+                        rows = _under_program(self, forward.plain_detectors, self, shots, dtype, bit_packed,
+                                              shots <= _MORE_SHOTS, True)
+                    if rows:
+                        return rows
                 _load_for(self, "detectors")
             return _under_program(self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method, reference,
                                   rows is not False)
