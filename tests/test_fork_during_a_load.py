@@ -306,6 +306,38 @@ def test_a_child_forked_at_any_time_in_the_loads_of_a_thread_loads_them_too():
     run(OFTEN)
 
 
+def test_a_fork_waits_for_several_modules_longer_than_for_one():
+    """A call that loads many modules, as the first one does where Python can't keep compiled files, can need more than the limit."""
+    run("""
+names, loaded = ["sdim.fault_count", "sdim._diagrams", "sdim._poisson_build", "sdim._explain"], []
+class Finder:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        spec = importlib.machinery.PathFinder.find_spec(name, path) if name in names else None
+        if spec is not None:
+            spec.loader = Slow(name, spec.origin)
+        return spec
+class Slow(importlib.machinery.SourceFileLoader):
+    def exec_module(self, module):
+        inside.set()
+        time.sleep(.4)
+        loaded.append(module.__name__)
+        super().exec_module(module)
+slow = None
+sys.meta_path.insert(0, Finder)
+assert not any(name in sys.modules for name in names)
+def loads():
+    for name in names:
+        importlib.import_module(name)
+circuit._LOAD_SECONDS = .8
+other = start(sdim._locks.load_first, loads)
+assert inside.wait(60)
+assert child_loads("sdim._diagrams") == 0
+assert loaded == names
+other.join(60)
+""")
+
+
 # Ctrl+C before each instruction of what runs around a fork, while another thread holds locks of a circuit and a Program.
 # Python drops the exception there. `where` is "child", or "parent" for what runs before a fork and in the parent.
 STOPS = """

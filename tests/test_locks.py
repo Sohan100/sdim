@@ -1378,6 +1378,199 @@ def test_a_fork_finds_the_lock_of_a_thread_that_leaves_generators_meanwhile():
     subprocess.run([sys.executable, "-c", _LEAVES_GENERATORS], check=True, timeout=60)
 
 
+_FORK_AMONG_OBJECTS = r"""
+import os, sys, threading, warnings
+from sdim import Circuit, Program
+
+warnings.simplefilter("ignore", DeprecationWarning)
+ran, errors = [], []
+sys.unraisablehook = lambda problem: errors.append(repr(problem.exc_value))
+
+def noted(name):
+    def method(*args):
+        ran.append(name)
+        raise RuntimeError(name)
+    return method
+
+names = ("__eq__ __hash__ __bool__ __len__ __iter__ __contains__ __str__ __getitem__ __getattr__ __getattribute__ __instancecheck__ "
+         "__subclasscheck__ __get__ get values keys items startswith partition").split()
+methods = {name: noted(name) for name in names}
+properties = {name: property(noted(name)) for name in ("__class__", "__dict__", "lock", "operations", "_run_lock", "_lock", "circuits")}
+plain = {"__slots__": ()}
+Meta = type("Meta", (type,), {**methods, "__hash__": None})
+Unhashed = type("Unhashed", (type,), {"__hash__": None})
+Kind = type.__new__(Meta, "Kind", (), {**methods, **properties})
+make = object.__new__
+
+def circuit():
+    made = Circuit(1)
+    made.add_gate("H", 0)
+    return made
+
+class A(metaclass=Unhashed):
+    pass
+
+OddCircuit = type.__new__(Meta, "OddCircuit", (Circuit,), {**methods, **properties, **plain})
+OddProgram = type.__new__(Meta, "OddProgram", (Program,), {**methods, **properties, **plain})
+OddText, OddList, OddDict = [type.__new__(Meta, name, (base,), dict(methods)) for name, base in
+                             (("OddText", str), ("OddList", list), ("OddDict", dict))]
+one, two = A(), make(Kind)                      # what the module of a thread holds
+plain_circuit, in_list, in_program = circuit(), circuit(), circuit()
+many, program = [make(Kind), in_list, make(Kind)], Program(circuit())
+program.circuits = list.__new__(OddList)
+list.extend(program.circuits, [make(Kind), in_program])
+circuit_of_kind, program_of_kind = make(OddCircuit), make(OddProgram)
+Circuit.__dict__["_run_lock"].__set__(circuit_of_kind, threading.RLock())
+Program.__dict__["_lock"].__set__(program_of_kind, threading.RLock())
+text, rows, table = str.__new__(OddText, "x"), list.__new__(OddList), dict.__new__(OddDict)
+
+locks = [plain_circuit._run_lock, in_list._run_lock, in_program._run_lock, Program.__dict__["_lock"].__get__(program),
+         Circuit.__dict__["_run_lock"].__get__(circuit_of_kind), Program.__dict__["_lock"].__get__(program_of_kind)]
+held, done = threading.Event(), threading.Event()
+
+def hold():
+    for lock in locks:
+        lock.acquire()
+    held.set()
+    done.wait(50)
+    for lock in locks:
+        lock.release()
+
+# Another thread runs code whose file name and variables are of such classes too.
+space, begun = dict.__new__(OddDict), threading.Event()
+dict.update(space, {"__builtins__": __builtins__, "odd": make(Kind)})
+threads = [threading.Thread(target=hold), threading.Thread(target=exec, args=(
+    compile("begun.set()\nwait(50)", str.__new__(OddText, "odd"), "exec"), space, {"begun": begun, "wait": done.wait}))]
+for thread in threads:
+    thread.start()
+assert held.wait(20) and begun.wait(20)
+del ran[:]
+child = os.fork()
+if not child:
+    free = [lock.acquire(False) for lock in locks]
+    os.write(1, repr((free, ran, errors)).encode())
+    os._exit(0 if all(free) and not ran and not errors else 1)
+code = os.waitpid(child, 0)[1]
+seen = list(ran)
+done.set()
+for thread in threads:
+    thread.join()
+assert code == 0 and not seen and not errors, (code, seen, errors)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_fork_runs_no_method_of_the_objects_that_it_looks_at():
+    done = subprocess.run([sys.executable, "-c", _FORK_AMONG_OBJECTS], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout[-1000:] + done.stderr[-2000:]
+
+
+_FORK_WITH_ERRORS = r"""
+import sys, threading
+from types import FunctionType
+import sdim.circuit
+from sdim import Circuit, Program
+from sdim._locks import FORKING
+
+run = Circuit(1)
+store = Circuit(1)
+store.add_gate("H", 0)
+program = Program(store)
+locks = [run._run_lock, program._lock]
+operations = store.__dict__["operations"]
+if type(operations) is not list:
+    locks.append(operations.lock)
+held, done = threading.Event(), threading.Event()
+
+def hold():
+    for lock in locks:
+        lock.acquire()
+    held.set()
+    done.wait(50)
+    for lock in locks:
+        lock.release()
+
+# A module of its own for the thread, with few variables.
+space = dict(run=run, program=program, many=[store], locks=locks, held=held, done=done)
+thread = threading.Thread(target=FunctionType(hold.__code__, space))
+thread.start()
+held.wait(20)
+me, files = threading.get_ident(), (sdim.circuit.__file__, sdim._gc.__file__)
+found, until, steps, lost = sdim.circuit._FORK_FOUND, sdim.circuit._FORK_UNTIL, 0, []
+
+def fork(at, error):
+    # The two runs of the handler, as Python makes them before a fork, with an error at the step `at`.
+    global steps
+    steps = 0
+
+    def step(frame, event, arg):
+        global steps
+        if frame.f_code.co_filename not in files:
+            return None
+        frame.f_trace_opcodes, frame.f_trace_lines = True, False
+        if event == "opcode":
+            steps += 1
+            if steps == at:
+                raise error("from a signal handler")
+        return step
+    for _ in range(2):
+        sys.settrace(step)
+        try:
+            sdim.circuit._before_fork()
+        except Exception:
+            pass
+        finally:
+            sys.settrace(None)
+    seen = [entry[0] if type(entry) is tuple else entry for entry in found.get(me, ())]
+    if not all(any(one is lock for one in seen) for lock in locks) or me not in FORKING:
+        lost.append((at, error.__name__))
+    sdim.circuit._after_fork_in_parent()
+    assert not FORKING and not found and not until
+    return steps
+
+last = fork(0, RuntimeError)
+assert last > 300 and not lost, (last, lost)
+for error in (RuntimeError, AttributeError):
+    at = 1
+    while at <= last:
+        fork(at, error)
+        at += 1
+done.set()
+thread.join()
+assert not lost, (len(lost), last, lost[:20])
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "register_at_fork"), reason="needs os.fork")
+def test_a_fork_finds_all_locks_after_an_error_of_a_signal_handler_at_any_step():
+    done = subprocess.run([sys.executable, "-c", _FORK_WITH_ERRORS], capture_output=True, text=True, timeout=100)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 12), reason="later versions collect garbage only between two instructions")
+def test_no_garbage_is_collected_in_the_look_at_other_threads(monkeypatch):
+    # Another thread that had switched the collector off first switches it on again at the end of its pause.
+    import gc
+
+    real, on, collected = sdim.circuit.while_paused, [], []
+
+    def paused(work, *args):
+        def inside(*args):
+            if len(on) < 3:             # the other thread ends its pause right before the look
+                on.append(gc.enable())
+            return work(*args)
+        return real(inside, *args)
+
+    def look():
+        on.clear()
+        return sdim.circuit._undisturbed(lambda: collected.append(gc.isenabled()) or [])
+    monkeypatch.setattr(sdim.circuit, "while_paused", paused)
+    assert look() == [] and collected == [False] and len(on) == 3 and gc.isenabled()
+    on.clear()
+    ours = sdim.circuit._frames_of_threads()[threading.get_ident()]
+    assert sys._getframe() in ours and len(on) == 3 and gc.isenabled()
+
+
 def test_a_fork_whose_handler_never_ends_holds_no_call_for_long():
     from sdim import _locks
 

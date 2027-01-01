@@ -4,7 +4,7 @@ from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
 from .circuit import _open_store, CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
-from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _native_store, _load_store, _copy_with_operations
+from .circuit import _fork_locks_of, _in_slot, _FORK_MODULE_LOCKS, _native_store, _load_store, _copy_with_operations
 from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
@@ -5639,17 +5639,28 @@ def _with_circuits(program, work, args):
 
 def _fork_program_locks(value, found: list) -> None:
     # A Program's lock and its circuits' (see sdim.circuit._before_fork): its frames may hold the
-    # circuits' locks through _under_circuits.
+    # circuits' locks through _under_circuits.  Runs no method of a class that isn't of sdim.
     if issubclass(type(value), Program):
-        try:
-            found.append((Program.__dict__["_lock"].__get__(value), _after_fork_settle, value))
-        except AttributeError:
-            pass
-        for circuit in object.__getattribute__(value, "__dict__").get("circuits") or ():
-            _fork_locks_of(circuit, found, True)
-            operations = getattr(circuit, "__dict__", {}).get("operations")   # circuit-like objects too
-            if type(operations) is _OperationStore:
-                _fork_locks_of(operations, found)
+        lock = _in_slot(Program.__dict__["_lock"], value)
+        if lock is not None:
+            found.append((lock, _after_fork_settle, value))
+        circuits = dict.get(Program.__dict__["__dict__"].__get__(value), "circuits")
+        for kind in (list, tuple):
+            if issubclass(type(circuits), kind):
+                for circuit in kind.__iter__(circuits):
+                    if issubclass(type(circuit), Circuit):
+                        _fork_locks_of(circuit, found, True)
+                    else:
+                        _fork_locks_of(dict.get(_plain_dict(circuit), "operations"), found, True)   # circuit-like
+
+
+def _plain_dict(value) -> dict:
+    """The `__dict__` of an object, without the methods and properties that its class or metaclass can define."""
+    for base in type.__dict__["__mro__"].__get__(type(value)):
+        slot = type.__dict__["__dict__"].__get__(base).get("__dict__")
+        if type(slot) is type(type.__dict__["__dict__"]):
+            return slot.__get__(value)
+    return {}
 
 
 def _after_fork_settle(program) -> None:
@@ -5657,7 +5668,7 @@ def _after_fork_settle(program) -> None:
     # finish there, and may have left its tableau and results unset (a run sets them at its end)
     # or its run-time switches set.  As between calls: those switches as __init__ sets them, and a
     # tableau and results with nothing to make them from are the initial ones.
-    state = program.__dict__
+    state = Program.__dict__["__dict__"].__get__(program)
     state["_tableau_noise_enabled"] = True
     state["_pauli_samplers"] = None
     if state.get("_pending_reference") is None:
