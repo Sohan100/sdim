@@ -131,3 +131,19 @@ def test_composite_keeps_loop(q, details):
     assert len(circuit.operations) == 3_000_001
     if details:
         assert read[1].num_measurements == 1_000_000
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n", "\f", "\u2028"])
+def test_composite_invalid_gate_after_large_loop(ending, monkeypatch):
+    from sdim import stim_io
+    text = ending.join(("REPEAT 1000000 {", "H 0", "}", "T 0"))
+    monkeypatch.setattr(stim_io._Reader, "emit", lambda *a, **kw: pytest.fail("unrolled before the error"))
+    with pytest.raises(ValueError, match=r"^line 4: .*prime"):
+        from_stim(text, 6)
+    with pytest.raises(ValueError, match=r"^line 2: .*twice"):
+        from_stim(f"# output{ending}OUTPUT_QUBITS out 0 0", 6)
+
+
+def test_many_control_names_in_a_comment():
+    text = "# " + "CX " * 8000 + "\nCX 0 1 # rec[-1]\nH 0"
+    assert [op.name for op in from_stim(text, 6).operations] == ["CNOT", "H"]

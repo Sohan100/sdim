@@ -762,6 +762,8 @@ class _Reader:
             if not targets:
                 self.fail(line_no, "OUTPUT_QUBITS needs a register name")
             qudits = [self.qubit(t, line_no) for t in targets[1:]]
+            if d != 2 and len(qudits) != len(set(qudits)):
+                self.fail(line_no, f"OUTPUT_QUBITS names a qudit twice: {qudits}.")
             self.info.output_qubits[targets[0]] = qudits
             self.emit("OUTPUT_QUBITS", name=targets[0], qudits=qudits)
             return
@@ -1329,8 +1331,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
         # Both native readers can emit gates without the dimension checks of Circuit.add_gate.
         # Leave those lines to the reader that can report the offending instruction.
-        if _needs_composite_checks(text):
-            return _from_stim_python(text, q, return_info)
+        if type(text) is str:
+            _check_composite_gates(text, q)
     if q >= 2 ** 31:            # Circuit refuses it too, but the native reader would say it in its own words
         raise ValueError("Dimension must be less than 2**31")
     read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
@@ -1342,15 +1344,30 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     return _from_stim_python(text, q, return_info)
 
 
-def _needs_composite_checks(text: str) -> bool:
-    """Whether a native reader might accept a gate reserved for primes or expand a qubit product."""
-    if type(text) is not str:
-        return True
-    # The common case, including REPEAT, can still go straight into the folded store.
-    # A tag can contain '#', including on a feedback gate.
-    check = re.compile(r"\b(?:(?:T|CS)(?:_INV|_DAG)?|CCZ|CH|E|(?:ELSE_)?CORRELATED_ERROR)\b"
-                       r"|\b(?:CNOT|Z?C[XZ])\b(?:\[[^]\n]*\])?[^#\n]*rec\[", re.ASCII | re.IGNORECASE)
-    return bool(check.search(text)) and any(check.match(line.lstrip()) for line in text.splitlines())
+def _check_composite_gates(text: str, q: int) -> None:
+    """Refuse prime-only gates before a native read or the expansion of a preceding REPEAT."""
+    special = re.compile(r"((?:T|CS)(?:_INV|_DAG)?|CCZ|CH|E|(?:ELSE_)?CORRELATED_ERROR|CNOT|Z?C[XZ])\b",
+                         re.ASCII | re.IGNORECASE)
+    for number, line in enumerate(text.splitlines(), 1):
+        found = special.match(line.lstrip())
+        if found is None:
+            continue
+        name = found[1].upper()
+        name = _ALIASES.get(name, name)
+        if name in ("CX", "CZ"):
+            if "rec[" not in line:
+                continue
+            # A tag can contain '#'. Remove it before looking for the start of a comment.
+            targets = _without_tag(line, number).partition("#")[0].split()[1:]
+            if not any(t.startswith("rec[") for t in targets):
+                continue
+            name = "FEEDBACK"
+        if name in ("E", "ELSE_CORRELATED_ERROR"):
+            raise ValueError(f"line {number}: {name} multiplies qubit Paulis and is not defined at composite d = {q}")
+        try:
+            gatedata._check_t_dimension(q, name)
+        except ValueError as error:
+            raise ValueError(f"line {number}: {error}") from error
 
 
 def _from_stim_python(text: str, dimension: int, return_info: bool = False):
