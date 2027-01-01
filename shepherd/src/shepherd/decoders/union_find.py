@@ -1380,12 +1380,12 @@ class _DelayedSparse:
 
 def _remember_unread(decoder, state, info=None):
     state.info = (0, 0, 0) if info is None else tuple(info.tolist())
-    decoder.__dict__.update(_uncounted=state)
+    decoder._last_sparse_batch = state
 
 
 def _remember(decoder, rows, info=(0, 0, 0), uncounted=None):
     if type(decoder) is CompiledUnionFind:
-        decoder.__dict__["_uncounted"] = _SparseBatch(rows, info, uncounted)
+        decoder._last_sparse_batch = _SparseBatch(rows, info, uncounted)
     else:
         decoder.last_sparse_rows = rows
         decoder._last_info = info
@@ -1474,8 +1474,8 @@ class CompiledUnionFind(CompiledDecoder):
             rows = self.__dict__.get("last_sparse_rows", _MISSING_ROWS)
         else:
             try:
-                batch = self.__dict__["_uncounted"]
-            except KeyError:
+                batch = self._last_sparse_batch
+            except AttributeError:
                 raise AttributeError("last_sparse_rows") from None
             if type(batch) is np.ndarray:
                 return batch
@@ -1489,7 +1489,7 @@ class CompiledUnionFind(CompiledDecoder):
     @last_sparse_rows.setter
     def last_sparse_rows(self, rows):
         if type(self) is CompiledUnionFind:
-            batch = self.__dict__.get("_uncounted")
+            batch = self.__dict__.get("_last_sparse_batch")
             if batch is None or type(batch) is np.ndarray:
                 _remember(self, rows)
             else:
@@ -1500,7 +1500,7 @@ class CompiledUnionFind(CompiledDecoder):
     @last_sparse_rows.deleter
     def last_sparse_rows(self):
         if type(self) is CompiledUnionFind:
-            batch = self.__dict__.get("_uncounted")
+            batch = self.__dict__.get("_last_sparse_batch")
             if type(batch) is np.ndarray:
                 _remember(self, _MISSING_ROWS)
                 return
@@ -1516,12 +1516,15 @@ class CompiledUnionFind(CompiledDecoder):
     def _uncounted(self):
         # Expose the outstanding work without resolving it. The backing field
         # owns the entire batch so a reader can take a single reference.
-        try:
-            batch = self.__dict__["_uncounted"]
-        except KeyError:
-            raise AttributeError("_uncounted") from None
         if type(self) is not CompiledUnionFind:
-            return batch
+            try:
+                return self.__dict__["_uncounted"]
+            except KeyError:
+                raise AttributeError("_uncounted") from None
+        try:
+            batch = self._last_sparse_batch
+        except AttributeError:
+            raise AttributeError("_uncounted") from None
         if type(batch) is np.ndarray:
             return None
         if type(batch) is _DelayedSparse:
@@ -1537,7 +1540,7 @@ class CompiledUnionFind(CompiledDecoder):
             self.__dict__["_uncounted"] = value
             return
         # Preserve flags and counts if an existing caller clears pending work.
-        batch = self.__dict__.get("_uncounted")
+        batch = self.__dict__.get("_last_sparse_batch")
         if batch is None:
             _remember(self, None, uncounted=value)
         elif type(batch) is np.ndarray:
@@ -1549,7 +1552,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     def __getattr__(self, name: str):
         if name == "_last_info" and type(self) is CompiledUnionFind:
-            batch = self.__dict__.get("_uncounted")
+            batch = self.__dict__.get("_last_sparse_batch")
             if type(batch) is np.ndarray:
                 return 0, 0, 0
             if type(batch) is _DelayedSparse:
@@ -1609,7 +1612,7 @@ class CompiledUnionFind(CompiledDecoder):
                "edge_prob", "num_ambiguous", "num_invisible", "max_cluster_cells")
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
                 "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks",
-                "_last_info", "_uncounted", "_growth", "_few")
+                "_last_info", "_uncounted", "_last_sparse_batch", "_growth", "_few")
 
     def _counted(self) -> tuple:
         """
@@ -1617,7 +1620,7 @@ class CompiledUnionFind(CompiledDecoder):
         so its shots with clusters above max_cluster_cells go through the numba kernel here, once.
         """
         if type(self) is CompiledUnionFind:
-            owner = self.__dict__.get("_uncounted")
+            owner = self.__dict__.get("_last_sparse_batch")
             if type(owner) is np.ndarray:
                 return 0, 0, 0
             if type(owner) is _DelayedSparse:
@@ -1738,12 +1741,11 @@ class CompiledUnionFind(CompiledDecoder):
             decoded = few(detections, maximum, limit, cap)
             if decoded is not None:
                 if len(decoded) == 2:
-                    predictions, flags = decoded
                     if type(self) is CompiledUnionFind:
-                        # A completed native batch with no sparse solves needs
-                        # only its flags. Publish them in one assignment.
-                        self.__dict__["_uncounted"] = flags
+                        # Publish complete flags in one attribute store. No counters are pending.
+                        predictions, self._last_sparse_batch = decoded
                     else:
+                        predictions, flags = decoded
                         _remember(self, flags)
                     return predictions
                 # Only a batch with pending work needs the replay function.
