@@ -726,15 +726,30 @@ class _Folded:
             lines = line, np.asarray(scale, dtype=np.int64), step
             moved, scales = self._lines_of(np.arange(more.size, dtype=np.int64), self.short + 1, lines)
             same = same_array(moved, more) and same_array(scales, more_scale)
+            if not same and self._as_whole and known.any():
+                # A prefix can repeat the edges of a pass in a different source order.
+                # The suffix shows how far one pass moves its lines. Insert a period
+                # after the last exception and verify the whole longer column again.
+                step = int((more[first + m:] - line[first:])[known][-1])
+                shifted = np.where(line >= 0, line + step, -1)
+                exceptions = np.flatnonzero((shifted != more[m:]) | (lines[1] != more_scale[m:]))
+                start = max(first, int(exceptions[-1]) + 1) if exceptions.size else first
+                if start + m <= line.size:
+                    lines = line, lines[1], step, start
+                    moved, scales = self._lines_of(np.arange(more.size, dtype=np.int64), self.short + 1, lines)
+                    same = same_array(moved, more) and same_array(scales, more_scale)
             self._lines = lines if same else False
         self._pair = None
 
     def _lines_of(self, edge: np.ndarray, passes: int, lines: tuple | None = None) -> tuple:
         """(line, scale) of edges of the model with so many passes, laid out as in `with_more_passes`."""
-        line, scale, step = lines or self._lines
+        names = lines or self._lines
+        line, scale, step = names[:3]
         if step is None:
             return line[edge], scale[edge]
         first, m, _ = self.period
+        if len(names) == 4:
+            first = names[3]
         more = np.clip((edge - first) // m, 0, passes - self.short)
         here = edge - more * m
         return np.where(line[here] >= 0, line[here] + more * step, -1), scale[here]
