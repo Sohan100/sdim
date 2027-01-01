@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../../README.md).
 
-This page plans the GPU code of the event samplers. The draws are those of [noise-events.md](noise-events.md), [frame-events.md](frame-events.md) and [measurement-records.md](measurement-records.md), so a seed gives the same bytes on a GPU and on the CPU. The code is private and nothing in sdim calls it yet. It has only run on a stand-in for a GPU so far, and every GPU time on this page is an estimate.
+This page plans the GPU code of the event samplers. The draws are those of [noise-events.md](noise-events.md), [frame-events.md](frame-events.md) and [measurement-records.md](measurement-records.md), so a seed gives the same bytes on a GPU and on the CPU. The samplers are private. The GPU times on this page are estimates.
 
 ## What runs where
 
@@ -21,6 +21,8 @@ An event at $q = 2$ is an atomic XOR of a 32-bit word. At $q > 2$ it is an addit
 `sdim/_gpu_frames.py` turns the table of a circuit into the arrays of an error model, where a noise gate is a source and its rows are what the X and Z of its qudits reach. So circuits take the same kernels with $D = 1$, and three more in `frames.cpp` for first events, fills and constants. The table comes from the numba twin of the frame sampler, which has it as arrays. Circuits with a detector that is not linear in the records stay on the CPU.
 
 ## Measurement records
+
+Circuit records at composite $q$ stay on the CPU. At prime $q$ each record, given the earlier records and the noise, is fixed or uniform over all $q$ values. At composite $q$ it can also be uniform over a smaller set. For example, $2m = 2 \pmod 4$ allows just 1 and 3. The CPU uses the divisor of each [record relation](measurement-records.md#composite-q) to draw from the right set. The GPU record kernels lack that step, so both the relation and dense record plans reject composite $q$. Drawing noise events from an existing model only needs modular addition and does support composite $q$.
 
 `sdim/_gpu_records.py` draws the records of circuits at prime $q$, from the relations of [measurement-records.md](measurement-records.md). The values of a record for all shots of a piece lie together as a column, so one operation at $q = 2$ handles 64 shots. A piece is drawn as follows.
 
@@ -229,7 +231,7 @@ contains generator state, a result or an alias of the input.
 
 clang writes PTX 7.0, which drivers from r445 on accept. `nvcc` 13.5 writes PTX 9.5, which needs r620. The target is sm_75, and `ptxas` 13.5 accepts the files for sm_75, sm_80, sm_90 and sm_120.
 
-The tests need no GPU. A test without clang compares the hash of the C++ sources with the one in the first line of each PTX file. `tests/gpu/driver.cpp` is a stand-in for the driver that runs the kernels in loops, in order or shuffled, on one or several threads. The kernels come from two places: the C++ source, and the PTX file itself, which `tests/gpu/ptx_to_c.py` turns into C. Both give the stored rows of `event_vectors.json` and those of the CPU on random models at 13 values of $q$ from 2 to 2147483629. A real GPU still has to show that its driver takes the PTX, that the bytes are equal there, and how fast it is.
+The tests need no GPU. A test without clang compares the hash of the C++ sources with the one in the first line of each PTX file. `tests/gpu/driver.cpp` is a stand-in for the driver that runs the kernels in loops, in order or shuffled, on one or several threads. The kernels come from two places: the C++ source, and the PTX file itself, which `tests/gpu/ptx_to_c.py` turns into C. Both give the stored rows of `event_vectors.json` and those of the CPU on random models at 13 values of $q$ from 2 to 2147483629. The stand-in checks kernel results. Checking whether a driver accepts the PTX and measuring transfers and launch times require a real GPU.
 
 ## What it can gain
 
