@@ -1307,9 +1307,42 @@ from sdim import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 c = from_stim("X_ERROR(0.1) 0\\nDEPOLARIZE1(0.01) 0 1\\nM 0 1\\nDETECTOR rec[-1]\\nDETECTOR rec[-2]\\n", {q})
-det, obs = DetectorErrorModel.from_circuit(c).compile_sampler(1).sample(5)
+import numpy as np
+model = DetectorErrorModel.from_circuit(c)
+sampler = model.compile_sampler(1)
+det, obs = sampler.sample(5)
 assert det.shape == (5, 2)
-found = [m for m in ("_poisson_build", "_poisson_draw", "_poisson_tables") if "sdim." + m in sys.modules]
+rest = sampler.sample(2050)
+found = [m for m in ("_poisson_build", "_poisson_draw", "_poisson_tables", "_poisson_tiles") if "sdim." + m in sys.modules]
 assert not found, found
+
+# Every fallback must load before taking the stream lock. Even when
+# that import fails, a retry must start on the very same shot.
+stream = sampler._events
+class Watch:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "sdim._poisson_tiles":
+            assert not stream._lock._is_owned()
+            raise ModuleNotFoundError(fullname, name=fullname)
+watch = Watch()
+sys.meta_path.insert(0, watch)
+other = np.dtype(np.int64).newbyteorder()
+try:
+    for call in (lambda: stream.rows(3), lambda: stream.sample(3, other), lambda: stream.sample_fired(3, None, other)):
+        try:
+            call()
+        except ModuleNotFoundError as error:
+            assert error.name == "sdim._poisson_tiles"
+        else:
+            raise AssertionError("the tile methods were already loaded")
+        assert stream._next == 2055
+finally:
+    sys.meta_path.remove(watch)
+tail = np.concatenate(stream.sample(3, other), axis=1)
+assert "sdim._poisson_tiles" in sys.modules
+expected = model.sample(2058, seed=1)
+for first, more, all_rows in zip((det, obs), rest, expected, strict=True):
+    np.testing.assert_array_equal(np.concatenate((first, more)), all_rows[:2055])
+np.testing.assert_array_equal(tail, np.concatenate(expected, axis=1)[2055:])
 """
     subprocess.run([sys.executable, "-c", code], check=True)
