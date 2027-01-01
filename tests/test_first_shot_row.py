@@ -12,6 +12,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _frame_forward, _measurement_records, _object_shot, read_circuit, write_circuit
 from sdim._circuit_object import held_core
+from sdim.circuit import operations_of
 from sdim.pauli_channel import canonical_pauli_probs
 from sdim.stim_io import from_stim
 
@@ -531,3 +532,23 @@ def test_long_circuits_with_an_object(q, noisy, monkeypatch):
             assert used == (["search"] if q > 128 else ["plan"])
         else:
             assert "search" not in used
+
+
+@pytest.mark.parametrize("q", [2, 3, LARGE])
+def test_texts_without_noise(q, tmp_path):
+    """Which of them get a plan in the first call, with the rows and the state of a call with a plan."""
+    for rounds, tiny in (3, True), (40, False), (200, False):
+        write_circuit(chain_code(q, 8, rounds, noisy=False), str(tmp_path / "c.chp"))
+
+        def make():
+            return read_circuit(str(tmp_path / "c.chp"))
+        for reset_columns in True, False:
+            same(*both_ways(make, 5, _reset_columns=reset_columns))
+            program = Program(make())
+            program.sample_measurements(1, _reset_columns=reset_columns)
+            if q > 2:       # the small ones have taken their row first, and then finished the plan
+                assert "_record_plan" in program.__dict__ and ("_pending_reference" in program.__dict__)
+            else:
+                assert ("_record_plan" in program.__dict__) is (rounds == 200 and not reset_columns)
+            assert _object_shot.takes_plan(operations_of(make()).unread[1][0], reset_columns) is (
+                not tiny if q > 2 else rounds == 200 and not reset_columns)

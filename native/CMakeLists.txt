@@ -257,6 +257,8 @@ endif()
 # The reader of a Stim text runs up to 8 % slower when the linker moves it by 16 bytes, so that a change elsewhere changes its speed.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   set_source_files_properties(src/circuit_core.cpp PROPERTIES COMPILE_OPTIONS "-falign-functions=32;-falign-loops=32;-falign-jumps=32")
+  # The rows of a plan at a large q take up to 1.5 times as long when the linker moves their loops within a cache line.
+  set_source_files_properties(src/record_rows.cpp PROPERTIES COMPILE_OPTIONS "-falign-functions=64;-falign-loops=64")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # The code of a first call in one place, so that a process holds less of the extension in memory.

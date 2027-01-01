@@ -746,12 +746,12 @@ def _first_plan(circuits: list, n: int, q: int, reset_columns: bool, same: tuple
     `first_plan` of sdim._form_shots with tell=True, which is only loaded for circuits that forms can serve. `same` is a kept
     (key, plan, ..) for the same circuits with the other columns, or None.
     """
-    noisy = any(map(has_noise, circuits))
+    noisy = q == 2 and any(map(has_noise, circuits))
     if len(circuits) == 1 and (q > 2 or noisy or not _may_have_forms(circuits[0], n)):
         plan = _store_plan(circuits[0], n, q, reset_columns, same)
         if plan is not None and (plan is not STOPPED or q > 2 or noisy):        # at q = 2 forms may still serve it
             return plan
-    if noisy:
+    if noisy or q > 2 and any(map(has_noise, circuits)):
         return plan_of(circuits, n, q, reset_columns=reset_columns, tell=True, probe=True)
     from ._form_shots import first_plan
 
@@ -946,8 +946,8 @@ def _search(native, store, held, size, known, reset_columns: bool, only: bool = 
     With `only` the first stops after the search.
     """
     core, objects = held[:2]
-    n, q, noisy = core.num_qudits, core.dimension, core.has_gate(_NOISE_BYTES)
-    if q == 2 and not noisy and _has_forms(noisy, core.totals(), n):
+    q = core.dimension
+    if q == 2 and _has_forms(core.has_gate(_NOISE_BYTES), core.totals(), core.num_qudits):
         return None
     tables = [] if size is None else _tables_of(store, objects)
     if tables is None:
@@ -967,7 +967,9 @@ def _search(native, store, held, size, known, reset_columns: bool, only: bool = 
 
 def plan_first(core) -> bool:
     """Whether two calls for one shot take less time if the first makes the plan."""
-    return core.totals()[0] > _SHORT and (core.dimension <= _PLAN_FIRST or not core.has_noise())
+    if not core.has_noise():
+        return core.totals()[0] > (_TINY if core.dimension > 2 else _SHORT)
+    return core.totals()[0] > _SHORT and core.dimension <= _PLAN_FIRST
 
 
 def first_row(program, store, held, unread: bool, wide: bool, reset_columns: bool):
@@ -996,9 +998,9 @@ def first_row(program, store, held, unread: bool, wide: bool, reset_columns: boo
 
 # Up to this many operations the first call for one shot takes its row from the relations and finishes the plan too, in some us. The
 # row reads each operation, while the search leaves out rounds that repeat. So for longer circuits two calls take less time with a plan
-# at once if they have no noise, and with noise up to this q. Above it the values of a plan's row take longer, and the row from the
-# relations comes first at any length.
-_SHORT, _PLAN_FIRST = 1 << 12, 128
+# at once, and with noise that is so up to this q. Above it the values of a plan's row take longer, and the row from the relations comes
+# first at any length. Without noise at odd q the row saves less, and only up to fewer operations.
+_SHORT, _PLAN_FIRST, _TINY = 1 << 12, 128, 512
 # Up to this many operations at q = 2 a circuit that was made gate by gate gets an object for its plan.
 _SMALL = 2500
 

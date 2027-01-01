@@ -6670,8 +6670,8 @@ class Program:
             records = None
             if (type(shots) is int and shots == 1 and "_record_plan" not in self.__dict__ and chunk_size is None and method == "frame"
                     and reference == "tableau" and type(_reset_columns) is bool and type(self) is Program
-                    and _only_store(self.circuits) is not None
-                    and (row := self._text_row(dtype, bit_packed, _reset_columns)) is not None):
+                    and "_first_row" not in self.__dict__ and (store := _only_store(self.circuits)) is not None
+                    and (row := self._text_row(store, dtype, bit_packed, _reset_columns)) is not None):
                 return row
             if type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
                 if _RECORD_CALLS is not None and "_record_plan" in self.__dict__:
@@ -6695,17 +6695,19 @@ class Program:
                                     bit_packed=bit_packed, method=method, reference=reference,
                                     **({} if _reset_columns else {"_reset_columns": False}))
 
-    def _text_row(self, dtype, bit_packed, reset_columns: bool) -> np.ndarray | None:
+    def _text_row(self, store, dtype, bit_packed, reset_columns: bool) -> np.ndarray | None:
         """The row of sample_measurements(1) for the first call of a program on one circuit (see _object_shot.first_row), or None."""
-        if ("_first_row" in self.__dict__ or _backend._native() is None or not (_streams.EVENTS and _streams.FRAMES)
-                or _chain() is not None or _own_shots(self)):
-            return None
-        store = _unread_store(self.circuits)
-        if store is not None:
-            held = store.unread         # None if another thread has just read it
-            if held is not None and _object_shot.takes_plan(held[1][0]):
+        held = store.unread         # which another thread may take away
+        # The calls that a plan answers go on at once.
+        if held is not None:
+            if _object_shot.takes_plan(held[1][0], reset_columns):
                 self.__dict__.setdefault("_first_row", 0)       # later calls don't ask again
                 return None
+        elif store.kept_core is None and not store.folded and self.circuits[0].dimension > 2:
+            return None         # its plan needs no object, see wants_object of sdim._measurement_records
+        if _backend._native() is None or not (_streams.EVENTS and _streams.FRAMES) or _chain() is not None or _own_shots(self):
+            return None
+        if held is not None:
             return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
         return _under_loaded(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
 

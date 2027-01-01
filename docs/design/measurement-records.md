@@ -230,7 +230,8 @@ The first call for one shot can give its row before the plan for many shots is r
 The two passes read every operation, but the search leaves out rounds that repeat, and so does the first row of a plan. So for some circuits two calls take less time together if the first one makes the plan. These are the circuits that get a plan in the first call.
 
 - Those with loops.
-- Those from a text, or with an object from an earlier call, that have more than 4,096 operations and no noise or a q of at most 128. At larger q the values of a plan's row take longer than the two passes.
+- Those from a text, or with an object from an earlier call, that have noise, more than 4,096 operations and a q of at most 128. At larger q the values of a plan's row take longer than the two passes.
+- The same without noise, if they have more than 512 operations at odd q, or at least 4,096 operations or more than 256 qudits at q = 2. At q = 2 and with the columns of `RESET` the first row of a text still comes first, and the second call makes the plan.
 - Those that were made gate by gate. At q = 2 these are the ones with more than 2,500 operations, and at odd q all of them. Their plan comes from the arrays that hold the gates, in `planned_frame` of `native/src/core_records.cpp`. The object that the two passes need would read all gates once more.
 - Those with a table of probabilities at a noise gate, or with a detector that is not a sum.
 

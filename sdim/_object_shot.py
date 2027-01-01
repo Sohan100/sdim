@@ -184,9 +184,13 @@ def _keeps_shot_arrays(unread) -> bool:
     return True
 
 
-def takes_plan(core) -> bool:
+def takes_plan(core, reset_columns: bool) -> bool:
     """Whether the first call on the object of a text makes its plan, so that `first_row` has nothing to give."""
-    return core.has_noise() and _measurement_records.plan_first(core)
+    records = _measurement_records
+    if core.dimension > 2 or core.has_noise():
+        return records.plan_first(core)
+    # The plan from forms, or the search before them, can use nothing of a first row. With RESET columns that row comes first in any case.
+    return not reset_columns and records._has_forms(False, core.totals(), core.num_qudits)
 
 
 def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, locked: bool = False):
