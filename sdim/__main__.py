@@ -66,6 +66,7 @@ if __name__ == "__main__":      # before the imports that a short command doesn'
 import argparse
 import contextlib
 import gc
+import os
 from pathlib import Path
 
 from . import gatedata
@@ -215,30 +216,64 @@ def _row_writer(out, fmt: str, label: str, q: int, columns: int):
             yield writer.write
 
 
+def _opened(path, mode: str):
+    try:
+        return open(path, mode)
+    except OSError as error:
+        raise _Exit(_USAGE, f"cannot write {path}: {error}") from None
+
+
+@contextlib.contextmanager
+def _staged(path):
+    """
+    The file to write for path, which gets its bytes when the block ends without an error. That is a temporary file beside it,
+    or path itself where it is a pipe or a device or where its folder takes no new file.
+    """
+    from ._shots import _replacement
+
+    try:
+        target, temporary, mode = _replacement(path)
+    except OSError:
+        target = temporary = mode = None
+    if target is None or mode is not None or not os.path.basename(path):
+        with _opened(path, "ab"):           # refuses what cannot be written before anything is
+            pass
+    if temporary:
+        try:
+            os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600))
+        except OSError:
+            temporary = None
+    if not temporary:
+        yield path
+        return
+    try:
+        yield temporary
+        try:
+            if mode is not None:
+                old, new = os.stat(target), os.stat(temporary)
+                if old.st_nlink > 1 or (old.st_uid, old.st_gid) != (new.st_uid, new.st_gid):
+                    raise OSError("the other links and the owner stay")
+                os.chmod(temporary, mode)
+            os.replace(temporary, target)
+        except OSError:
+            # A mount point and the file of somebody else in a folder like /tmp can be written and not replaced.
+            import shutil
+
+            with open(temporary, "rb") as source, _opened(path, "wb") as sink:
+                shutil.copyfileobj(source, sink)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(temporary)
+
+
 @contextlib.contextmanager
 def _binary_outputs(path, obs_path=None):
     """Stage both regular files, then close both streams before replacing either file."""
-    from ._shots import _output
-
     with contextlib.ExitStack() as stack:
-        def staged(path):
-            try:
-                return stack.enter_context(_output(path))
-            except OSError:
-                # A folder that takes no new file can hold one that can be written.
-                opened(path, "ab").close()
-                return path
-
-        def opened(path, mode, name=None):
-            try:
-                return open(path, mode)
-            except OSError as error:
-                raise _Exit(_USAGE, f"cannot write {name or path}: {error}") from None
-
-        target = None if path is None else staged(path)
-        other = None if obs_path is None else staged(obs_path)
-        out = sys.stdout.buffer if target is None else stack.enter_context(opened(target, "wb", path))
-        obs = None if other is None else stack.enter_context(opened(other, "wb", obs_path))
+        target = None if path is None else stack.enter_context(_staged(path))
+        other = None if obs_path is None else stack.enter_context(_staged(obs_path))
+        out = sys.stdout.buffer if target is None else stack.enter_context(_opened(target, "wb"))
+        obs = None if other is None else stack.enter_context(_opened(other, "wb"))
         yield out, obs
 
 
@@ -409,6 +444,19 @@ def _switches(args):
         gatedata._SWEEP_VALUES, gatedata._TAGS = before
 
 
+def _let_go(error) -> None:
+    """
+    The traceback and any chained error keep the circuit and the shot buffers alive. An ExitStack keeps the traceback in its
+    own frame, and the end of the process does not collect such a cycle.
+    """
+    traceback = error.__traceback__
+    while traceback is not None:
+        with contextlib.suppress(RuntimeError):         # main still runs
+            traceback.tb_frame.clear()
+        traceback = traceback.tb_next
+    error.__traceback__ = error.__cause__ = error.__context__ = None
+
+
 def main(argv=None) -> int:
     """Runs the command line on argv (sys.argv[1:] by default) and returns the exit code."""
     parser = _Parser(prog="python -m sdim", description="Sampling and detector error models of sdim circuits.")
@@ -459,12 +507,15 @@ def main(argv=None) -> int:
         with _switches(args):
             verbs[args.verb](args)
     except _Exit as error:
+        _let_go(error)
         print(str(error), file=sys.stderr)
         return error.code
     except ShotFileError as error:
+        _let_go(error)
         print(str(error), file=sys.stderr)
         return _USAGE
     except OSError as error:
+        _let_go(error)
         if isinstance(error, BrokenPipeError):
             return 0
         print(str(error), file=sys.stderr)
@@ -472,9 +523,8 @@ def main(argv=None) -> int:
     except BrokenPipeError:
         return 0
     except MemoryError as error:
-        # The traceback and any chained error can keep the circuit and shot buffers alive.
-        # Release them before formatting the detail, which can itself run out of memory.
-        error.__traceback__ = error.__cause__ = error.__context__ = None
+        # Before formatting the detail, which can itself run out of memory.
+        _let_go(error)
         message = "not enough memory for this circuit and these options"
         try:
             detail = str(error)

@@ -1,5 +1,8 @@
 """`python -m sdim sample` finds the measurements of a circuit without making its instructions, and writes the same files."""
+import os
 import random
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -280,6 +283,8 @@ def test_detect_needs_two_writable_outputs(tmp_path, capsys, q):
         assert ("two files" if other.exists() else "missing") in error
         assert out.read_bytes() == alias.read_bytes() == b"saved"
         assert not list(tmp_path.glob(".sdim-*.tmp"))
+    assert not main([*args, "--obs_out", str(tmp_path / "obs")])
+    assert out.read_bytes() == alias.read_bytes() != b"saved"       # written through each link
 
 
 @pytest.mark.parametrize("q", (2, 3, 6))
@@ -289,34 +294,45 @@ def test_refused_outputs_are_named(tmp_path, capsys, verb, q):
     path = tmp_path / "c.stim"
     path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
     args = [verb, "--in", str(path), "--dimension", str(q)] + (["--shots", "5"] if verb == "detect" else [])
-    for out in (tmp_path, tmp_path / "missing" / "out"):
+    for out in (tmp_path, tmp_path / "missing" / "out", "", f"{tmp_path / 'new'}{os.sep}"):
         assert main([*args, "--out", str(out)]) == 1
         error = capsys.readouterr().err
         assert f"cannot write {out}: " in error and ".sdim-" not in error
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("q", (2, 3, 6))
 @pytest.mark.parametrize("verb", ("detect", "analyze_errors"))
-def test_writable_file_in_a_folder_that_takes_no_new_file(tmp_path, monkeypatch, capsys, verb, q):
-    from contextlib import contextmanager
-
-    from sdim import _shots
-
+@pytest.mark.parametrize("call", ("open", "replace"))
+def test_writable_file_that_cannot_be_replaced(tmp_path, monkeypatch, verb, q, call):
+    """Its folder takes no new file, or it is a mount point or the file of somebody else in a folder like /tmp."""
     path, out, obs, expected = (tmp_path / name for name in ("c.stim", "out", "obs", "expected"))
     path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
     args = [verb, "--in", str(path), "--dimension", str(q)] + (["--shots", "50", "--seed", "3"] if verb == "detect" else [])
     assert not main([*args, "--out", str(expected)])
 
-    @contextmanager
-    def no_new_file(target):
-        raise PermissionError(13, "Permission denied", str(target) + ".tmp")
-        yield
+    def refuse(name, *args, **kwargs):
+        if ".sdim-" in str(name):
+            raise PermissionError(13, "Permission denied", str(name))
+        return before(name, *args, **kwargs)
 
-    monkeypatch.setattr(_shots, "_output", no_new_file)
+    before = getattr(os, call)
+    monkeypatch.setattr(os, call, refuse)
     out.write_bytes(b"longer than what comes now" * 100)
     obs.write_bytes(b"old")
     assert not main([*args, "--out", str(out), *(["--obs_out", str(obs)] if verb == "detect" else [])])
     assert out.read_bytes() == expected.read_bytes() and (verb != "detect" or obs.read_bytes() != b"old")
+    assert not list(tmp_path.glob(".sdim-*.tmp"))
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+@pytest.mark.parametrize("verb", ("detect", "analyze_errors"))
+def test_a_full_disk_gives_one_line(tmp_path, verb):
+    path = tmp_path / "c.stim"
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\n")
+    args = [sys.executable, "-m", "sdim", verb, "--in", str(path), "--out", "/dev/full"]
+    done = subprocess.run(args + (["--shots", "5"] if verb == "detect" else []), capture_output=True, text=True)
+    assert done.returncode == 1 and done.stderr.count("\n") == 1 and "No space left" in done.stderr
 
 
 @pytest.mark.parametrize("verb", ("detect", "analyze_errors"))
