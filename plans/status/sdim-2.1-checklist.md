@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 20:30 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 20:32 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -33,7 +33,7 @@ The owner's rule of Jan 1, on top of the review agents above. Nobody does the ot
 
 | Finished or nearly finished work | Built by | Own review | Reviewed by | State, Jan 1 |
 |---|---|---|---|---|
-| `light-matching-load` 389dcc7d on 6a054541 | Codex | READY | Planner | in work since 19:41 UTC |
+| `light-matching-load` 389dcc7d on 6a054541 | Codex | READY | Planner | HOLD since 20:26 UTC, speedup confirmed, one wrong result after a copy, new decoders slower at q > 2, two faults with threads and Ctrl+C |
 | `long-loop-and-fork-repairs` 7bd9ba2b on 51fc1caa | Planner | second round open | Codex | HOLD, two new faults and two smaller points from Codex, 19:43 to 19:55 UTC, repairs in work |
 | `measurement-columns-first-shot` | Planner | last round open | Codex | waits for the commit |
 | `folded-unread-parts` dbbdb17a on 6df49fd9 | Planner | in work since 20:12 UTC | Codex | now or after READY, as it suits |
