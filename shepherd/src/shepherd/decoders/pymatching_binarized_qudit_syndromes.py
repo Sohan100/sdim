@@ -535,9 +535,6 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # The pickle carries the edges' lines, not the model they are read from.
         self._find_edge_lines()
         state = self.__dict__.copy()
-        fixed = state.get("_fixed_edges")
-        if fixed is not None:
-            state.update(edge_u=fixed[0], edge_v=fixed[1], edge_weight=fixed[2], dimension=fixed[3])
         for k in _DERIVED:
             state.pop(k, None)
         if type(self) is CompiledMatchingDecoder:

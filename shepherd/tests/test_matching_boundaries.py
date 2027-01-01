@@ -1,4 +1,7 @@
 """Equal-weight boundary matches must leave two-edge ties to PyMatching."""
+import copy
+import pickle
+
 import numpy as np
 import pytest
 
@@ -278,11 +281,27 @@ def test_quiet_call_fixes_the_boundary_ends(q, monkeypatch):
             decoder.decode_shots(rows)
     assert "_matching" not in vars(decoder)
     np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
-    import pickle
+    for got, want in zip(decoder.decode_shots_with_lines(rows), reference.decode_shots_with_lines(rows)):
+        np.testing.assert_array_equal(got, want)
 
-    for recovered in (decoder, pickle.loads(pickle.dumps(decoder))):
-        for got, want in zip(recovered.decode_shots_with_lines(rows), reference.decode_shots_with_lines(rows)):
-            np.testing.assert_array_equal(got, want)
+
+@pytest.mark.parametrize("loaded", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 2147483647])
+def test_a_copy_takes_the_present_weights(q, loaded, monkeypatch):
+    """The first call fixes the graph of a decoder. A copy makes its own from the arrays as they are."""
+    decoder = matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=2, num_observables=1, edge_u=np.array([0, 1, 0]), edge_v=np.array([-1, -1, 1]),
+        edge_cu=np.array([1, 1, 1]), edge_cv=np.array([0, 0, q - 1]), edge_obs=np.array([[0], [0], [1]]),
+        edge_weight=np.ones(3), matching_passes=2)
+    if not loaded:
+        monkeypatch.setattr(matching, "_is_loaded", lambda: False)
+    row = np.array([[1, q - 1]])
+    assert decoder.decode_shots(row).tolist() == [[1]]
+    decoder.edge_weight[2] = 10.0       # now the two edges to the boundary are shorter
+    for copied in (copy.deepcopy(decoder), pickle.loads(pickle.dumps(decoder))):
+        assert copied.edge_weight.tolist() == [1, 1, 10]
+        assert copied.decode_shots(row).tolist() == [[0]]
+    assert decoder.decode_shots(row).tolist() == [[1]]
 
 
 def test_fixed_dimension_on_sparse_and_recorded_rows(monkeypatch):
