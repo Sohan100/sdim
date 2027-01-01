@@ -510,12 +510,14 @@ public:
                     observables, item, static_cast<Write>(write), isa, static_cast<int64_t>(det.shape(0)));
     }
 
-    // The shots first .. first + n - 1 of one tile as new arrays (detectors, observables) of `dtype`, a NumPy type of
-    // integers, or with `packed` (q = 2) of bits in uint8. None if they are not of one tile, for arrays that the pool of
-    // buffers can take, and where `sample` or its caller would raise an error.
-    nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables, bool packed,
+    // New detector and observable arrays. Ordinarily the call stays in one tile and below the
+    // buffer pool's byte threshold. For unpacked, native-width results the caller can also ask for
+    // that many values across tiles, after checking the work of every tile.
+    template <bool residues>
+    SDIM_FIRST_CALL nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables, bool packed,
                           const std::string& isa_text) {
-        if (first < 0 || n < 1 || n > shots_ || first % shots_ + n > shots_) {
+        if (first < 0 || n < 1 || n > (residues ? kSmallBytes - 1 : shots_) ||
+            first > INT64_MAX - shots_ - n || (!residues && first % shots_ + n > shots_)) {
             return nb::none();
         }
         const Isa isa = checked_isa(isa_text);
@@ -527,16 +529,34 @@ public:
             Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64))) {
             return nb::none();
         }
-        const int64_t item = dtype.ptr() == np.u8 ? 1 : dtype.ptr() == np.i64 ? 8 : nb::cast<int64_t>(dtype.attr("itemsize"));
+        int64_t item = from_item;
+        if constexpr (residues) {
+            if (!item) item = 1;
+            if (packed || (dtype.ptr() != (item == 1 ? np.u8 : item == 2 ? np.u16 : np.u32) &&
+                           !(item == 4 && dtype.ptr() == np.i32)))
+                return nb::none();
+        } else {
+            if (dtype.ptr() == np.u8) item = 1;
+            else if (dtype.ptr() == np.i64 || dtype.ptr() == np.u64) item = 8;
+            else if (dtype.ptr() == np.u16) item = 2;
+            else if (dtype.ptr() == np.u32 || dtype.ptr() == np.i32) item = 4;
+            else {
+                // The public sampler checks this too. A matching item size alone does not
+                // make the destination an array of native integers.
+                const auto kind = nb::cast<std::string>(dtype.attr("kind"));
+                if ((kind != "i" && kind != "u") || !nb::cast<bool>(dtype.attr("isnative"))) return nb::none();
+                item = nb::cast<int64_t>(dtype.attr("itemsize"));
+            }
+        }
         if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item || (packed && item != 1)) {
             return nb::none();
         }
         const int64_t det_columns = packed ? (detectors + 7) >> 3 : detectors;
         const int64_t obs_columns = packed ? (observables + 7) >> 3 : observables;
-        if (n * std::max(det_columns, obs_columns) * item >= kSmallBytes) {
+        if (n * std::max(det_columns, obs_columns) * (residues ? 1 : item) >= kSmallBytes) {
             return nb::none();
         }
-        if (first / shots_ >= kMaxPairs / std::max<int64_t>(n_blocks_, 1)) {
+        if ((residues ? first + n - 1 : first) / shots_ >= kMaxPairs / std::max<int64_t>(n_blocks_, 1)) {
             return nb::none();
         }
         void *det_at = nullptr, *obs_at = nullptr;
@@ -797,15 +817,41 @@ private:
         return true;
     }
 
+    // Copy a positive number of bytes per row. The last piece ends
+    // at the end of the row, possibly overlapping the preceding one.
+    SDIM_FIRST_CALL void split(const uint8_t* rows, int64_t n, uint8_t* out, int64_t width) const {
+        const auto pieces = [&](auto bytes) {
+            constexpr int64_t step = decltype(bytes)::value;
+            for (int64_t i = 0; i < n; ++i) {
+                const uint8_t* from = rows + i * stride_;
+                uint8_t* to = out + i * width;
+                for (int64_t j = 0; j < width - step; j += step) std::memcpy(to + j, from + j, step);
+                std::memcpy(to + (width - step), from + (width - step), step);
+            }
+        };
+        if (width >= 16) pieces(std::integral_constant<int, 16>{});
+        else if (width >= 8) pieces(std::integral_constant<int, 8>{});
+        else if (width >= 4) pieces(std::integral_constant<int, 4>{});
+        else if (width >= 2) pieces(std::integral_constant<int, 2>{});
+        else pieces(std::integral_constant<int, 1>{});
+    }
+
     // `sample` for checked arguments. `item` is the bytes of a value, 0 for packed bits, and `whole` the shots of the call
     // that this is a part of.
-    void write_shots(int64_t first, int64_t from, int64_t to, uint8_t* det_out, uint8_t* obs_out, int64_t detectors,
+    SDIM_FIRST_CALL void write_shots(int64_t first, int64_t from, int64_t to, uint8_t* det_out, uint8_t* obs_out, int64_t detectors,
                      int64_t observables, int item, Write how, Isa isa, int64_t whole) {
         const int from_item = q_ == 2 ? 0 : residue_bytes(q_);
         const auto row = [&](int64_t width) { return item ? width * item : (width + 7) >> 3; };
         const int64_t det_row = row(detectors), obs_row = row(observables);
         const auto put = [&](const uint8_t* rows, int64_t at, int64_t n) {
             if (q_ != 2) {
+                // Short native-width rows only need splitting. Avoid entering
+                // the widening kernels or calling a copy function for each row.
+                if (item == from_item && how == Write::all && std::max(det_row, obs_row) <= 128) {
+                    if (det_row) split(rows, n, det_out + at * det_row, det_row);
+                    if (obs_row) split(rows + det_row, n, obs_out + at * obs_row, obs_row);
+                    return;
+                }
                 write_residues(rows, from_item, stride_, n, 0, detectors, item, det_out + at * det_row, how, isa);
                 write_residues(rows, from_item, stride_, n, detectors, observables, item, obs_out + at * obs_row, how, isa);
                 return;
@@ -1050,8 +1096,10 @@ void bind_poisson_rows(nb::module_& m) {
         .def("draw", &EventRows::draw, "first"_a, "n"_a, "out"_a.noconvert(), "isa"_a)
         .def("sample", &EventRows::sample, "first"_a, "from"_a, "to"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
              "detectors"_a, "observables"_a, "packed"_a, "write"_a, "isa"_a)
-        .def("sample_new", &EventRows::sample_new, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a, "packed"_a,
-             "isa"_a)
+        .def("sample_new", &EventRows::sample_new<false>, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a,
+             "packed"_a, "isa"_a)
+        .def("sample_residues", &EventRows::sample_new<true>, "first"_a, "n"_a, "dtype"_a, "detectors"_a,
+             "observables"_a, "packed"_a, "isa"_a)
         .def("sparse", &EventRows::sparse, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a, "way"_a, "isa"_a)
         .def_prop_ro("blocks", &EventRows::blocks)
         .def_prop_ro("events", &EventRows::events);
