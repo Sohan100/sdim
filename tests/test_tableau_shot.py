@@ -373,7 +373,7 @@ def test_the_gate_ids_are_those_of_the_gate_table():
 
 @_with_flat_shot
 def test_what_a_flat_shot_leaves_to_the_other_paths(monkeypatch):
-    monkeypatch.setattr("sdim._circuit_core.tableau_shot", lambda *_: None)      # which takes noise
+    monkeypatch.setattr("sdim._object_shot.tableau_shot", lambda *_: None)      # which takes noise
     def takes(circuit, **state):
         p = Program(circuit)
         p.__dict__.update(state)
@@ -916,7 +916,7 @@ def looped(q, seed, *, noise=False):
 
 @pytest.mark.parametrize("q", [2, 3, 5])
 def test_a_circuit_with_loops_runs_from_the_arrays(q, monkeypatch):
-    monkeypatch.setattr("sdim._circuit_core.tableau_shot", lambda *_: None)      # which takes loops first
+    monkeypatch.setattr("sdim._object_shot.tableau_shot", lambda *_: None)      # which takes loops first
     for seed in range(15):
         text = looped(q, seed)
         got = run(from_stim(text, q), seed, "flat", "sample")
@@ -1047,6 +1047,19 @@ def test_the_one_call_stops_where_something_was_replaced(monkeypatch):
         random.seed(9)
         assert np.array_equal(Program(c).sample_measurements(1, method="tableau"), row)
         assert spy.did == [True, False]
+
+
+@_with_flat_shot
+def test_a_text_with_loops_takes_the_one_call(monkeypatch):
+    looped, rows = "H 0\nREPEAT 5 {\nM 0 1\nH 0\n}\nM 0", []
+    for off in (False, True):
+        with monkeypatch.context() as m:
+            spy = one_call(m, off)
+            random.seed(3)
+            p = Program(from_stim(looped))
+            rows.append([p.sample_measurements(1, method="tableau").tolist(), str(p.measurement_results), str(p.stabilizer_tableau)])
+            assert any(spy.did) is not off
+    assert rows[0] == rows[1]
 
 
 @_with_flat_shot

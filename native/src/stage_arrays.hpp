@@ -16,17 +16,20 @@
 namespace sdim_native {
 
 // A one-dimensional array of someone else, with the names of nb::ndarray. One that comes from Python stays held.
-// Given is the type of the values in Python.
-template <typename T, typename Given = T>
+// Given is the type of the values in Python, and a tag may be as_given.
+template <typename T, typename Given = T, typename... Tags>
 class View {
 public:
-    using Array = nanobind::ndarray<const Given, nanobind::ndim<1>, nanobind::c_contig, nanobind::device::cpu>;
+    using Array = nanobind::ndarray<const Given, nanobind::ndim<1>, nanobind::c_contig, nanobind::device::cpu, Tags...>;
     View() = default;
     View(const T* data, size_t size) : data_(data), size_(size) {}
     template <typename Kept>
     View(const std::vector<T, Kept>& a) : View(a.data(), a.size()) {}   // NOLINT: a vector is given as it is
     template <typename Kept>
     View(std::vector<T, Kept>&&) = delete;
+    // The other view stays the one that holds the array.
+    template <typename... Others>
+    View(const View<T, Given, Others...>& a) : View(a.data(), a.shape(0)) {}   // NOLINT
     View(const Array& a) : data_(reinterpret_cast<const T*>(a.data())), size_(a.shape(0)), held_(a) {}      // NOLINT
     size_t shape(int) const { return size_; }
     const T* data() const { return data_; }
@@ -129,9 +132,9 @@ constexpr auto bound = &Bound<Stage>::call;
 
 namespace nanobind::detail {
 // A View argument takes what its nb::ndarray takes.
-template <typename T, typename Given>
-struct type_caster<sdim_native::View<T, Given>> {
-    using Value = sdim_native::View<T, Given>;
+template <typename T, typename Given, typename... Tags>
+struct type_caster<sdim_native::View<T, Given, Tags...>> {
+    using Value = sdim_native::View<T, Given, Tags...>;
     using Array = typename Value::Array;
     static constexpr auto Name = make_caster<Array>::Name;
     template <typename>
@@ -140,7 +143,7 @@ struct type_caster<sdim_native::View<T, Given>> {
     static constexpr bool can_cast() { return true; }
 
     bool from_python(handle src, uint8_t flags, cleanup_list* cleanup) noexcept { return array_.from_python(src, flags, cleanup); }
-    explicit operator Value() { return Value(static_cast<Array&>(array_.value)); }
+    explicit operator Value() { return Value(static_cast<Array&>(array_)); }
 
 private:
     make_caster<Array> array_;

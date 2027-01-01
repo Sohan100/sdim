@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, read_circuit, write_circuit
+from sdim import Circuit, Program, _backend, _circuit_core, _object_shot, read_circuit, write_circuit
 from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -51,7 +51,7 @@ def told(program, calls, read=True):
 
 def both(monkeypatch, make, calls, uses=None, **options):
     """What the calls on make() give with the object, after a comparison with the older ways."""
-    count, way = [0], _circuit_core.tableau_shot
+    count, way = [0], _object_shot.tableau_shot
 
     def counting(*args):
         out = way(*args)
@@ -59,10 +59,10 @@ def both(monkeypatch, make, calls, uses=None, **options):
         return out
 
     with monkeypatch.context() as patch:
-        patch.setattr(_circuit_core, "tableau_shot", counting)
+        patch.setattr(_object_shot, "tableau_shot", counting)
         got = told(make(), calls, **options)
     with monkeypatch.context() as patch:
-        patch.setattr(_circuit_core, "tableau_shot", lambda *_: None)
+        patch.setattr(_object_shot, "tableau_shot", lambda *_: None)
         want = told(make(), calls, **options)
     assert got == want
     if uses is not None:

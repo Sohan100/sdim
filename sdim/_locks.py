@@ -22,6 +22,11 @@ IN_A_CALL = ("the sampler is in the middle of another call of this thread, so a 
 # passed this point already has its frame, where the look finds the lock.
 FORKING = []
 
+# The idents of the threads that load modules inside a call. A child that is forked in the middle of a load waits forever
+# when it needs the module too, since the thread that would finish it is not there. So a fork waits for these threads, but
+# not while they load a package such as numba (see _loads_a_module of sdim.circuit).
+LOADING = []
+
 
 def let_fork() -> None:
     """Waits while another thread prepares a fork, which takes about a millisecond."""
@@ -32,6 +37,31 @@ def let_fork() -> None:
             FORKING.clear()
             return
         sleep(0.0002)
+
+
+def load_first(load) -> None:
+    """
+    `load()`, which imports modules that a call is the first to need. A fork of another thread waits until it is done. Call it
+    before the call takes a lock, since a module that loads can wait for a thread that wants the lock.
+    """
+    me = get_ident()
+    try:
+        _start_load(me)
+        load()
+    finally:
+        try:
+            LOADING.remove(me)
+        except ValueError:          # interrupted before the append, or this is a child
+            pass
+
+
+def _start_load(me: int) -> None:
+    # A function of its own, so that Ctrl+C at the end of a turn of this loop still reaches the clean-up of load_first.
+    LOADING.append(me)
+    while FORKING and me not in FORKING:
+        LOADING.remove(me)      # the fork came first
+        let_fork()
+        LOADING.append(me)
 
 
 class CopiedLock(RLock):

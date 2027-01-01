@@ -156,10 +156,14 @@ nb::object basis_state(nb::handle x, nb::handle d) {
         PyErr_Clear();
         return nb::none();
     }
-    const auto* p = static_cast<const int64_t*>(view.buf);
+    const auto* p = static_cast<const char*>(view.buf);
     const size_t count = static_cast<size_t>(view.len) / 8;
     bool all = true;
-    for (size_t i = 0; i < count && all; ++i) all = p[i] % dv == 0;
+    for (size_t i = 0; i < count && all; ++i) {
+        int64_t entry;
+        std::memcpy(&entry, p + 8 * i, 8);      // the array need not be aligned
+        all = entry % dv == 0;
+    }
     PyBuffer_Release(&view);
     return nb::bool_(all);
 }

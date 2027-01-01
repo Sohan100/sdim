@@ -157,6 +157,7 @@ set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_
     src/frame_small.cpp
     src/circuit_core.cpp
     src/circuit_core_calls.cpp
+    src/text_shot.cpp
     src/chp_core.cpp
     src/core_of_store.cpp
     src/core_string.cpp
@@ -252,6 +253,10 @@ endif()
 # The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
+endif()
+# The reader of a Stim text runs up to 8 % slower when the linker moves it by 16 bytes, so that a change elsewhere changes its speed.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set_source_files_properties(src/circuit_core.cpp PROPERTIES COMPILE_OPTIONS "-falign-functions=32;-falign-loops=32;-falign-jumps=32")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # The code of a first call in one place, so that a process holds less of the extension in memory.

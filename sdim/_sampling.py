@@ -22,7 +22,12 @@ def _bit_packed_rows(values) -> np.ndarray:
     return np.packbits(values, axis=1, bitorder="little")
 
 
+_INT64 = np.dtype(np.int64)
+
+
 def _sample_dtype(dtype, d, cache=_SAMPLE_DTYPES) -> np.dtype:
+    if dtype is np.int64 and type(d) is int and d < 1 << 62:
+        return _INT64       # the default, without what np.iinfo costs at its first use
     # The usual arguments (a dtype class or "auto", and an int d) give the same dtype every time.
     key = (dtype, d) if type(d) is int and (type(dtype) is type or type(dtype) is str) else None
     if key is not None:

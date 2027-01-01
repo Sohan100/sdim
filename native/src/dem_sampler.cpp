@@ -612,8 +612,10 @@ nb::object seed_stream_key(nb::handle seed) {
 }
 
 #if SIZE_MAX == UINT64_MAX
-nb::object xdem_coin_bits(nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> prefix,
-                          sdim_walk::ConstI64_1 blocks, sdim_walk::ConstI64_1 ptr) {
+nb::object xdem_coin_bits(
+    nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given> prefix,
+    nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given> blocks,
+    nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given> ptr) {
     const size_t n = blocks.shape(0);
     if (prefix.shape(0) != 4 || ptr.shape(0) != n + 1 ||
         reinterpret_cast<uintptr_t>(prefix.data()) % alignof(uint32_t) ||

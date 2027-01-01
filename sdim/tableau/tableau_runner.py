@@ -1052,17 +1052,20 @@ class _Chain:
 
 # 1 at the ids of N1 and N2, for store_has_gate.
 _NOISE_BYTES = bytes(k in (17, 18) for k in range(64))
+_TWO_NOISE_BYTES = bytes(k == 18 for k in range(64))
 
 
-def _has_noise_gate(operations) -> bool:
-    """Whether the operations (a list or an _OperationStore) hold an N1 or N2 gate."""
+def _has_noise_gate(operations, two: bool = False) -> bool:
+    """Whether the operations (a list or an _OperationStore) hold an N1 or N2 gate, or only whether they hold an N2 with `two`."""
     if is_store(operations):
         native = _backend._native()
         # A look at the rows, since the first shot of a circuit needs none of the arrays.
-        found = None if native is None else native.store_has_gate(operations, _NOISE_BYTES)
+        found = None if native is None else native.store_has_gate(operations, _TWO_NOISE_BYTES if two else _NOISE_BYTES)
         if found is not None:
             return found
         arrays = operations.block_arrays()
+        if two:
+            return bool((arrays[1] == 18).any())
         # Kept with the store's arrays, which its next append replaces.
         kept = operations._derived.get("has_noise_gate")
         if kept is not None and kept[0] is arrays:
@@ -1071,6 +1074,8 @@ def _has_noise_gate(operations) -> bool:
         found = bool(((gate_ids == 17) | (gate_ids == 18)).any())
         operations._derived["has_noise_gate"] = (arrays, found)
         return found
+    if two:
+        return any(instruction.gate_id == 18 for instruction in operations)
     return any(instruction.gate_id in (17, 18) for instruction in operations)
 
 
