@@ -154,3 +154,94 @@ def test_first_lift_of_single_edges(q, monkeypatch):
     monkeypatch.setattr(matching, "_is_loaded", lambda: False)
     monkeypatch.setattr(graph, "_lift_sparse", lambda *args: pytest.fail("the first lift should settle the row"))
     np.testing.assert_array_equal(short.decode_shots(data), expected)
+
+
+@pytest.mark.parametrize("q", (2, 3, 2147483647))
+@pytest.mark.parametrize("surface", (False, True))
+def test_same_lines_after_loading(q, surface):
+    """Check the order of peeling and the choice at a tie, including after a second pickle."""
+    from sdim.dem import DetectorErrorModel
+    from shepherd.benchmarking.ler import z_memory_circuit
+    from shepherd.codes.css import repetition_code, surface_code
+    from shepherd.decoders._from_circuit import _folded_model, _on_a_short_graph, decoder_for_circuit
+
+    code = surface_code(7, q) if surface else repetition_code(9, q)
+    decoder = Decoder.create("pymatching")
+
+    def circuit(rounds):
+        return z_memory_circuit(code, p=0.005 if surface else 0.0001, rounds=rounds)
+
+    def folded(c):
+        return _on_a_short_graph(decoder, _folded_model(c), for_task=True)
+
+    c = circuit(2048)
+    dem = DetectorErrorModel.from_circuit(c)
+    rows = dem.compile_sampler(seed=514).sample(128 if surface else 16)[0].astype(np.int64, copy=False)
+    rows[1::4] *= -1
+    # At q=2 row 63 of the surface memory can have two different sets of named edges.
+    if surface:
+        rows = rows[63:64].copy()
+    expected = decoder.compile_decoder_for_dem(dem).decode_shots_with_lines(rows)
+    assert len(expected[2]) > 1
+    direct = decoder_for_circuit(decoder, c)
+    short = direct if q == 2 else folded(c)
+    assert isinstance(short, _folded.FoldedMatching)
+
+    def check(matcher):
+        for a, b in zip(matcher.decode_shots_with_lines(rows), expected, strict=True):
+            np.testing.assert_array_equal(a, b)
+
+    if direct is not short:
+        check(direct)
+        check(pickle.loads(pickle.dumps(direct)))
+    before = pickle.dumps(short)
+    loaded = pickle.loads(before)
+    assert loaded._whole is None
+    check(loaded)
+    check(short)
+    assert short._whole is not None
+    after = pickle.dumps(short)
+    check(pickle.loads(after))
+    assert len(after) <= len(before) + 64
+    # Changing the pass count may use a few extra bytes for integers, never a graph per pass.
+    longer = folded(circuit(8192))
+    assert isinstance(longer, _folded.FoldedMatching)
+    assert len(pickle.dumps(longer)) <= len(before) + 64
+
+
+def test_matching_line_repeat_starts_after_edge_repeat():
+    """The first two errors have the same edges as a pass but the opposite line order."""
+    from sdim.dem import DetectorErrorModel
+    from sdim.stim_io import from_stim
+    from shepherd.decoders._from_circuit import decoder_for_circuit
+
+    text = """R 0 1 2
+X_ERROR(0.01) 1
+X_ERROR(0.01) 0
+M 0 1
+DETECTOR rec[-2]
+DETECTOR rec[-2] rec[-1]
+REPEAT 1024 {
+    R 0 1
+    X_ERROR(0.01) 0
+    X_ERROR(0.01) 1
+    M 0 1
+    DETECTOR rec[-2]
+    DETECTOR rec[-2] rec[-1]
+}
+M 2
+OBSERVABLE_INCLUDE(0) rec[-1]"""
+    decoder = Decoder.create("pymatching")
+    compiled = decoder_for_circuit(decoder, text)
+    assert isinstance(compiled, _folded.FoldedMatching)
+    saved = pickle.dumps(compiled)
+    longer = decoder_for_circuit(decoder, text.replace("1024", "8192"))
+    assert len(pickle.dumps(longer)) <= len(saved) + 64
+    rows = np.zeros((2, compiled.num_detectors), dtype=np.int64)
+    rows[0, [0, 1, 2, 3, -2, -1]] = 1
+    rows[1, 1::51] = 1
+    full = decoder.compile_decoder_for_dem(DetectorErrorModel.from_circuit(from_stim(text)))
+    expected = full.decode_shots_with_lines(rows)
+    for model in (compiled, pickle.loads(saved)):
+        for a, b in zip(model.decode_shots_with_lines(rows), expected, strict=True):
+            np.testing.assert_array_equal(a, b)
