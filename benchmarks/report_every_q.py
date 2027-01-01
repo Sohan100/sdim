@@ -87,7 +87,9 @@ def _path(step, calls):
             return "reused record plan"
         return "measurement API"
     if step == "frame_dem":
-        return "build DEM" if "_new_dem_cache" in names else "reuse DEM"
+        if "_new_dem_cache" in names:
+            return "build DEM"
+        return "reuse DEM" if "program._DemCache.matches" in calls else "DEM sampling"
     if step.startswith("frame_") or step == "cli_detect":
         if "few_detectors" in names:
             return "short forward frame"
@@ -167,10 +169,13 @@ def _read(files):
             for step, cell in steps.items():
                 if (q, step) in rows:
                     raise ValueError(f"duplicate {q} {step}")
-                if "unavailable" not in cell:
-                    if (len(cell["routes"]) != data["later"] + 1 or len(cell["samples"]) != data["runs"]
-                            or any(len(s["later_ns"]) != data["later"] for s in cell["samples"])):
-                        raise ValueError(f"incomplete {q} {step}")
+                if "unavailable" in cell:
+                    if (not isinstance(cell["unavailable"], str) or not cell["unavailable"].strip()
+                            or cell.keys() - {"unavailable", "detail"}):
+                        raise ValueError(f"invalid unavailable cell {q} {step}")
+                elif (len(cell["routes"]) != data["later"] + 1 or len(cell["samples"]) != data["runs"]
+                      or any(len(s["later_ns"]) != data["later"] for s in cell["samples"])):
+                    raise ValueError(f"incomplete {q} {step}")
                 rows[q, step] = cell
     expected = {(q, step) for q in PRIMES + COMPOSITES for step in STEPS}
     if expected != set(rows):

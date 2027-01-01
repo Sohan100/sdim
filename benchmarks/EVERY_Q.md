@@ -39,7 +39,7 @@ This prints a partial table. The CSV reporter requires a complete run.
   to a compiled sampler starts with the sampler in hand. Whole-process startup is excluded.
 * All times are wall-clock microseconds. Each of five fresh interpreters records ten calls
   on the same input and state. For each interpreter we take call one, call two, the sums of
-  calls 1–3 and 1–10, and the median of calls 2–10. Each column reports the median of its
+  calls 1–2, 1–3 and 1–10, and the median of calls 2–10. Each column reports the median of its
   five values. Short checks leave a total blank if they stop before that call. Results are
   checked and released outside the clock.
 * One additional, untimed process traces the Python implementation on all ten calls.
@@ -47,6 +47,8 @@ This prints a partial table. The CSV reporter requires a complete run.
   The JSON retains the observed calls and individual times in nanoseconds. A native call
   can decline a request, so a trace of that call alone does not establish which code returned
   the result. A label describes the most specific route observed at the Python boundary.
+  A DEM cache hit requires a successful match in that trace. Without this evidence the
+  label stays general, including when reading older JSON files.
 * The seed is 41971 for Python and NumPy and for samplers with a seed parameter. The
   command shortcut for `sample` and the two full decoder studies use fresh entropy.
   In particular a decoder can see different syndromes in the tracing and timing runs.

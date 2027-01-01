@@ -272,13 +272,16 @@ def _trace(call, check):
         elif event == "return" and frame.f_code.co_name == "_first_call" and value is None:
             if frame.f_globals.get("__name__") == "sdim.magic":
                 sampler = frame.f_locals["self"]
-                if sampler._dimension != 2 and not sampler._axis_free:
-                    paths.add("declined.rotating_axes")
-                if sampler._dtype.itemsize not in (1, 8):
-                    paths.add("declined.output_width")
+                if not hasattr(sampler._compiled.held, "qudit_walk"):
+                    if sampler._dimension != 2 and not sampler._axis_free:
+                        paths.add("declined.rotating_axes")
+                    if sampler._dtype.itemsize not in (1, 8):
+                        paths.add("declined.output_width")
         elif event == "return" and value is not None and value is not False:
             module = frame.f_globals.get("__name__", "")
             name = frame.f_code.co_name
+            if module == "sdim.program" and frame.f_code.co_qualname == "_DemCache.matches" and value is True:
+                paths.add("program._DemCache.matches")
             if module.startswith(("sdim.", "shepherd.")) and name in _PROBES:
                 paths.add(module.split(".")[-1] + "." + name)
 
@@ -362,7 +365,7 @@ def _child(q, step, later):
     return json.loads(subprocess.check_output(command, text=True))
 
 
-TIMINGS = ("first_us", "second_us", "first_3_total_us", "first_10_total_us", "later_us")
+TIMINGS = ("first_us", "second_us", "first_2_total_us", "first_3_total_us", "first_10_total_us", "later_us")
 
 
 def timings(samples):
@@ -371,6 +374,7 @@ def timings(samples):
     return {
         "first_us": statistics.median(r[0] for r in rows) / 1000,
         "second_us": statistics.median(r[1] for r in rows) / 1000,
+        "first_2_total_us": statistics.median(sum(r[:2]) for r in rows) / 1000,
         "first_3_total_us": statistics.median(sum(r[:3]) for r in rows) / 1000 if len(rows[0]) >= 3 else None,
         "first_10_total_us": statistics.median(sum(r[:10]) for r in rows) / 1000 if len(rows[0]) >= 10 else None,
         "later_us": statistics.median(statistics.median(r[1:]) for r in rows) / 1000,
