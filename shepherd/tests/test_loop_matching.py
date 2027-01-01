@@ -118,3 +118,39 @@ def test_offsets_changed_by_a_call(monkeypatch):
     monkeypatch.setattr(matching, "_edges_call", lambda graph: changed)
     with pytest.raises(ValueError, match="invalid sparse offsets"):
         compiled._lift_sparse(ptr, np.array([0, 1], dtype=np.int64), np.ones(2, dtype=np.int64))
+
+
+@pytest.mark.parametrize("q", (3, 101, 2147483647))
+def test_first_lift_of_single_edges(q, monkeypatch):
+    """Every individual line of a repetition memory, both charges, plus a shot that needs another pass."""
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+    decoder = Decoder.create("pymatching")
+
+    def compile_passes(k):
+        return decoder.compile_decoder_for_dem(memory("repetition", 5, q, k, 0.001))
+
+    short = _folded._LoopMatching(compile_passes, 384, 12, 112, as_whole=True)
+    graph = short._levels[0].compiled
+    edge = np.arange(len(graph.edge_u))
+    inner = graph.edge_v >= 0
+    rows = np.zeros((edge.size, graph.num_detectors), dtype=np.int64)
+    rows[edge, graph.edge_u] = graph.edge_cu
+    rows[edge[inner], graph.edge_v[inner]] = graph.edge_cv[inner]
+    for signed in (rows, -rows):
+        expected = graph.decode_shots(signed)
+        found = short._first_lift(*sdim_native().fired_detectors(signed, q))
+        np.testing.assert_array_equal(found, expected)
+
+    k = int(np.flatnonzero(inner)[0])
+    unequal = rows[k:k + 1].copy()
+    unequal[0, graph.edge_v[k]] *= -1
+    assert short._first_lift(*sdim_native().fired_detectors(unequal, q)) is None
+
+    data = np.zeros((5, short.num_detectors), dtype=np.int64)
+    data[1:3, :graph.num_detectors] = rows[[k, np.flatnonzero(~inner)[0]]]
+    data[3] = data[1] + np.roll(data[2], 200 * short.period.detectors)
+    expected = compile_passes(384).decode_shots(data)
+    monkeypatch.setattr(matching, "_is_loaded", lambda: False)
+    monkeypatch.setattr(graph, "_lift_sparse", lambda *args: pytest.fail("the first lift should settle the row"))
+    np.testing.assert_array_equal(short.decode_shots(data), expected)
