@@ -300,21 +300,23 @@ _LONG_LOOP = """
 import resource, sys, numpy
 from sdim import Program
 from sdim.stim_io import from_stim
-n, random_records = int(sys.argv[1]), sys.argv[2] == "random"
+n, random_records, lines = int(sys.argv[1]), sys.argv[2] == "random", 400 if sys.argv[2] == "words" else 1
+rounds = 9000 if lines > 1 else 100000
 every, some = (" ".join(map(str, range(k))) for k in (n, n // 8))
 body = f"CX {every}" + (f"\\nH {some}\\nM {some}" if random_records else "")
-program = Program(from_stim(f"H {every}\\nREPEAT 100000 {{\\n{body}\\n}}\\nM {every}\\n"))
+program = Program(from_stim(f"H {every}\\n" + f"CX {every}\\n" * lines + f"REPEAT {rounds} {{\\n{body}\\n}}\\nM {every}\\n"))
 before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 row = program.sample_measurements(1, method="tableau")
-assert row.shape == (1, n + 100000 * (n // 8) * random_records) and 0 < row.sum() < row.size
+assert row.shape == (1, n + rounds * (n // 8) * random_records) and 0 < row.sum() < row.size
 print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before, row.size)
 """
 
 
 @native
 @pytest.mark.skipif(sys.platform != "linux", reason="needs the memory use in KiB")
-@pytest.mark.parametrize("n, records", [(40, "last"), (200, "last"), (1000, "last"), (200, "random"), (256, "random")])
+@pytest.mark.parametrize("n, records", [(40, "last"), (200, "last"), (1000, "last"), (200, "random"), (256, "random"), (1400, "words")])
 def test_a_loop_of_many_rounds_is_not_written_out(n, records):
+    """Also when a long text makes the rounds look few. This is about memory alone, whatever first_by_columns does for speed."""
     done = subprocess.run([sys.executable, "-c", _LONG_LOOP, str(n), records], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     added, size = map(int, done.stdout.split())     # KiB and records

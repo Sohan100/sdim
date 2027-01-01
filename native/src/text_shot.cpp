@@ -233,7 +233,12 @@ bool without_noise(const CircuitCore& core) {
 // The numbers of qubits for which a shot may run by columns. They take n^2 / 2 bytes.
 constexpr std::int64_t kLeastColumns = 32, kMostColumns = 8192;
 constexpr std::int64_t kWideColumns = 1500;     // above it, one measurement of each qubit at most, as each layer costs more
-constexpr std::int64_t kLayers = 512, kWrittenOut = 1 << 21, kPerRandom = 8;      // see first_by_columns
+// Fewer for a text with a loop, as in on_columns. A long text on 257 qubits, with 12 operations for each of its words, took 191 ms and 200 MB
+// by columns and 20 ms and 55 MB by symbols.
+constexpr std::int64_t kLoopColumns = 256;
+// A layer with one random record takes the columns about as long as one with many. With one in each, 1,000 layers on 600 qubits took 2.3 ms
+// by columns and 2.0 by symbols, 4,000 took 8.1 and 4.6. With four in each of 4,000 on 256 qubits it was 7.6 and 9.6.
+constexpr std::int64_t kLayers = 512, kPerLayer = 4;
 
 // How many measured qubits had an H before that no other H, measurement or reset has undone. Their outcomes are mostly random. If most
 // are, the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't count.
@@ -261,20 +266,20 @@ std::int64_t likely_random(const CoreRuns& runs, std::int64_t n, std::int64_t& l
 bool first_by_columns(const CircuitCore& core) {
     const std::int64_t n = core.qudits();
     if (n < kLeastColumns) return false;
-    const std::int64_t operations = core.totals().operations, records = core.totals().records;
-    const bool few_rounds = operations <= 12 * core.word_count();
+    const bool few_rounds = core.totals().operations <= 12 * core.word_count();
     // Texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp).
     if (core.rewritten()) return few_rounds;
-    // Columns run all rounds of a loop, and symbols leave out what repeats. But they have to go through each random record, so
-    // the rounds may be many if enough of what is in them is random. Written out, 2^21 operations take 32 MB.
-    if (n > kMostColumns || (!few_rounds && (operations > kWrittenOut || operations > kPerRandom * records))) return false;
+    if (n > kMostColumns) return false;
+    // Columns write out all rounds of a loop, and symbols leave out what repeats. So a text with a loop only goes to columns where its
+    // later shots do so too, as on_columns of circuit_core_calls.cpp says. This bounds the memory.
+    if (!few_rounds || n >= kLoopColumns)
+        for (std::int64_t row = 0; row < core.rows(); ++row)
+            if (core.body(row) >= 0) return false;
     CoreRuns runs;
     if (!list_runs(core, CoreList::gates, kMostRuns, runs)) return false;
     std::int64_t layers = 0;
-    const std::int64_t random = likely_random(runs, n, layers);
-    if (!few_rounds && operations > kPerRandom * random) return false;
-    // A layer with one random record takes the columns about as long as one with many.
-    if (layers > kLayers && 64 * random < layers * n) return false;
+    const std::int64_t records = core.totals().records, random = likely_random(runs, n, layers);
+    if (layers > kLayers && random < kPerLayer * layers) return false;
     if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
     return 4 * random >= records && random;
 }
