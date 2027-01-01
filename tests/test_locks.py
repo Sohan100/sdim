@@ -1507,8 +1507,8 @@ def fork(at, error):
         global steps
         if frame.f_code.co_filename not in files:
             return None
-        frame.f_trace_opcodes, frame.f_trace_lines = True, False
-        if event == "opcode":
+        frame.f_trace_opcodes = True
+        if event in ("opcode", "line"):         # Python 3.12 tells of few opcodes
             steps += 1
             if steps == at:
                 raise error("from a signal handler")
@@ -1529,7 +1529,7 @@ def fork(at, error):
     return steps
 
 last = fork(0, RuntimeError)
-assert last > 300 and not lost, (last, lost)
+assert last > 100 and not lost, (last, lost)
 for error in (RuntimeError, AttributeError):
     at = 1
     while at <= last:
