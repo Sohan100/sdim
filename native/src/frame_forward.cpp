@@ -978,7 +978,7 @@ struct ReadRoom {
 // and expressions. Only copy it when every row and operand matches and no Python call can be skipped.
 struct FlatRounds {
     int64_t at = -1;
-    int64_t first = -1, records = 0;
+    int64_t first = -1, records = 0, last_noise = -1;
     size_t gates = 0, runs = 0, measures = 0, ends = 0, terms = 0;
     std::vector<std::pair<size_t, size_t>> groups;
     std::vector<int64_t> counts;
@@ -1027,6 +1027,7 @@ struct FlatRounds {
                 const uint64_t key = static_cast<uint64_t>(r.head) << 33 | static_cast<uint64_t>(r.param + 1);
                 if (!noise && key == last_key) return false;
                 noise = true;
+                last_noise = i;
                 PyObject* text = nullptr;
                 uint64_t bits = 0;
                 if (!read_value(keys, value, text, bits)) return false;
@@ -1056,6 +1057,23 @@ struct FlatRounds {
         return true;
     }
 
+    // A long group of detectors can separate two equal calls by more rows than the
+    // store looks back for a parameter slot. Use the ordinary reader's exact key.
+    // begin() checked the head and the source value, and found this key in seen.
+    static bool same_rate(const StoreView& view, const StoreRow& a, const StoreRow& b) {
+        if (view.count >= 16384 || (a.gate != kN1 && a.gate != kN2)) return false;
+        const auto slots = PyList_GET_SIZE(view.params);
+        if (a.param < 0 || a.param >= slots || b.param < 0 || b.param >= slots) return false;
+        PyObject* x = PyList_GET_ITEM(view.params, a.param);
+        PyObject* y = PyList_GET_ITEM(view.params, b.param);
+        if (PyDict_CheckExact(x) || PyDict_CheckExact(y)) return false;
+        PyObject* keys = PyTuple_GET_ITEM(PyList_GET_ITEM(view.heads, a.head), 4);
+        PyObject *left = nullptr, *right = nullptr;
+        uint64_t first_bits = 0, next_bits = 0;
+        return read_value(keys, x, left, first_bits) && read_value(keys, y, right, next_bits) &&
+               left == right && first_bits == next_bits;
+    }
+
     bool same(const StoreView& view, int64_t stop, int64_t start) const {
         const int64_t from = view.start(first), there = view.start(start), width = view.start(stop) - from;
         if (there > view.qudits.size() - width || there > view.targets.size() - width) return false;
@@ -1065,7 +1083,11 @@ struct FlatRounds {
             const StoreRow& b = view.rows[start + j];
             if (a.gate != b.gate || a.head != b.head || a.kind != b.kind || a.body != b.body || a.end + delta != b.end) return false;
             if (a.param == b.param) continue;
-            if (a.gate != kDetector || b.param < 0 || b.param >= PyList_GET_SIZE(view.params)) return false;
+            if (a.gate != kDetector) {
+                if (!same_rate(view, a, b)) return false;
+                continue;
+            }
+            if (b.param < 0 || b.param >= PyList_GET_SIZE(view.params)) return false;
             PyObject* x = PyList_GET_ITEM(view.params, a.param);
             PyObject* y = PyList_GET_ITEM(view.params, b.param);
             if (!PyUnicode_CheckExact(y) || !PyUnicode_IS_ASCII(y) || PyUnicode_GET_LENGTH(x) != PyUnicode_GET_LENGTH(y) ||
@@ -1076,7 +1098,8 @@ struct FlatRounds {
                !std::memcmp(view.targets.data() + 8 * from, view.targets.data() + 8 * there, bytes);
     }
 
-    int64_t append(const StoreView& view, Circuit& c, std::vector<int32_t>& measured, std::vector<Plain>& plain, int64_t row) const {
+    int64_t append(const StoreView& view, Circuit& c, std::vector<int32_t>& measured, std::vector<Plain>& plain,
+                   int64_t row, uint64_t& last_key) const {
         const size_t width = c.gates.size() - gates;
         const size_t m = measured.size() - measures;
         const int64_t record = c.records - records;
@@ -1107,6 +1130,18 @@ struct FlatRounds {
         while (next + length <= view.count && same(view, row, next)) next += length;
         const int64_t times = (next - row) / length;
         if (times < 4) return row;
+        const bool wide = view.count < 16384;
+        if (wide && next < view.count) {
+            // A final round with different detectors can otherwise grow both arrays again.
+            // The extra space for this tail is bounded by 1,024 ends and 4,096 terms.
+            const size_t tail = std::min(size_t{1024}, static_cast<size_t>(view.count - next));
+            try {
+                c.ends.reserve(c.ends.size() + static_cast<size_t>(times) * (c.ends.size() - ends) + tail);
+                c.terms.reserve(c.terms.size() + static_cast<size_t>(times * step) + 4 * tail);
+            } catch (const std::bad_alloc&) {
+                // An estimate only. repeat_rows still requests the space it needs.
+            }
+        }
         repeat_rows(c.gates, gates, times);
         repeat_rows(c.gate_runs, runs, times, [&](const GateRun& r, int64_t k) {
             return GateRun{r.code, r.end + static_cast<size_t>(k) * width};
@@ -1117,7 +1152,7 @@ struct FlatRounds {
             if (pairs == g.pairs.size()) continue;
             // A uniform group has the same kind at every site, including every later copy.
             // Keep only the source period and let Group::site translate the position of a hit.
-            if (times >= 64 && static_cast<size_t>(times) * (g.pairs.size() - pairs) >= 4096 &&
+            if (times >= (wide ? 16 : 64) && static_cast<size_t>(times) * (g.pairs.size() - pairs) >= 4096 &&
                 std::all_of(g.runs.begin(), g.runs.end(), [&](const Group::Run& r) { return r.kind == g.runs.front().kind; })) {
                 g.fold(pairs, start, times, static_cast<int64_t>(width));
                 continue;
@@ -1138,6 +1173,10 @@ struct FlatRounds {
         });
         repeat_rows(c.ends, ends, times, [&](int64_t x, int64_t k) { return x + k * step; });
         c.records += times * record;
+        // The kind stays the same. A later Python callback must see the reader
+        // cache the actual slot of the last copied row, just as a normal read would.
+        const StoreRow& last = view.rows[last_noise + times * length];
+        last_key = static_cast<uint64_t>(last.head) << 33 | static_cast<uint64_t>(last.param + 1);
         return next;
     }
 };
@@ -1170,8 +1209,11 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
     obs_ends.clear();
     seen.clear();
     FlatRounds flat;
-    if (plain && plain->empty() && q == 2 && sums && !c.gates.capacity() && view.count >= 16384 &&
-        view.count <= (1 << 18) && view.qudits.size() <= (1 << 20)) flat.at = FlatRounds::after(view, 0);
+    // Many operands in one row can make a shorter sequence worth copying.
+    if (plain && plain->empty() && q == 2 && sums && !c.gates.capacity() && view.count <= (1 << 18) &&
+        view.qudits.size() <= (1 << 20) && (view.count >= 16384 || (view.count >= 8192 && view.qudits.size() >= (1 << 16)))) {
+        flat.at = FlatRounds::after(view, 0);
+    }
     // Keep the growth budget of all noise groups together below the number of operand slots.
     // Use a quarter at most for each of the first four groups, and only on a large cold read.
     const size_t noise_hint = plain && q == 2 && c.gates.capacity() == 0 && view.count >= 1024 &&
@@ -1213,7 +1255,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
             if (flat.first < 0) {
                 if (start == view.start(row)) flat.begin(view, c, *room, *plain, row, last_key);
             } else {
-                row = flat.append(view, c, measured, *plain, row);
+                row = flat.append(view, c, measured, *plain, row, last_key);
                 if (row == view.count) break;
                 start = view.start(row);
             }

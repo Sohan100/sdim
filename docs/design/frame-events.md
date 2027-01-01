@@ -107,7 +107,9 @@ The first read can spend much of its time growing arrays. When the gate array ha
 
 Some flat circuits spell out each round in full. After the first group of detectors the reader can validate one round and reuse its data for four or more exact copies. Each copy gets its own gate positions and record numbers. A lookback into the previous round requires the same measurement spacing through resets. An absolute record index rules out this shortcut.
 
-A long run of one kind of noise can keep one period of sites. A hit still has the same site number in the event stream. A later change of kind expands the sites in order. The reader handles the remaining rows individually, including any calls into Python. The draws and their order stay the same.
+For a wide qubit circuit with 8,192 through 16,383 rows, the reader can reuse rounds when the circuit has 65,536 through 1,048,576 operand slots. A long group of detectors can leave two identical noise calls in different parameter slots. The reader then compares the channel and the exact probability bits using the same key as an ordinary read. A changed channel or probability ends the run. A dictionary still goes through the ordinary reader.
+
+A run of one kind of noise can keep one period of sites when its copies cover at least 4,096 sites. This takes at least 16 copies for wide circuits in the range above and at least 64 copies for longer circuits. A hit still has the same site number in the event stream. A later change of kind expands the sites in order. The reader handles the remaining rows individually, including any calls into Python. The draws and their order stay the same.
 
 ## Cost
 
