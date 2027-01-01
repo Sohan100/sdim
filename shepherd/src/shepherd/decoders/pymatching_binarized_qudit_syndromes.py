@@ -364,10 +364,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def _forget_graphs(self) -> None:
         """Drops PyMatching's graphs. The next call that needs one makes it again."""
         self.__dict__.pop("_matching", None)
-        self._certified = self._near = self._few = self._clock = None
+        self._near = self._few = self._clock = self._shots_tables = None
         if type(self) is CompiledMatchingDecoder:
             self._unread = None
-        self._packed, self._lift_rows = False, (None, None)
+        self._lift_rows = None, None
+        # The time spent on recovery must not trigger an optional table build.
+        # After an allocation failure, keep this decoder on the ordinary batch
+        # path. Rebuild only the graph needed for the next matching call.
+        self._certified = self._first[0] = False
+        self._packed = None, False
 
     def _guard(self):
         """The `_clock.Guard` that every shot has to pass before PyMatching gets it, or False."""

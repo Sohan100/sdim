@@ -181,6 +181,33 @@ def test_every_shot_count_matches_the_reference_on_hand_built_graphs(q):
                                       err_msg=f"{n} shots")
 
 
+def test_low_memory_recovery_does_not_rebuild_optional_tables(monkeypatch):
+    compiled = hand_built("surface", 2, seed=4)
+    rows = hand_built_faults(compiled, 30, seed=4)
+    expected = reference_decode(compiled, rows, PASSES)[0][PASSES - 1]
+    assert compiled._batch
+    compiled._shots_tables = (object(), object())
+
+    def no_memory(*args):
+        raise MemoryError
+
+    with monkeypatch.context() as change:
+        change.setattr(compiled, "_decode_few", no_memory)
+        with pytest.raises(MemoryError):
+            compiled.decode_shots(rows)
+    assert compiled._shots_tables is None
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("optional table construction during memory recovery")
+
+    for name in ("_few_rows", "_masks_and_tables"):
+        monkeypatch.setattr(_decoders, name, unexpected)
+    monkeypatch.setattr(compiled, "_local_tables", unexpected)
+    assert compiled._loop_tables(1000000) is None
+    for n in (1, 30, 2):
+        np.testing.assert_array_equal(compiled.decode_shots(rows[:n]), expected[:n])
+
+
 def test_repeated_shots_that_cannot_be_matched_all_predict_zero():
     compiled, dem = decoder_for("repetition", 3)
     nd = dem.num_detectors
