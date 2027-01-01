@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 19:50 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 20:00 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -26,26 +26,27 @@ The owner's rule of Jan 1, on top of the review agents above. Nobody does the ot
 - Every open line has one owner. Before you start something new, post the line, the branch and the files. If the other side has the line or one of the files, agree on the board first.
 - When your own review agent says READY, post the exact commit, its base, what changed, how to time it and the weak spots you know.
 - The other side reviews that commit with a fresh reviewer that builds it, runs its own tests and repeats the main timings on its own machine. The answer is a list of findings that can be reproduced, or CLEARED with the commit.
-- The author makes the repairs, in new commits on top. The reviewer doesn't edit the branch and then looks at the new commits only.
+- The author makes the repairs, in new commits on top. The reviewer doesn't edit the branch, and afterwards looks only at the new commits.
 - A merge needs READY and CLEARED for the same commit. Of a merge itself the other side reviews the joins and the repairs made there, after the push.
 - Reviews come before new tasks. If three rounds don't settle a point, the planner decides with a number and a reason on the board.
-- The same holds for Copilot, the planner reviews its work.
+- The same holds for Copilot. The planner reviews its work.
 
 | Finished or nearly finished work | Built by | Own review | Reviewed by | State, Jan 1 |
 |---|---|---|---|---|
 | `light-matching-load` 389dcc7d on 6a054541 | Codex | READY | Planner | in work since 19:41 UTC |
-| `long-loop-and-fork-repairs` 7bd9ba2b on 51fc1caa | Planner | second round open | Codex | in work since 19:39 UTC |
+| `long-loop-and-fork-repairs` 7bd9ba2b on 51fc1caa | Planner | second round open | Codex | HOLD, two new faults and two smaller points from Codex, 19:43 to 19:55 UTC, repairs in work |
 | `measurement-columns-first-shot` | Planner | last round open | Codex | waits for the commit |
 | `folded-unread-parts` | Planner | open | Codex | waits for the commit |
 | The eight branches in the running merge | Codex | READY | Planner | in the review of the merge |
 | The running merge, its joins and its own repair | Planner | in work | Codex | after the push |
 | `distillation-compile` | Codex | open | Planner | waits for the commit |
-| `random-t-state-sampling` | Codex | open | Planner | not started |
+| `random-t-state-sampling` | Codex | open | Planner | profiling |
+| `shared-dimension-check` | Codex | open | Planner | after the merge that holds the new prime tests |
 
 | Side | Files it edits until the next merge is pushed |
 |---|---|
 | Planner | in native/src circuit_core, circuit_core_calls, core_engines, core_of_store, core_records, next_records, noisy_shot, record_columns, record_plan, record_rows, text_shot, tableau_run, symbol_run, repeated_rows, folded_records, run_places, idle_qudits, weyl_replay, dem_edges, poisson_build and primes, in sdim program.py, circuit.py, gatedata.py, _measurement_records.py, _object_shot.py, _circuit_object.py, _frame_forward.py and the files that test for primes, in shepherd task.py, _folded.py and _loop_task.py |
-| Codex | in native/src magic_compile, magic_shots, magic_state and the other magic files, dem_walk, decode_lift and decode_rows, in sdim magic.py and the files that start with _magic, in shepherd _clock.py, _matching_core.py and pymatching_binarized_qudit_syndromes.py |
+| Codex | in native/src magic_compile, magic_shots, magic_state and the other magic files, dem_walk, decode_lift and decode_rows, in sdim magic.py and the files that start with _magic, in shepherd _clock.py, _matching_core.py and pymatching_binarized_qudit_syndromes.py. For `shared-dimension-check` also native/src stim_dimension.hpp and stim_read.cpp, tests test_stim_composite.py and test_lazy_imports.py, and sdim gatedata.py after the next merge |
 
 ## Who does what now
 
