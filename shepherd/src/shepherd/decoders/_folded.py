@@ -342,7 +342,8 @@ _FLAT_MEMORY = 2 ** 30
 _BYTES_PER_EDGE = 1000
 # With `as_whole` at q = 2 both graphs give one prediction. The short one is ready sooner and takes up to 0.1 us
 # more for each event, and the whole one with its tables takes about 1.5 us for each edge to make. So a decoder
-# changes over after so many events per edge, but only below `_FLAT_MEMORY`.
+# changes over after so many events per edge, but only below `_FLAT_MEMORY`. Where both graphs leave out the detectors
+# that no observable can see, the short one loses a third of that time, so twice as many of the other events have to come.
 _EVENTS_PER_EDGE = 15
 # With `as_whole` at q = 2, a shot that is too long for the graph after so many doublings goes to the whole one.
 _DOUBLINGS = 1
@@ -360,6 +361,7 @@ _LIFT_VALUES = 1 << 22
 # for more of them. After this many such calls, and one more for each 64 detectors, it makes the whole graph. Eight calls
 # without an event count as one.
 _SHORT_SHOTS, _SHORT_EVENTS, _SHORT_CALLS = 64, 64, 256
+_NO_COUNTS = (0, 0, 0, 0)
 
 
 def union_find_edges(compiled: CompiledUnionFind) -> Edges:
@@ -407,6 +409,8 @@ class _Folded:
     """What the two decoders below share: the checks, the graphs, and the ways to call them."""
 
     _kernel = ""                                # the function of sdim's native module
+    _marks = ""                                 # and the one that finds what no observable can see
+    _unread = None                              # the detectors that `_call` leaves out where only predictions are needed
     deduplicate_syndromes = True
     _passes_per_share = _PASSES_PER_SHARE
 
@@ -559,13 +563,34 @@ class _Folded:
                 self._levels = longer
         return True
 
+    def _size(self, passes: int) -> tuple[int, float]:
+        """The memory of a graph with so many passes, and the most that is allowed."""
+        return passes * self.period.edges * _BYTES_PER_EDGE, _GRAPH_MEMORY if self._most_memory is None else self._most_memory
+
     def _afford(self, passes: int) -> None:
         """Raises where a graph with so many passes would take more memory than `_GRAPH_MEMORY`."""
-        size = passes * self.period.edges * _BYTES_PER_EDGE
-        most = _GRAPH_MEMORY if self._most_memory is None else self._most_memory
+        size, most = self._size(passes)
         if size > most:
             raise TooLong(f"a shot has a cluster that needs the graph of {passes} rounds, which would take about "
                           f"{size / 2 ** 30:.1f} GiB. The limit is {most / 2 ** 30:.1f} GiB.")
+
+    def _find_unread(self, *graph) -> None:
+        """
+        Sets `_unread`: the parts of the whole graph that no observable can see, as native/src/folded_unread.hpp finds them on
+        the first graph. None where there are none, and where a shot could need its events there for more than a prediction: a
+        cluster too long for the memory is an error, wherever it is.
+        """
+        level = self._levels[0]
+        size, most = self._size(self.passes)
+        make = getattr(sdim_native(), self._marks, None)
+        self._unread = None
+        if make is not None and size <= most and self.num_observables:
+            self._unread = make(*graph, np.array([level.lo, level.hi, self.period.detectors, self.passes - level.passes],
+                                                 dtype=np.int64))
+
+    def _left_out(self, every: bool) -> tuple:
+        """The last argument of a kernel's call, none for one that gives back `every` cluster."""
+        return () if every or self._unread is None else (self._unread,)
 
     def _decode_whole(self, rows, ptr, det, val) -> np.ndarray:
         return self._whole_graph().decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
@@ -792,7 +817,7 @@ class _Folded:
     def __getstate__(self) -> dict:
         self._find_lines()
         state = dict(self.__dict__)
-        for name in ("_whole", "_names", "_tables", "_twins", "_tie_ways", "_short_calls"):
+        for name in ("_whole", "_names", "_tables", "_twins", "_tie_ways", "_short_calls", "_unread"):
             state.pop(name, None)
         state["_flat"] = None
         state["_levels"] = self._levels[:1]
@@ -811,6 +836,7 @@ class FoldedUnionFind(_Folded):
     """
 
     _kernel = "decode_growth_folded"
+    _marks = "growth_folded_unread"
     _shortest = 64
     _releases = True
 
@@ -827,7 +853,7 @@ class FoldedUnionFind(_Folded):
         self.max_cluster_cells = compiled.max_cluster_cells
 
     def _ready(self) -> None:
-        self._levels[0].compiled._native_growth()
+        self._find_unread(self._levels[0].compiled._native_growth())
 
     def _compiled(self, passes: int) -> CompiledUnionFind:
         edges = self._with(passes)
@@ -845,7 +871,7 @@ class FoldedUnionFind(_Folded):
         shot, at, offset, ptr, det, val, *moved = sdim_native().decode_growth_folded(
             [level.compiled._native_growth() for level in levels],
             np.array([level[1:] for level in levels], dtype=np.int64), self._layout(), *part, self.max_cluster_cells,
-            union_find.DENSE_FALLBACK_MAX_CELLS, union_find.ENUM_CAP, every, found, status)
+            union_find.DENSE_FALLBACK_MAX_CELLS, union_find.ENUM_CAP, every, found, status, *self._left_out(every))
         return shot, at, offset, ptr, det, val, moved
 
     def _decode(self, ptr, det, val, record: list | None = None) -> tuple:
@@ -894,6 +920,7 @@ class FoldedMatching(_Folded):
     """
 
     _kernel = "decode_match_folded"
+    _marks = "match_folded_unread"
     _keeps_lifts = False
     _shortest = 80
     _goes_over = True
@@ -932,8 +959,15 @@ class FoldedMatching(_Folded):
             return False
         self._seen += events
         edges = self.passes * self.period.edges
-        return (self._seen + to_come > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
+        return (self._seen + to_come > self._enough_events() and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
                 or self._whole is not None and 2 * self._ties > self._shots)
+
+    def _enough_events(self) -> float:
+        """The events that make up for the time to make the whole graph."""
+        enough = _EVENTS_PER_EDGE * self.passes * self.period.edges
+        if self._unread is not None:            # the share of the events that are left is taken from the detectors
+            enough *= 2 * self.num_detectors / max(1, self.num_detectors - self._unread.marked)
+        return enough
 
     def _leaps(self, levels: list) -> bool:
         # Without a boundary a dense shot can be one part from end to end, and every longer graph solves it again.
@@ -992,6 +1026,24 @@ class FoldedMatching(_Folded):
             self._round(_ROUNDED[0])
         # 64 edges of the largest weight are just below it, and a graph of all passes takes as many.
         self._heaviest = _CLOCK
+        self._find_unread()
+
+    def _find_unread(self) -> None:
+        """
+        As in the class above, for a decoder with the predictions of the whole graph. Otherwise a part that no observable can see
+        may send the whole shot to another graph, where a tie elsewhere can end differently. With `as_whole` only the weights
+        depend on the graph: a shot with a region that grows too far has them rounded. So each marked detector has to be near
+        enough to the boundary, which ends the growth.
+        """
+        compiled = self._levels[0].compiled
+        self._unread = None
+        if self._as_whole:
+            super()._find_unread(*(np.ascontiguousarray(a, dtype=np.int64) for a in (
+                compiled._adj_start, compiled._adj_other, compiled._adj_edge, compiled.edge_obs)))
+        if self._unread is not None:
+            heaviest = int(np.abs(integer_weights(compiled.edge_weight)[0]).max())
+            if 2 * self._unread.farthest * heaviest > _clock.LIMIT:
+                self._unread = None
 
     def _round(self, largest: int) -> None:
         """
@@ -1178,7 +1230,7 @@ class FoldedMatching(_Folded):
         masks = found[:, :0] if self._lifts else found
         leaves = 0 if every else self._most_alike() if self._as_whole else np.iinfo(np.int64).max
         shot, at, offset, weight, mask, left_ptr, left_det, *moved = sdim_native().decode_match_folded(
-            self._folded(levels), ptr, det, leaves, np.ascontiguousarray(masks), status)
+            self._folded(levels), ptr, det, leaves, np.ascontiguousarray(masks), status, *self._left_out(every))
         for row in np.flatnonzero(status == 5):
             # An event without a boundary found no partner on the whole graph. If there is none, the whole graph's
             # decoder predicts no shift. Otherwise it is too far away.
@@ -1427,6 +1479,23 @@ class _LoopMatching(FoldedMatching):
         self._radius = self._reach * (1 + self._settings["matching_passes"] * (int(most) // least))
         if self._radius >= self.num_detectors:
             raise NotFolded("no room for the matching regions")
+        self._find_unread()
+
+    def _regions(self, ptr, det, val) -> tuple:
+        """
+        (offsets, shot, first detector, last detector) of sets of events that can be decoded one by one, and the detectors and
+        values of their events, without those that no observable can see.
+        """
+        # Split only between disjoint reaches, including those of every later lifting pass.
+        # Keep each region's detector order. In a tie even the order of edges of one tree matters.
+        native = getattr(sdim_native(), "match_regions", None)
+        if native is not None:
+            return native(ptr, det, val, 2 * self._radius, self._unread)
+        cut = np.empty(det.size + 1, dtype=bool)
+        np.greater(np.diff(det), 2 * self._radius, out=cut[1:-1])
+        cut[ptr] = True
+        at = np.flatnonzero(cut).astype(np.int64, copy=False)
+        return at, np.searchsorted(ptr, at[:-1], side="right") - 1, det[at[:-1]], det[at[1:] - 1], det, val
 
     def _whole_pays(self, events: int, to_come: float = 0) -> bool:
         # A switch here would write out the sampler too.
@@ -1485,17 +1554,13 @@ class _LoopMatching(FoldedMatching):
             return out, counts
         if record is not None:
             return self._decode_whole(np.arange(shots), ptr, det, val, record), counts
-        if self._whole is None and det.size < 1 << 31:
-            # Split only between disjoint reaches, including those of every later lifting pass.
-            # Keep each region's detector order. In a tie even the order of edges of one tree matters.
-            cut = np.empty(det.size + 1, dtype=bool)
-            np.greater(np.diff(det), 2 * self._radius, out=cut[1:-1])
-            cut[ptr] = True
-            at = np.flatnonzero(cut).astype(np.int64, copy=False)
-            placed = self._place_regions(det[at[:-1]], det[at[1:] - 1])
+        if det.size < 1 << 31 and (self._whole is None or self._unread is not None):
+            at, row, first, last, det, val = self._regions(ptr, det, val)
+            if not det.size:
+                return out, counts
+            placed = self._place_regions(first, last) if self._whole is None else None
             if placed is not None:
                 level, move = placed
-                row = np.searchsorted(ptr, at[:-1], side="right") - 1
                 here = det - np.repeat(move * self.period.detectors, np.diff(at))
                 if level is self._levels[0]:
                     found = None if matching._is_loaded() else self._first_lift(at, here, val)
@@ -1509,7 +1574,18 @@ class _LoopMatching(FoldedMatching):
                 out %= self.dimension
                 counts[1] = row.size
                 return out, counts
+            # The offsets of the shots, without the events that were left out.
+            ptr = at[np.searchsorted(row, np.arange(shots + 1))]
         return self._whole_graph()._lift_sparse(ptr, det, val), counts
+
+    def decode_shots(self, detections: np.ndarray) -> np.ndarray:
+        """`decode_shots` of the whole model's decoder, as the class says."""
+        # A loop of short calls ends up here, where each further step of Python is a few percent of a call without an event.
+        whole = self._whole
+        if whole is not None and type(detections) is np.ndarray and detections.ndim == 2 and len(detections) <= _SHORT_SHOTS:
+            self.last_counts = _NO_COUNTS
+            return whole.decode_shots(detections)
+        return self._decode_shots_threads(detections, 1)
 
     def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
         # Long records can have more events than fit comfortably in one pair of sparse

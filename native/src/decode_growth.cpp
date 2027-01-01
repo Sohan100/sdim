@@ -33,6 +33,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -40,6 +41,7 @@
 #include <vector>
 
 #include "decode_rows.hpp"
+#include "folded_unread.hpp"
 #include "interrupt.hpp"
 #include "light_solution.hpp"
 #include "shot_decoder.hpp"
@@ -286,6 +288,18 @@ class UnreadCounter {
     std::vector<uint8_t> height_;
     std::vector<int32_t> touched_, work_;
 
+  public:
+    enum class Next { kGrow, kYes, kNo };
+    // What `grow` asks and tells, here for a caller with a budget only: whether it goes on after a round, whether a cluster grows
+    // for ever, whether a detector without an event may join one, and which roots become one.
+    struct NoWatch {
+        static Next next() { return Next::kGrow; }
+        static bool endless(int32_t) { return false; }
+        static bool enter(int32_t) { return true; }
+        static void join(int32_t, int32_t) {}
+    };
+
+  private:
     int32_t root(int32_t t) {
         while (det_[t].parent >= 0) {
             const int32_t p = det_[t].parent;
@@ -306,10 +320,12 @@ class UnreadCounter {
     }
 
     // Every newly full edge can only increase the largest matrix encountered.
-    int64_t join(int32_t u, int32_t v, uint32_t q) {
+    template <class Watch>
+    int64_t join(int32_t u, int32_t v, uint32_t q, Watch& watch) {
         int32_t a = root(u), b = root(v);
         if (a != b) {
             if (det_[a].parent > det_[b].parent) std::swap(a, b);
+            watch.join(a, b);
             Vertex& big = det_[a];
             Vertex& small = det_[b];
             big.parent += small.parent;
@@ -327,9 +343,18 @@ class UnreadCounter {
         return cells(det_[a]);
     }
 
-public:
+  public:
     bool large(const GrowthTables& t, const std::vector<std::pair<int32_t, uint32_t>>& fired, int64_t budget,
                sdim_native::Interrupt* interrupt = nullptr) {
+        NoWatch none;
+        return !grow(t, fired, budget, interrupt, none);
+    }
+
+    // Grows the clusters of `fired` to their end, or until `watch` has its answer. False when that is no, and as soon as a cluster
+    // has more cells than `budget`.
+    template <class Watch>
+    bool grow(const GrowthTables& t, const std::vector<std::pair<int32_t, uint32_t>>& fired, int64_t budget,
+              sdim_native::Interrupt* interrupt, Watch& watch) {
         if (height_.empty()) {
             det_.resize(static_cast<std::size_t>(t.detectors));
             height_.resize(det_.size() + 1);
@@ -342,7 +367,7 @@ public:
             add(u, charge, kOnce);
             for (int64_t i = t.begin[u]; i < t.begin[u + 1]; ++i) {
                 const int32_t v = t.across[i];
-                if (height_[v] == kOnce && join(u, v, t.q) > budget) return true;
+                if (height_[v] == kOnce && join(u, v, t.q, watch) > budget) return false;
             }
         }
 
@@ -350,6 +375,7 @@ public:
         // of a round, as all the invalid clusters grow simultaneously.
         std::size_t done = 0, rounds = 0;
         for (;;) {
+            if (const Next next = watch.next(); next != Next::kGrow) return next == Next::kYes;
             if (interrupt && (rounds++ & 63) == 0) (*interrupt)(touched_.size());
             work_.clear();
             for (std::size_t i = done; i < touched_.size(); ++i) {
@@ -363,16 +389,16 @@ public:
                 if (height_[u] == kFresh) height_[u] = kOnce;
                 const int32_t a = root(u);
                 Vertex& r = det_[a];
-                if (!r.charge || r.charge == t.q) continue;
+                if ((!r.charge || r.charge == t.q) && !watch.endless(a)) continue;
                 if (r.pending) {
                     r.edges += r.pending;
                     r.pending = 0;
-                    if (cells(r) > budget) return true;
+                    if (cells(r) > budget) return false;
                 }
                 det_[u].before = a;
                 work_.push_back(u);
             }
-            if (work_.empty()) return false;
+            if (work_.empty()) return true;
             for (const int32_t u : work_) {
                 if (height_[u] == kNew) {
                     // First advance. Only an end with one advance can now
@@ -386,8 +412,8 @@ public:
                         if (h != kOnce && h != kFresh) continue;
                         if (h == kFresh && det_[u].before == det_[v].before)
                             ++det_[root(u)].pending;
-                        else if (join(u, v, t.q) > budget)
-                            return true;
+                        else if (join(u, v, t.q, watch) > budget)
+                            return false;
                     }
                 } else {
                     // Second advance. Complete all remaining incident edges.
@@ -399,10 +425,13 @@ public:
                             Vertex& r = det_[root(u)];
                             r.charge = t.q;
                             ++r.edges;
-                            if (cells(r) > budget) return true;
+                            if (cells(r) > budget) return false;
                         } else {
-                            if (height_[v] == kAbsent) add(v, 0, kNew);
-                            if (join(u, v, t.q) > budget) return true;
+                            if (height_[v] == kAbsent) {
+                                if (!watch.enter(v)) continue;
+                                add(v, 0, kNew);
+                            }
+                            if (join(u, v, t.q, watch) > budget) return false;
                         }
                     }
                 }
@@ -1782,8 +1811,8 @@ class Slider {
     enum Status { kDone = 0, kLonger = 1, kTooLarge = 2 };
 
     Slider(const Folded& folded, const std::vector<Level>& levels, int64_t max_cells, int64_t limit, int64_t cap,
-           bool every)
-        : every_(every), F(folded), levels_(levels), no_(levels[0].tables->observables), q_(levels[0].tables->q),
+           bool every, const sdim_native::FoldedUnread* unread)
+        : every_(every), unread_(unread), F(folded), levels_(levels), no_(levels[0].tables->observables), q_(levels[0].tables->q),
           one_(static_cast<std::size_t>(no_)), sum_(static_cast<std::size_t>(no_)) {
         for (const Level& level : levels)
             growers_.push_back(std::make_unique<Grower>(*level.tables, max_cells, limit, cap));
@@ -1807,7 +1836,7 @@ class Slider {
         const int64_t longest = 4 * (levels_[0].hi - levels_[0].lo);
         for (const int64_t keep : {F.keep * F.detectors, std::max(longest, F.keep * F.detectors), kAll}) {
             too_far_ = false;
-            const Status status = run(events, shot, keep, pending);
+            const Status status = unread_ ? run<true>(events, shot, keep, pending) : run<false>(events, shot, keep, pending);
             if (status != kDone || too_far_) undo();
             if (status != kDone) return status;
             if (too_far_) {
@@ -1846,6 +1875,7 @@ class Slider {
 
     static constexpr int64_t kAll = INT64_MAX;
     const bool every_;                 // leaves every cluster to the other kernel
+    const sdim_native::FoldedUnread* const unread_;
     const Folded F;
     const std::vector<Level> levels_;
     const int64_t no_;
@@ -1979,7 +2009,16 @@ class Slider {
         for (const Event& e : events) grower.fire(static_cast<int32_t>(e.det - shift), e.value);
     }
 
+    // Whether no observable can see a cluster, so that it needs no correction. All of its detectors are in one connected part.
+    // Without marks the kernel is compiled without the question, as even one more branch made it up to 4 % slower.
+    template <bool kMarks>
+    bool unseen(int32_t cluster, int64_t shift) const {
+        if constexpr (kMarks) return unread_->steps(cluster + shift) != 0;
+        return false;
+    }
+
     // Writes a cluster of a decoded window into a record: its events and detectors.
+    template <bool kMarks>
     void write(Grower& grower, int32_t cluster, int64_t offset, int32_t r) {
         const int64_t shift = offset * F.detectors;
         Record& record = records_[r];
@@ -1990,6 +2029,7 @@ class Slider {
             set_owner(t + shift, r);
         });
         high_ = std::max(high_, record.high);
+        if (unseen<kMarks>(cluster, shift)) return;
         if (!every_ && grower.solve_cluster(cluster, one_.data())) {
             add_move(moves_.data() + r * no_, one_.data());
             add_move(sum_.data(), one_.data());
@@ -1999,6 +2039,7 @@ class Slider {
     }
 
     // Decodes `group_` together with every record that it meets, and records the clusters.
+    template <bool kMarks>
     Status settle() {
         while (true) {
             interrupt_(group_.size());
@@ -2053,11 +2094,12 @@ class Slider {
             if (met) continue;
             roots_.clear();
             grower.each_cluster([&](int32_t c) { roots_.push_back(c); });
-            for (const int32_t c : roots_) write(grower, c, offset, new_record(static_cast<int32_t>(at), offset));
+            for (const int32_t c : roots_) write<kMarks>(grower, c, offset, new_record(static_cast<int32_t>(at), offset));
             return kDone;
         }
     }
 
+    template <bool kMarks>
     Status run(const std::vector<Event>& events, int64_t shot, int64_t keep, Pending& pending) {
         const bool keep_all = keep == kAll;
         const Level& level = levels_[0];
@@ -2132,7 +2174,9 @@ class Slider {
             for (const Found& found : found_) {
                 // A cluster that is decoded again may meet any other one of this window.
                 if (!queue_.empty() || found.top + F.reach >= next) {
-                    write(grower, found.root, offset, new_record(0, offset));
+                    write<kMarks>(grower, found.root, offset, new_record(0, offset));
+                } else if (unseen<kMarks>(found.root, shift)) {
+                    continue;
                 } else if (!every_ && grower.solve_cluster(found.root, one_.data())) {
                     add_move(sum_.data(), one_.data());
                 } else {
@@ -2143,7 +2187,7 @@ class Slider {
             }
             for (const std::vector<Event>& events_again : queue_) {
                 group_ = events_again;
-                const Status status = settle();
+                const Status status = settle<kMarks>();
                 if (status != kDone || too_far_) return status;
             }
         }
@@ -2165,9 +2209,190 @@ class Slider {
     }
 };
 
+// Whether a cluster can hold detectors from both sides of a window.
+//
+// Only the events of the window are grown, all rounds at once as in the whole model. The events outside are not looked at. Instead
+// every detector there with an edge into the window is taken for an event of a cluster that never stops, one kind before the window
+// and one behind it. A cluster that one of them gets to may have to do with the events outside, so it never stops from then on.
+// By induction over the rounds, each other cluster of the window is that of the whole model, and all that the events outside can
+// have to do with is in the endless ones. No cluster grows for longer than twice as many rounds as the steps of the farthest
+// detector to the boundary. If the two kinds have not met by then, no cluster of the model holds detectors from both sides.
+class Separation {
+    int32_t low_ = 0, high_ = 0;
+    int64_t rounds_ = 0, left_ = 0;
+    bool met_ = false;
+    std::vector<uint8_t> side_;    // by root: 1 for the endless clusters from before the window, 2 for those from behind
+    std::vector<int32_t> outside_;
+
+    bool inside(int32_t t) const { return t >= low_ && t < high_; }
+
+  public:
+    // The window is [low, high) of the detectors of `t`, without `reach` at each end, which is the longest way of an edge.
+    Separation(const GrowthTables& t, const sdim_native::FoldedUnread& marks, int64_t low, int64_t high)
+        : low_(static_cast<int32_t>(low + marks.reach())), high_(static_cast<int32_t>(high - marks.reach())),
+          rounds_(2 * marks.farthest()), side_(static_cast<std::size_t>(t.detectors), 0) {
+        if (low_ >= high_) return;
+        const auto enters = [&](int32_t u) {
+            return std::any_of(t.across.begin() + t.begin[u], t.across.begin() + t.begin[u + 1],
+                               [&](int32_t v) { return inside(v); });
+        };
+        for (auto u = static_cast<int32_t>(low); u < static_cast<int32_t>(high); ++u)
+            if (!inside(u) && marks.steps(u) && enters(u)) outside_.push_back(u);
+    }
+
+    int32_t low() const { return low_; }
+    int32_t high() const { return high_; }
+
+    void begin(std::vector<std::pair<int32_t, uint32_t>>& fired) {
+        met_ = false;
+        left_ = rounds_;
+        for (const auto& event : fired) side_[event.first] = 0;
+        for (const int32_t u : outside_) {
+            side_[u] = u < low_ ? 1 : 2;
+            fired.emplace_back(u, 0);
+        }
+    }
+
+    UnreadCounter::Next next() {
+        if (met_) return UnreadCounter::Next::kNo;
+        return --left_ > 0 ? UnreadCounter::Next::kGrow : UnreadCounter::Next::kYes;    // the events had their first round
+    }
+    bool endless(int32_t root) const { return side_[root] != 0; }
+    bool enter(int32_t t) {
+        if (!inside(t)) return false;
+        side_[t] = 0;
+        return true;
+    }
+    void join(int32_t big, int32_t small) {
+        side_[big] |= side_[small];
+        met_ |= side_[big] == 3;
+    }
+};
+
+// The events that decode_growth_folded leaves out because no observable can see them.
+//
+// A cluster of them may still be one that the whole graph's decoder refuses with an error, when its sparse elimination needs more
+// than 2 ** 31 - 1 entries. It holds a matrix with a row and a column for each detector of a cluster, so that takes more than
+// 46,340 detectors. Where the marked detectors of the model are more than that, each shot has to show that its clusters stay
+// smaller. First by the numbers of its events: in a round of growth a cluster grows by half an edge around each of its events, and
+// it stops for good at the boundary. So it never gets further from an event than that event's `steps` to the boundary, and no
+// cluster holds two events whose reaches are apart. The events are cut there. In a stretch with room for a larger cluster windows
+// are grown that no cluster can cross (`Separation`). Where that fails too, the stretch is decoded with the other events.
+class UnreadEvents {
+    static constexpr int64_t kMostDetectors = 46340;
+    static constexpr int kWindows = 6;   // so many places are tried for a window
+    struct Stretch {
+        std::size_t first;       // its first event
+        int64_t low, high;       // the detectors that its clusters can hold
+    };
+    const sdim_native::FoldedUnread& marks_;
+    const GrowthTables& tables_;
+    const Folded& model_;
+    const Level& level_;
+    const bool small_;
+    std::vector<Slider::Event> events_;
+    std::vector<Stretch> stretches_;
+    std::vector<std::pair<int32_t, uint32_t>> window_;
+    std::unique_ptr<UnreadCounter> clusters_;
+    std::unique_ptr<Separation> separation_;
+    sdim_native::Interrupt interrupt_;
+
+    bool fits(int64_t low, int64_t high) const { return marks_.marked_within(high - low + 1) <= kMostDetectors; }
+
+    // Whether no cluster holds marked detectors from before and from behind the repeated part of the first graph, moved by so many
+    // passes. The events of the stretch are first .. past - 1.
+    bool separates(int64_t offset, std::size_t first, std::size_t past) {
+        if (!clusters_) {
+            clusters_ = std::make_unique<UnreadCounter>();
+            separation_ = std::make_unique<Separation>(tables_, marks_, level_.lo, level_.hi);
+        }
+        if (separation_->low() >= separation_->high()) return false;
+        window_.clear();
+        const int64_t shift = offset * model_.detectors;
+        const auto before = [](const Slider::Event& e, int64_t t) { return e.det < t; };
+        const auto end = events_.begin() + static_cast<std::ptrdiff_t>(past);
+        auto e = std::lower_bound(events_.begin() + static_cast<std::ptrdiff_t>(first), end, separation_->low() + shift, before);
+        for (; e != end && e->det < separation_->high() + shift; ++e) window_.emplace_back(static_cast<int32_t>(e->det - shift), e->value);
+        interrupt_(window_.size());
+        separation_->begin(window_);
+        return clusters_->grow(tables_, window_, std::numeric_limits<int64_t>::max(), &interrupt_, *separation_);
+    }
+
+    // Whether windows cut a stretch into parts with room for small clusters only.
+    bool falls_apart(const Stretch& stretch, std::size_t past) {
+        const int64_t last = model_.passes - level_.passes, width = level_.hi - level_.lo;
+        const int64_t step = std::max<int64_t>(1, width / model_.detectors / 2);
+        for (int64_t low = stretch.low; !fits(low, stretch.high);) {
+            // The last window whose end is near enough to the start of this part.
+            const int64_t room = marks_.span_of(kMostDetectors) + low - level_.hi;
+            if (room < 0) return false;
+            int64_t offset = std::min(last, room / model_.detectors);
+            int tries = 0;
+            for (;; offset -= step, ++tries) {
+                if (tries == kWindows || offset < 0 || level_.lo + offset * model_.detectors <= low) return false;
+                if (separates(offset, stretch.first, past)) break;
+            }
+            low = level_.lo + offset * model_.detectors;
+        }
+        return true;
+    }
+
+  public:
+    UnreadEvents(const sdim_native::FoldedUnread& marks, const Folded& model, const Level& level)
+        : marks_(marks), tables_(*level.tables), model_(model), level_(level), small_(marks.marked() <= kMostDetectors) {}
+
+    // Whether the event is left out, for the time being.
+    bool take(const Slider::Event& event) {
+        const int64_t steps = marks_.steps(event.det);
+        if (steps == 0) return false;
+        if (small_) return true;
+        const int64_t way = steps * marks_.reach();
+        Stretch now{events_.size(), event.det - way, event.det + way};
+        for (; !stretches_.empty() && stretches_.back().high >= now.low; stretches_.pop_back()) {
+            const Stretch& last = stretches_.back();
+            now = {last.first, std::min(last.low, now.low), std::max(last.high, now.high)};
+        }
+        stretches_.push_back(now);
+        events_.push_back(event);
+        return true;
+    }
+
+    // Ends a shot: puts the events of the stretches that may hold a large cluster back into `to`, in their order.
+    void give_back(std::vector<Slider::Event>& to) {
+        if (stretches_.empty()) return;
+        const auto middle = static_cast<std::ptrdiff_t>(to.size());
+        for (std::size_t i = 0; i < stretches_.size(); ++i) {
+            if (fits(stretches_[i].low, stretches_[i].high)) continue;
+            const std::size_t past = i + 1 < stretches_.size() ? stretches_[i + 1].first : events_.size();
+            if (falls_apart(stretches_[i], past)) continue;
+            to.insert(to.end(), events_.begin() + static_cast<std::ptrdiff_t>(stretches_[i].first),
+                      events_.begin() + static_cast<std::ptrdiff_t>(past));
+        }
+        std::inplace_merge(to.begin(), to.begin() + middle, to.end(),
+                           [](const Slider::Event& a, const Slider::Event& b) { return a.det < b.det; });
+        events_.clear();
+        stretches_.clear();
+    }
+};
+
+// The marks for the edges of a growth kernel: `place` is (lo, hi, detectors of a pass, passes that the whole graph has more).
+// A cluster with a loop of another gain than 1 may go to the other kernel, so a part with such an edge stays.
+std::unique_ptr<sdim_native::FoldedUnread> growth_folded_unread(const GrowthTables& t, I64In1 place) {
+    if (place.shape(0) != 4) throw std::invalid_argument("growth_folded_unread: four numbers are needed");
+    const int64_t* p = place.data();
+    auto made = std::make_unique<sdim_native::FoldedUnread>(
+        t.detectors, p[0], p[1], p[2], p[3], [&](int64_t u) { return t.begin[u]; }, [&](int64_t k) { return t.across[k]; },
+        [&](int64_t k) {
+            const int32_t e = t.incident[k];
+            return t.moves[e] != 0 || (t.edges[e].side[1].det >= 0 && t.edges[e].gain != 1);
+        });
+    if (made->empty()) made.reset();
+    return made;
+}
+
 nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I64In1 shot_ptr, I64In1 defect_det,
                                I64In1 defect_val, int64_t max_cells, int64_t limit, int64_t cap, bool every, I64Out2 out,
-                               I64Out1 status) {
+                               I64Out1 status, const sdim_native::FoldedUnread* unread) {
     const int64_t shots = static_cast<int64_t>(shot_ptr.shape(0)) - 1;
     const int64_t size = static_cast<int64_t>(defect_det.shape(0));
     if (nb::len(tables) == 0 || levels.shape(0) != nb::len(tables) || levels.shape(1) != 3 || layout.shape(0) != 6 ||
@@ -2209,7 +2434,10 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
     int64_t taken_back = 0, windows = 0, again = 0, restarts = 0;
     {
         nb::gil_scoped_release release;
-        Slider slider(folded, all, max_cells, limit, cap, every);
+        if (every) unread = nullptr;
+        Slider slider(folded, all, max_cells, limit, cap, every, unread);
+        std::optional<UnreadEvents> left_out;
+        if (unread) left_out.emplace(*unread, folded, all[0]);
         const int64_t q = all[0].tables->q;
         std::vector<Slider::Event> events;
         for (int64_t s = 0; s < shots; ++s) {
@@ -2217,8 +2445,11 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
             for (int64_t k = ptr[s]; k < ptr[s + 1]; ++k) {
                 int64_t v = defect_val.data()[k];
                 if (v < 0 || v >= q) v = (v % q + q) % q;
-                if (v != 0) events.push_back({defect_det.data()[k], static_cast<uint32_t>(v)});
+                if (v == 0) continue;
+                events.push_back({defect_det.data()[k], static_cast<uint32_t>(v)});
+                if (left_out && left_out->take(events.back())) events.pop_back();
             }
+            if (left_out) left_out->give_back(events);
             status.data()[s] = slider.decode(events, s, out.data() + s * static_cast<int64_t>(out.shape(1)), pending);
         }
         taken_back = slider.taken_back();
@@ -2293,8 +2524,11 @@ void bind_decode_growth(nb::module_& m) {
           "left to that kernel.");
     m.def("decode_growth_folded", &decode_growth_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),
           "shot_ptr"_a.noconvert(), "defect_det"_a.noconvert(), "defect_val"_a.noconvert(), "max_cells"_a, "limit"_a,
-          "cap"_a, "every"_a, "out"_a.noconvert(), "status"_a.noconvert(),
+          "cap"_a, "every"_a, "out"_a.noconvert(), "status"_a.noconvert(), "unread"_a.none() = nb::none(),
           "decode_growth for a model with many equal passes, on the tables of models with fewer passes.");
+    m.def("growth_folded_unread", &growth_folded_unread, "tables"_a, "place"_a.noconvert(),
+          "The detectors of a model with many equal passes that no observable can see, from the tables of a few passes, "
+          "or None.");
     m.def("fired_detectors", &fired_detectors, "rows"_a.noconvert(), "q"_a,
           "(shot_ptr, detector, value) of the entries of a C-contiguous integer array that are not 0 mod q.");
 }

@@ -2,6 +2,7 @@
 // (shepherd/src/shepherd/decoders/_folded.py): `MatchSlider`, with the solver of match_kernel.hpp.
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/unique_ptr.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -13,12 +14,15 @@
 #include <utility>
 #include <vector>
 
+#include "folded_unread.hpp"
 #include "interrupt.hpp"
 #include "match_kernel.hpp"
+#include "numpy_out.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
 using namespace sdim_native::matching;
+using sdim_native::FoldedUnread;
 using sdim_native::Interrupt;
 
 namespace {
@@ -98,7 +102,9 @@ class MatchSlider {
     // a dual, too many events in one solve, and an event without a partner or a boundary in the model.
     enum Status { kDone = 0, kLongerGraph = 1, kTooFar = 2, kListsEnd = 3, kTooManyEvents = 4, kAlone = 5 };
 
-    MatchSlider(const MatchFold& fold, const std::vector<MatchLevel>& levels) : F(fold), levels_(levels) {
+    // The events that `unread` marks are left out, for a caller that needs the predictions only.
+    MatchSlider(const MatchFold& fold, const std::vector<MatchLevel>& levels, const FoldedUnread* unread)
+        : F(fold), levels_(levels), unread_(unread) {
         for (const MatchLevel& level : levels) {
             matchers_.push_back(std::make_unique<Matcher>(*level.tables));
             matchers_.back()->try_harder();
@@ -110,7 +116,7 @@ class MatchSlider {
     Status decode(const int64_t* det, int64_t count, int64_t shot, int64_t leaves, uint64_t& mask, Pending& pending) {
         det_.clear();
         for (int64_t e = 0; e < count; ++e)
-            if (matchable(det[e])) det_.push_back(det[e]);
+            if (!(unread_ && unread_->steps(det[e])) && matchable(det[e])) det_.push_back(det[e]);
         const std::size_t n = det_.size();
         if (n >= static_cast<std::size_t>(INT32_MAX)) return kTooManyEvents;
         dual_.assign(n, 0);
@@ -158,6 +164,7 @@ class MatchSlider {
 
     const MatchFold F;
     const std::vector<MatchLevel>& levels_;
+    const FoldedUnread* const unread_;
     std::vector<std::unique_ptr<Matcher>> matchers_;
     std::vector<std::vector<int32_t>> slots_;    // the place in group_ of a detector of a level, or -1
     std::vector<int64_t> det_;
@@ -603,7 +610,7 @@ FoldedMatch* make_folded(nb::list tables, I64In2 levels, I64In1 layout) {
 // out: (shots, observables), status: 0 for a shot that is decoded but for its parts in the result, and
 // `MatchSlider::Status` for the others.
 nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1 events, int64_t leaves, I64Out2 out,
-                             I64Out1 status) {
+                             I64Out1 status, const FoldedUnread* unread) {
     const int64_t shots = static_cast<int64_t>(status.shape(0)), no = static_cast<int64_t>(out.shape(1));
     const int64_t count = static_cast<int64_t>(events.shape(0));
     const int64_t* ptr = shot_ptr.data();
@@ -621,7 +628,7 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
     int64_t taken_back = 0, windows = 0, again = 0;
     {
         nb::gil_scoped_release release;
-        MatchSlider slider(folded.fold, folded.levels);
+        MatchSlider slider(folded.fold, folded.levels, unread);
         for (int64_t s = 0; s < shots; ++s) {
             uint64_t mask = 0;
             const auto got = slider.decode(events.data() + ptr[s], ptr[s + 1] - ptr[s], s, leaves, mask, pending);
@@ -639,16 +646,84 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
                           again);
 }
 
+// The marks for a matching graph: `place` is (lo, hi, detectors of a pass, passes that the whole graph has more).
+std::unique_ptr<FoldedUnread> match_folded_unread(I64In1 start, I64In1 other, I64In1 edge, I64In2 obs, I64In1 place) {
+    const auto n = static_cast<int64_t>(start.shape(0)) - 1;
+    const auto arcs = static_cast<int64_t>(other.shape(0)), edges = static_cast<int64_t>(obs.shape(0));
+    if (n < 1 || place.shape(0) != 4 || edge.shape(0) != other.shape(0) || start.data()[0] != 0 || start.data()[n] != arcs)
+        throw std::invalid_argument("match_folded_unread: arrays of the wrong shape");
+    for (int64_t t = 0; t < n; ++t)
+        if (start.data()[t] > start.data()[t + 1]) throw std::invalid_argument("match_folded_unread: invalid offsets");
+    for (int64_t k = 0; k < arcs; ++k)
+        if (edge.data()[k] < 0 || edge.data()[k] >= edges) throw std::invalid_argument("match_folded_unread: no such edge");
+    const int64_t* p = place.data();
+    const auto no = static_cast<int64_t>(obs.shape(1));
+    auto made = std::make_unique<FoldedUnread>(
+        n, p[0], p[1], p[2], p[3], [&](int64_t t) { return start.data()[t]; }, [&](int64_t k) { return other.data()[k]; },
+        [&](int64_t k) {
+            const int64_t* row = obs.data() + edge.data()[k] * no;
+            return std::any_of(row, row + no, [](int64_t x) { return x != 0; });
+        });
+    if (made->empty()) made.reset();
+    return made;
+}
+
+// The events of shots in sets that matching above two can decode one by one, for a caller that needs the predictions only: a
+// shot is cut between two events that are more than `gap` apart. Those that `unread` marks are left out. Returns
+// (offsets, shot, first detector, last detector) of the sets, and the detectors and values that are left.
+nb::tuple match_regions(I64In1 shot_ptr, I64In1 events, I64In1 values, int64_t gap, const FoldedUnread* unread) {
+    const int64_t shots = static_cast<int64_t>(shot_ptr.shape(0)) - 1, count = static_cast<int64_t>(events.shape(0));
+    const int64_t* ptr = shot_ptr.data();
+    if (shots < 0 || values.shape(0) != events.shape(0) || ptr[0] != 0 || ptr[shots] != count)
+        throw std::invalid_argument("match_regions: arrays of the wrong shape");
+    sdim_native::RawArray<int64_t> det(static_cast<std::size_t>(count)), val(static_cast<std::size_t>(count));
+    std::vector<int64_t> at{0}, shot, first, last;
+    int64_t left = 0;
+    {
+        nb::gil_scoped_release release;
+        for (int64_t s = 0; s < shots; ++s) {
+            if (ptr[s + 1] < ptr[s] || ptr[s + 1] > count) throw std::invalid_argument("match_regions: invalid offsets");
+            const int64_t begin = left;
+            for (int64_t e = ptr[s]; e < ptr[s + 1]; ++e) {
+                const int64_t t = events.data()[e];
+                if (t < 0) throw std::invalid_argument("match_regions: invalid event list");
+                if (unread && unread->steps(t)) continue;
+                if (left == begin || t - det[left - 1] > gap) {
+                    if (left != begin) last.push_back(det[left - 1]), at.push_back(left);
+                    shot.push_back(s);
+                    first.push_back(t);
+                }
+                det[left] = t;
+                val[left++] = values.data()[e];
+            }
+            if (left != begin) last.push_back(det[left - 1]), at.push_back(left);
+        }
+    }
+    return nb::make_tuple(owned_match(std::move(at)), owned_match(std::move(shot)), owned_match(std::move(first)),
+                          owned_match(std::move(last)), sdim_native::numpy_array(std::move(det), static_cast<std::size_t>(left)),
+                          sdim_native::numpy_array(std::move(val), static_cast<std::size_t>(left)));
+}
+
 }  // namespace
 
 namespace sdim_native {
 
 void bind_decode_match_folded(nb::module_& m) {
     nb::class_<FoldedMatch>(m, "FoldedMatch");
+    nb::class_<FoldedUnread>(m, "FoldedUnread")
+        .def_prop_ro("farthest", &FoldedUnread::farthest)
+        .def_prop_ro("marked", &FoldedUnread::marked)
+        .def("steps", &FoldedUnread::steps, "detector"_a);
+    m.def("match_folded_unread", &match_folded_unread, "start"_a.noconvert(), "other"_a.noconvert(), "edge"_a.noconvert(),
+          "obs"_a.noconvert(), "place"_a.noconvert(),
+          "The detectors of a model with many equal passes that no observable can see, from a matching graph of a few "
+          "passes, or None.");
+    m.def("match_regions", &match_regions, "shot_ptr"_a.noconvert(), "events"_a.noconvert(), "values"_a.noconvert(),
+          "gap"_a, "unread"_a.none() = nb::none(), "The events of shots in sets with more than `gap` detectors between them.");
     m.def("folded_match", &make_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graphs of a few passes that decode_match_folded reads.");
     m.def("decode_match_folded", &decode_match_folded, "folded"_a, "shot_ptr"_a.noconvert(), "events"_a.noconvert(),
-          "leaves"_a, "out"_a.noconvert(), "status"_a.noconvert(),
+          "leaves"_a, "out"_a.noconvert(), "status"_a.noconvert(), "unread"_a.none() = nb::none(),
           "Matches the shots of a model with many equal passes on graphs of a few of them; returns the parts "
           "that are left to PyMatching.");
 }

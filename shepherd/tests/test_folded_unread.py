@@ -1,0 +1,251 @@
+"""
+The detectors that the folded decoders leave out because no observable can see them (native/src/folded_unread.hpp): the marks
+against the parts of the graph that is written out, and the predictions against the decoders of that graph.
+"""
+
+from __future__ import annotations
+
+import pickle
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pytest
+
+pytest.importorskip("sdim.dem")
+from sdim._codes import generated  # noqa: E402
+from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
+
+from shepherd.decoder import Decoder  # noqa: E402
+from shepherd.decoders import _folded, _from_circuit  # noqa: E402
+from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, TooLong, _LoopMatching  # noqa: E402
+from shepherd.decoders._jit import sdim_native  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not hasattr(sdim_native(), "growth_folded_unread"),
+                                reason="sdim._native without growth_folded_unread")
+
+NAMES = ("union_find", "pymatching")
+PRIMES = (2, 3, 257, 65537, 2147483647)
+
+
+def surface(d, q, rounds, p, basis="z", code="surface_code:rotated_memory_"):
+    return generated(code + basis if code.endswith("_") else code, distance=d, rounds=rounds, dimension=q,
+                     after_clifford_depolarization=p, before_round_data_depolarization=p,
+                     before_measure_flip_probability=p, after_reset_flip_probability=p)
+
+
+def dense(rows, shots, detectors):
+    out = np.zeros((shots, detectors), dtype=np.int64)
+    out[np.repeat(np.arange(shots), np.diff(rows[0])), rows[1]] = rows[2]
+    return out
+
+
+class Chains:
+    """
+    Detectors in rows along the passes. Row a has one detector in each pass, joined to the next pass by edges of `gain`, and an
+    edge to the boundary in every pass where `walls[a]` is "all", in the first or the last one, or nowhere. `seen` are the
+    (row, pass) whose edge moves the observable, with negative passes from the end. `steps[a]` is how many passes the edges of row a
+    go ahead, so that the row falls into as many parts.
+    """
+
+    def __init__(self, q, walls, seen=(), steps=None, rungs=(), p=0.02):
+        self.q, self.walls, self.seen, self.p = q, walls, seen, p
+        self.steps, self.rungs = steps or [1] * len(walls), rungs
+
+    def __call__(self, passes):
+        s, q, lines = len(self.walls), self.q, []
+        seen = {(a, r % passes) for a, r in self.seen}
+        for r in range(passes):
+            for a, wall in enumerate(self.walls):
+                moves = {s * passes: 1} if (a, r) in seen else {}
+                if r + self.steps[a] < passes:
+                    lines.append({s * r + a: 1, s * (r + self.steps[a]) + a: q - 1} | moves)
+                if wall == "all" or wall == "first" and r < self.steps[a] or wall == "last" and r >= passes - self.steps[a]:
+                    lines.append({s * r + a: 1} | (moves if r + self.steps[a] >= passes else {}))
+            for a, b in self.rungs:
+                lines.append({s * r + a: 1, s * r + b: q - 1})
+        # In the order of the first detector, as a pass has to follow the other. The rates differ, so that few shots have a tie.
+        lines.sort(key=min)
+        return DetectorErrorModel(q, s * passes, 1, [ErrorMechanism(self.p * (1 + 0.1 * (min(line) % s)), [line]) for line in lines])
+
+
+def both(name, model, passes, short=10, length=24, **settings):
+    decoder = Decoder.create(name)
+    cls = FoldedUnionFind if name == "union_find" else FoldedMatching if model.q == 2 else _LoopMatching
+    return (cls(lambda k: decoder.compile_decoder_for_dem(model(k)), passes, short, length, as_whole=True, **settings),
+            decoder.compile_decoder_for_dem(model(passes)))
+
+
+def marked(decoder):
+    return np.array([decoder._unread is not None and decoder._unread.steps(t) > 0 for t in range(decoder.num_detectors)])
+
+
+def unread(whole):
+    """The detectors of the written-out graph in parts with a boundary and without an edge that moves an observable."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    if hasattr(whole, "edge_u"):
+        u, v, obs = whole.edge_u, whole.edge_v, whole.edge_obs
+    else:
+        first, last = whole._edge_ptr[:-1], whole._edge_ptr[1:] - 1
+        u, obs = whole._edge_det[first], whole._edge_obs
+        v = np.where(last > first, whole._edge_det[last], -1)
+    inner, n = v >= 0, whole.num_detectors
+    count, part = connected_components(csr_matrix((np.ones(inner.sum()), (u[inner], v[inner])), shape=(n, n)), directed=False)
+    read, wall = np.zeros(count, dtype=bool), np.zeros(count, dtype=bool)
+    read[part[u[(obs != 0).any(axis=1)]]] = True
+    wall[part[u[~inner]]] = True
+    return (wall & ~read)[part]
+
+
+# -- the marks -----------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("q", PRIMES)
+@pytest.mark.parametrize("basis", "zx")
+def test_half_of_a_surface_code(name, q, basis):
+    circuit = surface(3, q, 1400, 0.002, basis)
+    short = _from_circuit._on_a_short_graph(Decoder.create(name), _from_circuit._folded_model(circuit), for_task=True)
+    whole = Decoder.create(name).compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
+    got, want = marked(short), unread(whole)
+    np.testing.assert_array_equal(got, want)
+    assert 0.45 < got.mean() < 0.55 and short._unread.marked >= got.sum()
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("q", (2, 3, 2147483647))
+def test_a_repetition_code_keeps_every_detector(name, q):
+    circuit = surface(5, q, 5000, 0.002, code="repetition_code:memory")
+    short = _from_circuit._on_a_short_graph(Decoder.create(name), _from_circuit._folded_model(circuit), for_task=True)
+    assert short._unread is None
+
+
+CASES = {
+    # (walls, seen, steps, rungs), and the rows that are marked
+    "nothing sees the second row": ((["all", "all"], [(0, 0)]), {1}),
+    "seen in the first pass": ((["all", "all"], [(0, 0), (1, 0)]), set()),
+    "seen in the last pass": ((["all", "all", "all"], [(0, 0), (1, -1)]), {2}),
+    "seen over a second row": ((["all", "all", "all"], [(0, -1)], None, [(0, 1)]), {2}),
+    "a wall in the first pass only": ((["all", "first"], [(0, 0)]), set()),
+    "no wall": ((["all", "none"], [(0, 0)]), set()),
+    "two parts in one row, one is seen": ((["all", "all", "all"], [(0, 0), (1, 0)], [1, 2, 2]), {2}),
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("q", (2, 5))
+@pytest.mark.parametrize("passes", (11, 25, 60, 61, 117))
+def test_planted_parts(case, name, q, passes):
+    arguments, rows = CASES[case]
+    model = Chains(q, *arguments)
+    try:
+        short, whole = both(name, model, passes)
+    except NotFolded:
+        assert q > 2 and name == "pymatching"           # no bound on the search, or no room for its regions
+        return
+    got = marked(short)
+    assert not (got & ~unread(whole)).any()             # right, whatever the number of passes
+    if passes > 24:
+        assert {t % len(model.walls) for t in np.flatnonzero(got)} == rows
+    for p in (0.02, 0.1):
+        detections = Chains(q, *arguments, p=p)(passes).compile_sampler(passes).sample(300)[0]
+        want = whole.decode_shots(detections)
+        np.testing.assert_array_equal(short.decode_shots(detections), want)
+        np.testing.assert_array_equal(short._decode_shots_threads(detections, 3), want)
+
+
+# -- what a shot can ask for -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("q", (2, 3, 65537))
+@pytest.mark.parametrize("basis", "zx")
+def test_predictions_and_lines(name, q, basis):
+    """Rows, sparse rows, pieces, threads and a loaded pickle, from little noise up to far above the threshold."""
+    circuit = surface(3, q, 1400, 0.002, basis)
+    dem = DetectorErrorModel.from_circuit(circuit)
+    short = _from_circuit._on_a_short_graph(Decoder.create(name), _from_circuit._folded_model(circuit), for_task=True)
+    whole = Decoder.create(name).compile_decoder_for_dem(dem)
+    assert short._unread is not None
+    for p in (0.0005, 0.005, 0.02):
+        rows = DetectorErrorModel.from_circuit(surface(3, q, 1400, p, basis)).compile_sampler(3).sample_sparse(40)[0]
+        rows = tuple(rows)
+        detections = dense(rows, 40, dem.num_detectors)
+        want = whole.decode_shots(detections)
+        again = pickle.loads(pickle.dumps(short))
+        assert again._unread is not None
+        for got in (short.decode_shots(detections), short.decode_shots_sparse(*rows), short._decode_piece(*rows),
+                    short._decode_shots_sparse_threads(*rows, 3), again.decode_shots(detections)):
+            np.testing.assert_array_equal(got, want)
+        named, flat = short.decode_shots_with_lines(detections), whole.decode_shots_with_lines(detections)
+        np.testing.assert_array_equal(named[0], flat[0])
+        np.testing.assert_array_equal(named[1], flat[1])        # as many lines for each shot, those of the marked parts too
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_threads_at_once(name):
+    circuit = surface(3, 2, 2000, 0.004)
+    short = _from_circuit._on_a_short_graph(Decoder.create(name), _from_circuit._folded_model(circuit), for_task=True)
+    rows = tuple(DetectorErrorModel.from_circuit(circuit).compile_sampler(3).sample_sparse(200)[0])
+    want = short._decode_piece(*rows)
+    with ThreadPoolExecutor(4) as pool:
+        for got in pool.map(lambda _: short._decode_piece(*rows), range(12)):
+            np.testing.assert_array_equal(got, want)
+
+
+def test_a_limit_on_the_memory_keeps_every_detector():
+    """A cluster that is too long for it is an error, and no observable has to see the cluster."""
+    model = Chains(2, ["all", "all"], [(0, 0)])
+    for name in NAMES:
+        assert both(name, model, 200)[0]._unread is not None
+        assert both(name, model, 200, most_memory=10_000)[0]._unread is None
+    short = both("union_find", Chains(2, ["all", "first"], [(0, 0)]), 200, most_memory=100_000)[0]
+    row = np.zeros((1, 400), dtype=np.int64)
+    row[0, 201] = 1
+    with pytest.raises(TooLong, match="a cluster that needs the graph"):
+        short.decode_shots(row)
+
+
+def test_matching_without_the_predictions_of_the_whole_graph_keeps_every_detector():
+    decoder, model = Decoder.create("pymatching"), Chains(2, ["all", "all"], [(0, 0)])
+    assert FoldedMatching(lambda k: decoder.compile_decoder_for_dem(model(k)), 200, 10, 24)._unread is None
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_more_marked_detectors_than_one_elimination_takes(q):
+    """48,000 of them, in a sheet twelve wide with one wall. A dense stretch could be one cluster, so its events are decoded."""
+    model = Chains(q, ["all", "all"] + ["none"] * 11, [(0, 0)], rungs=[(a, a + 1) for a in range(1, 12)])
+    short, whole = both("union_find", model, 4000)
+    assert short._unread.marked == 48_000 and short._unread.farthest == 12
+    for p, kept in ((0.002, False), (0.01, False), (0.12, True)):
+        model.p = p
+        rows = tuple(model(4000).compile_sampler(1).sample_sparse(3)[0])
+        np.testing.assert_array_equal(short.decode_shots_sparse(*rows), whole.decode_shots_sparse(*rows))
+        few = short._decode(*rows)[1][1:3]                      # the graphs it needs are made by now
+        unmarked, short._unread = short._unread, None
+        every = short._decode(*rows)[1][1:3]
+        short._unread = unmarked
+        # `last_counts`: the windows, and the events that were decoded again.
+        assert (few == every).all() if kept else few.sum() < every.sum()
+
+
+def test_an_older_extension(monkeypatch):
+    """Without the functions that find and take the marks, nothing is left out."""
+    class Older:
+        def __getattr__(self, name):
+            if name in ("growth_folded_unread", "match_folded_unread", "match_regions"):
+                raise AttributeError(name)
+            return getattr(native, name)
+    native = sdim_native()
+    circuit = surface(3, 3, 1400, 0.004)
+    rows = tuple(DetectorErrorModel.from_circuit(circuit).compile_sampler(3).sample_sparse(100)[0])
+    for name in NAMES:
+        make = lambda: _from_circuit._on_a_short_graph(Decoder.create(name), _from_circuit._folded_model(circuit),  # noqa: E731
+                                                       for_task=True)
+        want = make().decode_shots_sparse(*rows)
+        with monkeypatch.context() as patch:
+            patch.setattr(_folded, "sdim_native", lambda: Older())
+            older = make()
+            assert older._unread is None
+            np.testing.assert_array_equal(older.decode_shots_sparse(*rows), want)

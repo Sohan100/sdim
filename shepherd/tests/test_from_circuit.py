@@ -414,7 +414,8 @@ def test_calls_across_the_change_to_the_whole_graph(always, monkeypatch, equal):
     rows = shots_of(model, 60, 2)
     want = decoder.compile_decoder_for_dem(model).decode_shots(rows)
     made = decoder_for_circuit(decoder, circuit)
-    edges = made.passes * made.period.edges
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 1)
+    edges = made._enough_events()
     for part in (0.3, 0.6, 2.4):                       # of the events of one round over all shots
         monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", part * np.count_nonzero(rows) / edges)
         made = decoder_for_circuit(decoder, circuit)

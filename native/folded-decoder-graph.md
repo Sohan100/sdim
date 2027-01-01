@@ -371,6 +371,35 @@ graphs up to the whole one in vain, at every q. Union-find told the two apart.
 At q > 2 a code without a boundary can have a shot that no matching explains, since three events can add up
 to 0. The flat decoder predicts no shift for it, and so does the short graph.
 
+### Detectors that no observable can see
+
+In a memory experiment of a surface code the checks of one basis are half of the detectors, and no edge between them moves the
+observable. Their corrections add zero to a prediction. The flat decoders leave them out (`native/src/unread_parts.hpp`), and the
+folded ones do so with `native/src/folded_unread.hpp`. The kernels skip these events where they read a shot.
+
+**Which ones.** A part of the short graph may end there and go on in the whole one. It may come to an observable after many passes, or only
+in the last one. So the marks are not made for parts of the short graph. Detectors of the passes that are a whole number of passes apart are
+one class, and each detector before and behind them is a class of its own. Every edge of the whole graph is an edge of the short
+one moved by whole passes, so it joins the same classes there. Joined classes hold whole parts, for any number of passes. If no edge
+between them moves an observable, all of them can go. The joined classes can be larger than the real parts, and then a detector
+stays that could go.
+
+**What stays.** Everything stays in calls for lines and records, and where the memory of the decoder has a limit, as a cluster that
+needs more is an error wherever it is. A part without a path to the boundary stays too, because its events can make a shot
+unsolvable. Each detector needs such a path of its own, which we look for from the start, from one pass in the middle and from
+the end. In union-find, a part with an edge whose two coefficients don't cancel stays.
+
+**Large clusters.** The flat union-find decoder gives an error for a cluster whose elimination needs 2^31 entries or more, also if no
+observable sees it. That takes more than 46,340 detectors. If the model has no more marked detectors than that, nothing has to be checked. Otherwise each shot has
+to show that its clusters are smaller. A cluster goes no further from an event than that event is from the
+boundary, so the events are cut where two of them are far apart. In a longer stretch we grow only the events of a window, as long as
+the short graph, every few hundred passes. We take all detectors around the window for events of clusters that never stop. If the
+clusters from before the window don't meet those from behind it, no cluster crosses the window. A stretch where
+six windows fail is decoded with the other events.
+
+**Matching.** At q = 2 a shot with very long ways gets rounded weights, so the marks are dropped if a marked detector can be so far
+from the boundary that it causes this. Above two each region of a shot is matched alone, so whole regions go away.
+
 ### Threads, pickles and lines
 
 Several threads share one decoder and its longer graphs. No lock is held while one is made, so a process
@@ -426,7 +455,8 @@ only lead to a refusal. The kernel breaks ties by detectors and never by edge nu
 piece. At 12,000 to 15,000 edges its batches were up to 28 % slower there, from 24,000 edges on they were within -14 to
 +8 % or faster. Matching at q = 2 takes it from 5 times the passes of the piece on, where making it takes as long as making the whole
 graph. The whole graph with its tables can decode many shots up to 3 times as fast. So matching changes over to it after
-15 events for each edge, while that graph takes less than 1 GiB. It also does when more than half of the shots needed the
+15 events for each edge, while that graph takes less than 1 GiB. Where detectors are left out (below), it waits for 30 of the
+events that are left, because the short graph is then only a third slower per event and the whole one costs as much to make. It also does when more than half of the shots needed the
 whole graph for a tie. At q > 2, a call of up to 64 shots with up to 64 events takes 20 to 60 us longer on the short graph. So the
 decoder of a loop makes the whole one after 256 of them, and one more for each 64 detectors. Eight calls without an event count
 as one. From 1 GiB on, which is about 9,900 rounds at d = 5, only rounded shots and ties with very many events around them can still ask for it.
@@ -588,7 +618,7 @@ The stream has tiles of 4,096 shots, four times those of other samplers, because
 **The loop.** Each thread takes a piece of the batch of some 20,000 events, draws it, decodes it, counts its errors and forgets it.
 A detector takes up to 4 bytes at large q while rows are drawn, so a long piece is drawn in parts of 7 MiB. One call decodes them together. So a batch
 holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. At q = 2 the matching decoder
-makes the whole graph after 15 events for each of its edges, if that graph is not too large, because it decodes faster from there on.
+makes the whole graph after 15 events for each of its edges, or later where it leaves detectors out, if that graph is not too large, because it decodes faster from there on.
 Then the task goes on as one without loops, with the sampler of the written-out model. `collect` knows the most shots that it
 will ask for. The first batch goes by passes and says how many events a shot has. If the shots that are left will be enough for the
 switch, the task goes over after that batch. A batch that is large enough by itself goes over after its first piece, which is a small one in
