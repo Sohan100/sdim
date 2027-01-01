@@ -191,6 +191,12 @@ int cuStreamDestroy_v2(void* s) {
     streams.erase(s);
     return 0;
 }
+int cuMemcpyDtoH_v2(void* to, u64 from, size_t n) {
+    NEEDS_CONTEXT("cuMemcpyDtoH_v2");
+    if (!on_gpu(from, n)) return kInvalid;
+    std::memcpy(to, reinterpret_cast<void*>(from), n);
+    return 0;
+}
 int cuMemcpyDtoHAsync_v2(void* to, u64 from, size_t n, void* s) {
     NEEDS_CONTEXT("cuMemcpyDtoHAsync_v2");
     if (!on_gpu(from, n) || !streams.count(s)) return kInvalid;

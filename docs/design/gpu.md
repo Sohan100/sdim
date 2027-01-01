@@ -41,9 +41,176 @@ A surface code has as many levels as rounds. At $d = 21$ there are 19,362 relati
 
 Three things still grow with the rounds. The count tables have about 100 bytes for each round here, since there are more blocks. Each random record has 4 bytes for its place, which matters for circuits with new random outcomes in every round. The columns are as long as the output. The CPU also still makes the whole arrays before it folds them. Noise whose rates differ from round to round is not folded, and neither are the detectors of circuits yet, although `with_rounds` does it for those without fills and constants.
 
+For ordinary record streams the immutable plan inputs travel in two
+groups, one for the events and one for the relations. Each uses one
+device allocation and one synchronous host-to-device transfer. Packing
+8-byte columns first and then 4-byte columns preserves each alignment.
+The byte budget is the sum of the original allocations, with the same
+minimum of eight bytes for each array. A group above 1 MiB, a nonstandard
+array, a replaced copy function or an allocation that cannot fit uses
+the separate copies. Errors from a transfer still propagate. The staging
+buffer is local and the device memory lives only with that stream.
+
 **Dense circuits.** If the relations have too many terms, the CPU draws the records as frames with fills. Record $c$ is then $m_c = r_c + D_c + \sum_f a_{cf} u_f$ with the reference $r_c$, the noise $D_c$ and fills $u_f$. This is a relation of level 0 that reads fills, so the fills get columns of their own and the kernels above do the rest. One more kernel writes these fills in the order in which the frame sampler draws them. The first shot of a seed is another one, as in [measurement-records.md](measurement-records.md). The CPU works out its difference, and the GPU adds it to the row. This needs a version of sdim whose CPU sampler has these fills, and `dense_plan` raises an error in others. It also needs the table of the frame sampler, which has a limit for its size. A circuit with 400 qudits, 40 layers of gates and 4 rounds of measurements is over it.
 
-Composite $q$ and records without the columns of RESET stay on the CPU.
+Composite $q$ stays on the CPU. A private record plan can omit RESET
+columns from its output while retaining any needed internally.
+
+A measured-only qubit plan without random or hidden records can collapse
+short XOR dependencies before upload. The noise blocks, order of the
+sources, shot tiles and seeds are unchanged. Each expression starts with
+its own noise column and constant. XORing in earlier expressions cancels
+duplicate terms. A column read by another expression and written by its
+own uses a separate noise slot. All inputs then remain readable for the
+entire kernel. A row with no net dependency or constant uses its original
+noise directly. This saves a launch per omitted level.
+
+The compiler limits this to 256 output bits, at most eight input terms
+per output on average, and masks of at most 24 bits including the
+constant. Nontrivial expansions need at least four levels and at most
+16 bits per output on average. At most one extra column per output
+is allowed, adding up to 32 KiB per 1024-shot tile to the existing
+piece budget. Wider expressions, random fills, hidden RESETs, qudits
+above dimension two and the default full records retain the level order.
+
+## xDEM sampling
+
+The private sampler in `sdim/_gpu_xdem.py` preserves the encoding of the
+input model. Binary lines and residue tables have different random streams
+even at dimension 2. Both kernels share a binary elimination over packed words.
+
+| Input | Arrays sent by the host | Work on the device |
+|---|---|---|
+| Binary lines | Targets, exponents, X fields, images and gauges, the lines that fired in each shot in file order and one shared seed pool for integer seeds up to 128 bits or a PCG64 state per 256 shots | One item per shot composes the lines, solves for the shift and reduces the coins in pivot order. One item per block reads the high bit of each random byte, low byte first, and sets the pivots. Plain files need only the first launch. |
+| Residue tables | Probability bins and integer cutoffs, packed generators and alias tables, chain positions, signs, gauges and images, one xoshiro256** state per 256 shots | One item owns a block. It visits candidates in the CPU order, draws coefficients, adds chain totals, and draws each gauge coin at its first use in the shot. All products of residues fit in 62 bits. |
+
+For binary lines the host draws binomial subsets with NumPy once for the whole
+call. For residue tables it finds the boundaries between geometric skips with
+the CPU sampler's rounded logarithm. The GPU compares the top 53 bits
+of a draw with those boundaries. No device logarithm or floating point
+product can change which candidate is next. For odd q the host multiplies
+the image and gauge entries by `R = 2^32` and the rotation constant by
+`R^3`, all modulo q. A Montgomery product removes one factor of R. This
+keeps integer division and remainder out of the device code.
+
+The private entry point `sdim_qxdem_sparse` takes a list of touched chain
+positions in its scratch space. It sorts up to 16 entries and scans the
+totals for longer lists. A position whose entries cancel still splits
+a run, preserving the order of gauge draws. For each 256-shot block the
+list adds 8 bytes per axis. At $q = 2$ the reduction uses only active
+gauge columns, but scratch is reserved for all columns used by the model.
+The new name makes a mismatched host and PTX fail at kernel lookup,
+before either can use the wrong scratch layout.
+
+For a plain xDEM firing, budget roughly 15 instructions plus 10 per
+target. A candidate from a residue table uses about 15 instructions for a random word
+and about 10 per comparison in the skip search, plus the coefficient
+draws, row additions and rotations. These are estimates before compiling.
+The number of gauge operations depends on the model and the fired lines.
+Pieces end at block boundaries so changing their size cannot move a
+draw. Only the result rows travel back. The host splits detectors from
+observables, selects shots and writes the requested type or bit order.
+
+### Direct packed output for plain binary lines
+
+A packed detector-only draw can use `sdim_xdem_packed_lines`. The CPU
+draws the very same firing subsets once. It sends four arrays of 64-bit
+integers. Line `i` flips the targets `t_idx[t_ptr[i]:t_ptr[i+1]]` in each
+shot of `hits[first[i]:first[i+1]]`. No sorting or transpose is needed.
+Rotations, gauges, observables and residue tables keep the other kernels.
+
+Normally the launch has as many workers as shots. Each line has the smallest power
+of two lanes that gives at least that many line and lane pairs in total.
+Worker `w` takes pair `w`, then `w + shots` if it exists. Lane `k` visits
+firings `k`, `k + lanes` and so on within its line. This visits each firing
+once even for an odd number of shots. Budget about 15 integer or
+load instructions per pair, 10 per firing and 10 plus a 32-bit atomic XOR
+per target, before compiling. Empty lanes still cost the pair setup.
+
+For 1,024 to 16,383 shots with 8,192 to 65,536 lines and at least
+four lines per shot, the detector-only kernel gives each line one
+worker. The host validates firing IDs against the actual shot count
+before setting the launch size. The detector-only kernel uses that size
+as a work stride. The two-plane kernel also uses it to address the
+observables, so that kernel always retains the true shot count.
+
+If the detector count is divisible by eight and the joined output fits
+in 1 MiB, the same short draw can append packed observable bytes to
+each detector row. One download then supplies two independently owned
+contiguous arrays. Detector padding would shift the observable bits,
+so all other readouts keep their previous layouts.
+
+Rows have exactly `ceil(detectors / 8)` bytes, low bit first. A target in
+shot `s` toggles the bit at `8 * s * row_bytes + target`. The zeroed device
+buffer ends on a whole 32-bit word. Atomic XOR preserves all bits of other
+shots sharing that word, and duplicate flips cancel in any order. Only
+the requested bytes come back. Padding bits stay zero. Selection follows
+the transfer, on the CPU.
+
+The host checks ordinary arrays, ranges, sparse sizes and available memory
+before the launch. Small draws, replaced grouping functions and unsupported
+layouts keep the grouped path. Both paths use the same stream ownership,
+memory limit and final wait. A failed allocation or device memory retry
+can reuse the original firing arrays without drawing another random number.
+
+For packed binary files with detectors and observables, the companion
+`sdim_xdem_packed_readout` kernel also takes the number of observables.
+The four uploaded arrays and the division of work are the same. Detector
+rows fill the first `shots * ceil(detectors / 8)` bytes. Observable rows
+start at the next byte, with `ceil(observables / 8)` bytes per shot.
+A target at or above the detector count selects the second region and
+subtracts that count. Allow roughly five extra integer instructions per
+target for the comparison and address selection. The two regions may
+share an atomic word at their boundary. A single wait precedes two
+synchronous downloads into independently owned arrays, detectors first.
+A memory retry discards both outputs and reuses the same firings. The
+host applies detector postselection to both arrays only after both copies
+have succeeded. The separate kernel name keeps older PTX from accepting
+the longer argument list.
+
+For repeated packed draws of a compact ordinary binary file, the model
+can normally keep one idle device allocation of at most 2 MiB. For the
+direct kernels on files with at least 4,096 lines, **one** model per
+device can retain a larger block. Its limit is the smallest of 16 MiB,
+1/64 of total device memory and 1/32 of free memory at admission.
+The device holds only a weak reference. Other models never borrow the
+pointer. A first draw retains no allocation.
+Each later call checks the device, context and size limits, refreshes
+its inputs, zeros its output and uses a new stream. The free-memory
+budget applies **before allocation**, including growth and concurrent
+draws that need another block. A complete draw fitting a block already
+reserved by this model can reuse it without querying free memory. That
+block already counts as used. Its size cannot grow on this path. The
+device lock gives one draw exclusive use, even when another thread or a
+signal handler calls the sampler. A draw returns its buffer to the model
+only after the copies and stream cleanup succeed. An error discards that draw's buffer. The model releases
+idle memory on serialization or destruction. Copies have no GPU state.
+No registry keeps a model alive. All other formats retain their original
+memory policy.
+
+For 4,096 or more lines, a buffer may keep a validated 256 KiB to 1 MiB
+prefix containing the target offsets and target IDs. An immutable host
+copy records the exact bytes sent. A matching layout and a byte comparison
+of **both** current arrays are required before skipping that part of the
+transfer. Comparing the full contiguous buffers in place avoids a second
+temporary copy. Every overwrite invalidates the snapshot first. The firing
+ranges and IDs are always checked and uploaded again.
+
+For an ordinary packed file of 128 to 4,095 lines, repeated draws of
+2 to 1,024 shots can prepare the hit IDs and line offsets in one native
+host call. The call starts from the private child generator's PCG64
+state, performs the same short-batch count, hit and collision draws,
+and returns both arrays and the full next state. The model retains no
+part of that state. A buffered word at entry, an uncertain count,
+a replacement hook or a failed check against the installed NumPy keeps
+the ordinary path. Device kernels and their memory policy are unchanged.
+
+For 2 to 12,000 shots and 4,096 to 131,072 lines, the model's GPU slot
+can also hold one immutable host index of repeated probabilities, one
+byte per line plus at most 64 rates. The CPU sampler's own index stays
+separate. The native count draw checks the current rates on every use.
+A declined draw consumes no random numbers. Neither cached object
+contains generator state, a result or an alias of the input.
 
 ## Calls, memory and errors
 

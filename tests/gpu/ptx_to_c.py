@@ -14,6 +14,7 @@ import sys
 _HEAD = """#include <stdint.h>
 #include <string.h>
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef uint8_t b8; typedef uint16_t b16;
 typedef int32_t s32; typedef int64_t s64; typedef uint32_t b32; typedef uint64_t b64;
 enum { NTID = 256 };
 #define SHL(T, x, n) ((n) >= 8 * sizeof(T) ? (T)0 : (T)((x) << (n)))
@@ -61,7 +62,18 @@ def _statement(op: str, args: list, parameters: set) -> str:
         if kinds[1:-1] in (["xor"], ["add"], ["or"], ["and"]):
             return f"{to} = __atomic_fetch_{kinds[1]}({at}, ({kind}){rest[0]}, __ATOMIC_RELAXED);"
         raise ValueError(f"unknown instruction {op}")
+    if op == "mov.b64":
+        # A pair of 32-bit registers, low half first. The halves and the
+        # full register belong to distinct register classes.
+        pair = r"\{%(r\d+),\s*%(r\d+)\}"
+        operands = ",".join(args)
+        if split := re.fullmatch(pair + r",\s*%(rd\d+)", operands):
+            return f"{{ {split[1]} = (u32){split[3]}; {split[2]} = (u32)({split[3]} >> 32); }}"
+        if join := re.fullmatch(r"%(rd\d+),\s*" + pair, operands):
+            return f"{join[1]} = (u64){join[2]} | ((u64){join[3]} << 32);"
     to, *v = map(value, args)
+    if op == "shf.l.wrap.b32":
+        return f"{to} = (u32)((((u64){v[1]} << 32) | (u32){v[0]}) >> (32 - ({v[2]} & 31)));"
     if name == "mov" and kind == "pred":
         return f"{to} = !!{v[0]};"
     if name == "mov" and kind in ("b32", "u32", "b64", "u64") or name == "cvta" and "global" in kinds:

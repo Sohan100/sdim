@@ -12,7 +12,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import _frame_forward as forward
-from . import _gpu
+from . import _backend, _gpu
 from . import _gpu_folds as folds
 from . import _measurement_records as records
 from . import _poisson_plan as rules
@@ -60,7 +60,7 @@ class Relations(NamedTuple):
 
 
 class GpuRecordPlan(NamedTuple):
-    """The noise with a column for each record, the relations, and the records that have a fill."""
+    """The returned record count, noise on working columns, relations and fill destinations."""
 
     dimension: int
     records: int
@@ -108,9 +108,73 @@ def fold(ends, rows, coefs, constants, q: int) -> Relations:
                      np.concatenate([[0], np.cumsum(np.bincount(level))]).astype(np.int64))
 
 
-def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
+def _one_level(ends, rows, coefs, constants, width):
+    """Resolve short deterministic bit relations before upload, or decline an expensive expansion."""
+    if not 0 < width <= 256 or len(constants) != width or len(rows) > 8 * width:
+        return None
+    if (len(ends) != width + 1 or ends[0] or ends[-1] != len(rows) or len(coefs) != len(rows)
+            or np.any(np.diff(ends) <= 0) or np.any(coefs != 1) or np.any(rows < 0) or np.any(rows >= width)):
+        return None
+    # A bit per original noise column and one more for the constant. Record
+    # numbers need not be in order, but every dependency must be resolved.
+    ends, rows = ends.tolist(), rows.tolist()
+    values, depths = [0] * width, [0] * width
+    owners = []
+    reads = 0
+    for i, value in enumerate(constants.tolist()):
+        start, end = ends[i], ends[i + 1] - 1
+        own = rows[end]
+        if values[own] or value not in (0, 1):
+            return None
+        mask, depth = (1 << own) | (int(value) << width), 1
+        for at in range(start, end):
+            term = rows[at]
+            if not values[term]:
+                return None
+            mask ^= values[term]
+            depth = max(depth, depths[term] + 1)
+        if mask.bit_count() > 24:
+            return None
+        values[own], depths[own] = mask, depth
+        owners.append(own)
+        reads |= mask ^ (1 << own)
+    changed = [i for i, mask in enumerate(values) if mask != 1 << i]
+    if changed and (max(depths) < 4 or sum(values[i].bit_count() for i in changed) > 16 * width):
+        return None
+    # The sums run together. If one reads another sum's original noise,
+    # put that noise after the output columns. Unchanged inputs need no
+    # copy and a terminal sum can still update its own column in place.
+    where, size = list(range(width)), width
+    for i in changed:
+        if (reads >> i) & 1:
+            where[i] = size
+            size += 1
+    terms, offsets, bits = [], [0], []
+    for i in changed:
+        mask = values[i] & ((1 << width) - 1)
+        while mask:
+            bit = mask & -mask
+            column = where[bit.bit_length() - 1]
+            if column != i:
+                terms.append(column)
+            mask ^= bit
+        offsets.append(len(terms))
+        bits.append(values[i] >> width)
+    # All dependencies are gone. A single part with no moving terms
+    # avoids searching these bounded expressions for periods again.
+    n = len(changed)
+    parts = np.array([[0, 0, n, 0]], np.int64) if n else np.empty((0, 4), np.int64)
+    given = Relations(parts, np.asarray(offsets, np.int64), np.asarray(changed, np.uint32),
+                      np.asarray(bits, np.uint32), np.asarray(terms, np.uint32), np.zeros(len(terms), np.uint32),
+                      np.asarray([0, n] if n else [0], np.int64))
+    return np.asarray([where[i] for i in owners], dtype=np.int64), size, given
+
+
+def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -> GpuRecordPlan:
     """
     The arrays for the records of circuits that run one after the other on n qudits, all in the state 0 at the start.
+    With reset_columns=False only the M and M_X outcomes go to the rows. A hidden RESET can still supply a random
+    outcome or enter the relation of a later measurement.
 
     Raises:
         ValueError: For circuits that only the CPU can run: at composite q, with relations that are too long, with a gate that the
@@ -118,7 +182,7 @@ def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
     """
     if not isprime(q):
         raise ValueError("a GPU cannot draw the records of this circuit: its dimension is not a prime")
-    plan = records.plan_of(circuits, n, q)
+    plan = records.plan_of(circuits, n, q, reset_columns=reset_columns)
     if plan is None:
         raise ValueError("a GPU cannot draw the records of this circuit: it has no relations of a few records")
     *relations, constants = plan.relations
@@ -129,10 +193,67 @@ def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
         arrays = forward._read_operations(circuits, n, q, kinds, True, False)
         counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
         noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
-    ends, rows, _ = relations
-    noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], plan.records))
-    return GpuRecordPlan(q, plan.records, noise, fold(*relations, constants, q), len(constants),
-                         plan.random.astype(np.uint32))
+    ends, rows, coefs = relations
+    width, random = plan.records, plan.random
+    if plan.slots is not None:
+        # First come the measured columns, then RESETs needed by a later record. Give the
+        # remaining random outcomes their own columns too, in the original fill order.
+        # A discarded fixed RESET has neither a relation nor a fill.
+        slots = plan.slots.copy()
+        width = int(np.count_nonzero(slots != records._LEFT_OUT))
+        hidden = slots == -1
+        slots[hidden] = np.arange(width - np.count_nonzero(hidden), width)
+        rows, random = slots[rows], slots[random]
+    if q == 2 and not reset_columns and plan.columns == width and not len(random):
+        single = _one_level(ends, rows, coefs, constants, width)
+        if single is not None:
+            columns, width, sums = single
+            mapped = with_rounds(with_columns(arrays_of(noise), columns, width))
+            return GpuRecordPlan(q, plan.columns, mapped, sums, int(sums.levels[-1]), random.astype(np.uint32))
+    noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], width))
+    return GpuRecordPlan(q, plan.columns, noise, fold(ends, rows, coefs, constants, q), len(constants),
+                         random.astype(np.uint32))
+
+
+_TABLE_INPUTS = _gpu.Memory, _gpu.Memory.copy_of, _gpu.Memory.room, np.ascontiguousarray
+_TABLE_LIMIT = 1 << 20
+
+
+def _upload_table(memory, columns):
+    """One bounded transfer of read-only plan columns, or None to copy them individually."""
+    if (type(memory) is not _TABLE_INPUTS[0] or type(memory).copy_of is not _TABLE_INPUTS[1]
+            or type(memory).room is not _TABLE_INPUTS[2] or np.ascontiguousarray is not _TABLE_INPUTS[3]
+            or "copy_of" in vars(memory) or "room" in vars(memory) or not columns):
+        return None
+    if any(type(a) is not np.ndarray or a.dtype.kind not in "iu" or a.itemsize not in (4, 8)
+           or not a.dtype.isnative or not a.flags.c_contiguous for a in columns.values()):
+        return None
+    # Put the 8-byte columns first so every pointer is naturally aligned.
+    # Reserve exactly the bytes of the separate calls, even for empty arrays.
+    offsets, size = {}, 0
+    views = {name: memoryview(a) for name, a in columns.items()}
+    for name, a in sorted(views.items(), key=lambda pair: -pair[1].itemsize):
+        offsets[name] = size
+        size += max(8, a.nbytes)
+    if size > _TABLE_LIMIT:
+        return None
+    try:
+        data = bytearray(size)
+    except MemoryError:
+        return None
+    out = memoryview(data)
+    for name, start in offsets.items():
+        a = views[name]
+        if a.nbytes:
+            out[start:start + a.nbytes] = a.cast("B")
+    try:
+        base = memory.room(size)
+    except _gpu.GpuMemoryError:
+        # Separate allocations may still fit a fragmented device.
+        return None
+    # A failed transfer is an error. Retrying it could conceal the cause.
+    memory.gpu.driver.cuMemcpyHtoD_v2(base, ctypes.addressof(ctypes.c_ubyte.from_buffer(data)), size)
+    return {name: base + offset for name, offset in offsets.items()}
 
 
 class RecordTiles(EventTiles):
@@ -145,6 +266,9 @@ class RecordTiles(EventTiles):
     def __init__(self, plan: GpuRecordPlan, key: tuple, gpu: _gpu.Device | None = None):
         self.records = plan
         super().__init__(plan.noise, key, rules.FRAME_STREAM, gpu)
+        # Draw the full columns on device. Only the leading measured columns have output rows.
+        if plan.records != plan.noise.width:
+            self._stride = rules.row_bytes(plan.records, plan.dimension)
         if self.empty:
             return
         q, shots, value = plan.dimension, self.plan.shots, self._dtype.itemsize
@@ -157,17 +281,24 @@ class RecordTiles(EventTiles):
         names = ("sdim_record_bits", "sdim_record_bit_rows") if q == 2 else ("sdim_record_values", "sdim_record_value_rows")
         with self.gpu.current():
             self._own = [self.gpu.kernel("records", name) for name in (self._FILLS, *names)]
-            copy = self._memory.copy_of
             r = plan.relations
+            inputs = dict(parts=r.parts, ends=r.ends, own=r.own, constants=r.constants,
+                          terms=r.terms, factors=r.factors, random=plan.random)
             self._record_args = RecordArgs(
-                parts=copy(r.parts), many_parts=len(r.parts), ends=copy(r.ends), own=copy(r.own), constants=copy(r.constants),
-                terms=copy(r.terms), factors=copy(r.factors), random=copy(plan.random), fills=len(plan.random),
+                **self._upload(inputs), many_parts=len(r.parts), fills=len(plan.random),
                 start=int(key[0]), gamma=int(key[1]), stream=rules.MAGIC_STREAM, q=q, nprime=self._args.nprime, value_bytes=value,
                 fill_words=plan.noise.fill_words, records=plan.records, stride=self._stride)
         self._fill_items = rules.LANES * blocks
 
+    def _upload(self, columns: dict) -> dict:
+        if type(self) is RecordTiles:
+            table = _upload_table(self._memory, columns)
+            if table is not None:
+                return table
+        return super()._upload(columns)
+
     def _many_columns(self) -> int:
-        return self.records.records
+        return self.records.noise.width
 
     def _draws(self) -> bool:
         return self.records.records > 0
@@ -200,6 +331,30 @@ class GpuRecordStream(GpuStream):
     def __init__(self, circuits: list, n: int, q: int, seed, gpu: _gpu.Device | None = None, plan: GpuRecordPlan | None = None):
         plan = record_plan(circuits, n, q) if plan is None else plan
         super().__init__(RecordTiles(plan, _stream_key(seed), gpu), (plan.records, 0))
+
+    def _write(self, rows, det, obs, bit_packed: bool, around: bool) -> None:
+        # The packed record kernel already writes whole rows, with no
+        # observable plane. Always copy out of the reusable pinned buffer.
+        if (bit_packed is True and not around and self.tiles.plan.dimension == 2 and not self.columns[1]
+                and type(rows) is np.ndarray and type(det) is np.ndarray and type(obs) is np.ndarray
+                and rows.ndim == 2 and rows.dtype == det.dtype == obs.dtype == np.uint8
+                and rows.flags.c_contiguous and det.flags.c_contiguous and obs.flags.c_contiguous
+                and det.flags.writeable and obs.flags.writeable and det.shape == rows.shape
+                and obs.shape == (len(rows), 0)):
+            width, stride = int(self.columns[0]), rows.shape[1]
+            if 0 < width <= 512 and stride == (width + 7) // 8:
+                # The native writer validates SDIM_NATIVE_ISA on its first call.
+                if _backend._native() is not None:
+                    _backend.native_isa()
+                if width % 8 and stride in (1, 2, 4, 8):
+                    word = np.dtype(f"<u{stride}")
+                    np.bitwise_and(rows.view(word), word.type((1 << width) - 1), out=det.view(word))
+                else:
+                    det[...] = rows
+                    if width % 8:
+                        det[:, -1] &= (1 << (width % 8)) - 1
+                return
+        super()._write(rows, det, obs, bit_packed, around)
 
     def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False) -> np.ndarray:
         """The next `shots` rows of records."""

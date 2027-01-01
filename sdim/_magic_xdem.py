@@ -23,7 +23,7 @@ from functools import lru_cache, partial
 from io import BytesIO, StringIO, TextIOWrapper
 from sys import intern, maxsize, modules
 from types import MethodType
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import numpy as np
 
@@ -39,6 +39,10 @@ __all__ = ["XdemModel", "XdemLaw", "XdemAxis", "XdemLine", "read_xdem", "read_pr
 
 class XdemError(ValueError):
     """A file that is not an xdem file, with the cause and the line."""
+
+
+class _NoExactSplit(ValueError):
+    """An exact channel table cannot be represented by independent xtim lines."""
 
 
 @dataclass
@@ -332,6 +336,16 @@ class XdemModel:
     absorbed: tuple | None = None
     detector_coords: dict = field(default_factory=dict)
 
+    @property
+    def dimension(self) -> Literal[2]:
+        """The binary encoding uses qubits."""
+        return 2
+
+    @property
+    def format(self) -> Literal["dem", "xdem"]:
+        """A plain Stim DEM and an extended file share the binary sampler."""
+        return "xdem" if self.extended else "dem"
+
     def __getstate__(self):
         self.axes, self.lines   # pickles and copies hold them, in the order of the fields
         state = self.__dict__
@@ -340,12 +354,16 @@ class XdemModel:
         state.pop("_flat", None)
         state.pop("_short_plan", None)
         state.pop("_medium_plan", None)
+        state.pop("_gpu_workspace", None)   # release idle device storage
         state.get("_memo", {}).pop("shots", None)   # a native object, made again when it is needed
         if (view := state.pop("_view", None)) is not None:
             kernel = state.get("_memo", {}).get("kernel")
             if kernel is not None and kernel[0] is view:
                 del state["_memo"]["kernel"]
-        return {**{f.name: state[f.name] for f in fields(self) if f.name in state}, **state}
+        result = {**{f.name: state[f.name] for f in fields(self) if f.name in state}, **state}
+        # Releasing device storage can run a finalizer that samples this model again.
+        result.pop("_gpu_workspace", None)
+        return result
 
     @classmethod
     def from_file(cls, path, *, sampler_only: bool = False, threads=None) -> "XdemModel":
@@ -1685,7 +1703,8 @@ def _hits_compatible(draw, version):
     return True
 
 
-def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _table=None, _sparse=False) -> tuple:
+def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _table=None, _sparse=False,
+           _gpu_offsets=None) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
 
@@ -1701,10 +1720,13 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
     if ranges and _compact:
         trial = _try_count_offsets
         first = trial(rng, shots, p, _table) if trial is _TRY_COUNT_OFFSETS else trial(rng, shots, p)
+    elif ranges and _gpu_offsets is not None:
+        first = _gpu_offsets(rng, shots, p)
     private_counts = first is not None
     counts = rng.binomial(shots, p) if first is None else None
     if first is not None:
-        # The trial takes at most 32,768 shots, so an array indexed by shot is affordable.
+        # The ordinary trial uses at most 32,768 shots and the GPU host
+        # trial at most 65,536. Both can afford an array indexed by shot.
         exact, lines, n = True, len(p), int(first[-1])
     elif ranges:
         # Compress only after the single binomial draw. Custom generators may
@@ -1747,7 +1769,7 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
         n = len(fl)
     fs = None
     if (private_counts and _try_count_offsets is _TRY_COUNT_OFFSETS
-            and n >= 16384 and 2 <= shots <= 32768
+            and n >= 16384 and 2 <= shots <= (65536 if _gpu_offsets is not None else 32768)
             and not shots & (shots - 1)):
         from ._backend import _native
         native = _native()
@@ -4001,8 +4023,8 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             lines = solve_channel(shifts, 2)
             if lines is None:
                 if not approximate_disjoint_errors:
-                    raise ValueError(f"the channel {model.source(m)} has no exact split into independent lines. Pass "
-                                     "approximate_disjoint_errors=True for its first-order lines, as in Stim")
+                    raise _NoExactSplit(f"the channel {model.source(m)} has no exact split into independent lines. Pass "
+                                        "approximate_disjoint_errors=True for its first-order lines, as in Stim")
                 lines = first_order_lines(shifts, 2)
                 approximate = True
         for v, pl in lines:
