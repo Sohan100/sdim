@@ -57,6 +57,14 @@ The `pymatching` and no-decoding columns are from 200,000 shots. The `union_find
 
 The compiled decoder holds the resolved choice in its `edges` attribute, and every results row of a decoder with settings has a `decoder_settings` entry with the settings as they resolved for that task (`{"edges": "generators"}`, never `"auto"`). A task names its decoder by a string, which builds it with default settings. To pick a setting, pass an instance under its own name: `collect(..., custom_decoders={"uf_gen": QuditUnionFindDecoder(edges="generators")})`. No decoder setting is part of a task's id, so give decoders with different settings different names. Every results row records the settings it was decoded with, and rows of one id whose settings differ in a setting that changes predictions, such as `edges`, are refused when they are summed. A setting that changes no prediction, such as `max_cluster_cells`, may differ. When the process knows the decoder (it is registered, or passed to `collect`), only the settings that decoder declares count as such. The names a row carries count only for a decoder the process has not seen. `union_find` is at version 4 since its `"auto"` moved to generators, and `pymatching` at version 2 since the edge model left the id, so results written by earlier versions keep ids of their own. `collect` refuses to resume a results file whose rows for a task record other settings than the run would use.
 
+## When union-find can predict from the cluster charge
+
+For unweighted predictions of one observable, native `union_find` can sometimes read the shift directly from a grown cluster. All arithmetic below is modulo q.
+
+Growth keeps a factor `y[i]` for each detector and the charge `C = sum(y[i] * s[i])` for detector values `s[i]`. For each fully grown internal edge with coefficients a and b at i and j, the decoder checks that `a*y[i] + b*y[j] = 0` and that the edge has zero observable shift. This includes edges that close a cycle. Summing the detector equations with these factors leaves only boundary edges in C. A boundary edge of power x and coefficient a at i contributes `a*y[i]*x`.
+
+If every boundary shifts the observable by `w*a*y[i]` per unit power for the same w, every solution predicts `w*C`. With no boundary the shift is zero. At q = 2 the charge is the parity of the fired detectors. If a check fails, the usual solver chooses the correction, including how it breaks ties.
+
 ## Fast decoding at q = 2
 `MatchingDecoder(fast=True)` lets PyMatching break ties its own way, which makes the `pymatching` decoder faster at q = 2. It is off by default. Pass it under its own name: `collect(..., custom_decoders={"pymatching_fast": MatchingDecoder(fast=True)})`.
 

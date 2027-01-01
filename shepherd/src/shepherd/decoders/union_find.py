@@ -84,10 +84,11 @@ kernel does not store the kernel basis K. Row k of K is 1 on the k-th free colum
 
 Where sdim's native module is built and every edge touches one or two detectors, which generator
 edges on a surface or repetition code do, `decode_shots` runs a third implementation first
-(`decode_growth` in native/src/decode_growth.cpp). It visits everything in the same order and
-returns the same predictions. The cluster is then a graph with a gain on each edge, so its
-validity is a sum over its detectors and the solution comes from a spanning forest, and no matrix
-is eliminated. It leaves two kinds of shot to `_decode_batch`: one with a cluster above
+(`decode_growth` in native/src/decode_growth.cpp). It returns the same predictions. Each edge
+of the graph has a gain. Growth keeps the cluster charge, a weighted sum of detector values.
+For one observable this can fix the prediction for every solution (see docs/shepherd.md).
+Otherwise the native solver uses a spanning forest and preserves the reference order on ties.
+It leaves two kinds of shot to `_decode_batch`, one with a cluster above
 `DENSE_FALLBACK_MAX_CELLS`, which may raise the error below, and one whose solution needs a loop
 with gain other than 1. It marks the shots with a cluster above `max_cluster_cells` in
 `last_sparse_rows`, as `_decode_batch` does, although it eliminates nothing there. What the sparse
