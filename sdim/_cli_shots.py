@@ -93,7 +93,7 @@ def _fail(message: str, code: int = _USAGE):
 def _circuit(path: str, args):
     from .__main__ import _read
 
-    return _read(path, args.stim, args.dimension)[0]
+    return _read(path, args.stim, args.dimension, needs_model=False)[0]
 
 
 def _in(path):

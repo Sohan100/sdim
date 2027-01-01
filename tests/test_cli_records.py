@@ -104,7 +104,7 @@ PIECES = ("R 0 1 2\nREPEAT 40 {\nDEPOLARIZE1(0.1) 0 1 2\nCX 0 1 1 2\nMR 1\nDETEC
 
 @pytest.mark.parametrize("q", [2, 3, 4, 6, 257, 65537])
 def test_files_do_not_depend_on_the_pieces(q, tmp_path, monkeypatch):
-    path = tmp_path / ("c.chp" if q in (4, 6) else "c.stim")            # --dimension takes primes only
+    path = tmp_path / ("c.chp" if q in (4, 6) else "c.stim")            # Exercise composite .chp files too.
     path.write_text(PIECES)
     if q in (4, 6):
         c = Circuit(3, q)
@@ -148,3 +148,30 @@ def test_lines_of_bits():
     for shape in ((0, 3), (3, 0), (1, 1), (5, 31), (7, 64), (9, 1027)):
         rows = rng.integers(0, 2, shape, np.uint8)
         assert native.shots_lines(rows) == b"".join(b"%s\n" % "".join(map(str, row)).encode() for row in rows.tolist())
+
+
+@pytest.mark.parametrize("q", (4, 6, 9, 2147483646))
+def test_composite_stim_records(q, tmp_path, capsys):
+    path = tmp_path / "c.stim"
+    path.write_text("X 0\nH 0\nS 0\nS_DAG 0\nMX 0\nH 0\nM 0\nDETECTOR rec[-1]\n")
+    raw, out, ref = tmp_path / "records", tmp_path / "out", tmp_path / "expected"
+    dimension = ["--dimension", str(q)]
+    records = np.tile([1, q - 1], (5, 1))
+    assert main(["sample", "--in", str(path), *dimension, "--shots", "5", "--out", str(raw)]) == 0
+    write_shots(ref, records, "01", num_measurements=2, dimension=q)
+    assert raw.read_bytes() == ref.read_bytes()
+    files = ["--circuit", str(path), *dimension, "--in", str(raw), "--out", str(out)]
+    assert main(["convert", *files, "--types", "M", "--out_format", "dets"]) == 0
+    write_shots(ref, records, "dets", num_measurements=2, dimension=q)
+    assert out.read_bytes() == ref.read_bytes()
+    assert main(["m2d", *files]) == 0
+    write_shots(ref, np.zeros((5, 1), dtype=np.int64), "01", num_detectors=1, dimension=q)
+    assert out.read_bytes() == ref.read_bytes()
+    assert main(["m2d", *files, "--skip_reference_sample"]) == 0
+    write_shots(ref, np.full((5, 1), q - 1), "01", num_detectors=1, dimension=q)
+    assert out.read_bytes() == ref.read_bytes()
+    for verb, args in (("detect", ["--shots", "5"]), ("analyze_errors", [])):
+        assert main([verb, "--in", str(path), *dimension, *args, "--out", str(out)]) == 1
+        message = capsys.readouterr().err
+        assert verb in message and "prime" in message and f"q = {q}" in message
+        assert out.read_bytes() == ref.read_bytes()

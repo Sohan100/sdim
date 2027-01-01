@@ -8,9 +8,10 @@ python -m sdim: sampling and detector error models from the command line.
 
 The verbs are those of xtim's and Stim's command lines. `--in` reads a Stim circuit (a file ending in
 `.stim`, or any file with `--stim`) through `sdim.stim_io.from_stim` at the dimension `--dimension`
-(a prime, 2 by default), or an sdim `.chp` circuit through `sdim.circuit_io.read_circuit` (its dimension
-is in the file, and `--dimension`, if given, must match it). A circuit with non-Clifford gates goes to
-`sdim.magic`, any other to `sdim.dem`.
+(2 by default), or an sdim `.chp` circuit through `sdim.circuit_io.read_circuit` (its dimension
+is in the file, and `--dimension`, if given, must match it). At composite q, `sample`, `m2d` and `convert`
+can read the circuit. Both `detect` and `analyze_errors` need a detector error model, which requires a
+prime q. A circuit with non-Clifford gates goes to `sdim.magic`, any other to `sdim.dem`.
 
 `detect` samples the detectors to `--out` (default stdout) and, with `--obs_out`, the observables, from
 one run, as shifts from their noiseless values. The rows are those of `Program.sample_detectors` after `random` and
@@ -87,7 +88,7 @@ class _Exit(Exception):
         self.code = code
 
 
-def _read(path: str, stim_text: bool, dimension):
+def _read(path: str, stim_text: bool, dimension, *, needs_model: bool = True):
     """
     The circuit of `path`, and the `StimInfo` of a Stim circuit (None for a .chp file).
 
@@ -99,7 +100,12 @@ def _read(path: str, stim_text: bool, dimension):
     from .stim_io import from_stim
 
     if dimension is not None and not _is_prime_dimension(dimension):
-        raise _Exit(_USAGE, f"--dimension must be a prime (2, 3, 5, ...), not {dimension}")
+        if not 2 <= dimension < 2 ** 31:
+            raise _Exit(_USAGE, f"--dimension must be a prime (2, 3, 5, ...), not {dimension}")
+        if needs_model:
+            raise _Exit(_USAGE, f"detect and analyze_errors need a detector error model, which requires a prime "
+                                f"dimension. At q = {dimension} use sample for measurement records or m2d to "
+                                "convert them to detectors.")
     p = Path(path)
     if not p.is_file():
         raise _Exit(_USAGE, f"cannot open {path}")
@@ -402,8 +408,8 @@ def main(argv=None) -> int:
                        help="the circuit: Stim text (.stim, or any file with --stim) or an sdim .chp file")
         p.add_argument("--stim", action="store_true", help="read the input as Stim text whatever its name")
         p.add_argument("--dimension", type=int, default=None, metavar="Q",
-                       help="the qudit dimension of a Stim circuit, a prime (default 2); a .chp file has its "
-                            "own, which --dimension must match if given")
+                       help="the qudit dimension of a Stim circuit (default 2). A .chp file sets its own. "
+                            "detect and analyze_errors require a prime dimension")
         p.add_argument("--out", default=None, metavar="FILE", help="default: stdout")
 
     dp = sub.add_parser("detect", help="sample detectors (and observables)")
@@ -435,7 +441,7 @@ def main(argv=None) -> int:
                          "q = 2, sdim's at q > 2")
     from ._cli_shots import add_verbs
 
-    verbs = add_verbs(sub, common, _seed, "the qudit dimension, a prime (default: the file's, else 2)")
+    verbs = add_verbs(sub, common, _seed, "the qudit dimension (defaults to the file's dimension or 2)")
     verbs.update(detect=_detect, analyze_errors=_analyze)
     args = parser.parse_args(argv)
     try:
