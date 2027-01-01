@@ -562,6 +562,10 @@ class MatchRows {
                     if (matchable_[t] != 0) work.events.push_back(static_cast<int32_t>(t));
                 });
             });
+            if (work.events.empty()) {
+                std::fill_n(predicted, observables_, int64_t{0});
+                continue;
+            }
             uint64_t mask = 0;
             int64_t weight = 0;
             // Keep the complete list for ask(), even if a retained part has a tie.

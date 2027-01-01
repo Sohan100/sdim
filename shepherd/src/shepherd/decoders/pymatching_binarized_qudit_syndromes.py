@@ -736,7 +736,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
         equal-weight solver may take larger, sparse batches too. It returns
         None when the general way must decode them.
         """
-        lift = self._row_lift(len(detections) > _LIFT_SHOTS)
+        large = len(detections) > _LIFT_SHOTS
+        key, lift = self._lift_rows
+        # A short call with the same graphs as the last one needs no more checks (see `_row_lift`).
+        if (large or lift is None or key[0] is not self._matching
+                or key[1] is not getattr(key[0], "_matching_graph", None)):
+            lift = self._row_lift(large)
         return None if lift is None else lift(detections, self.matching_passes)
 
     def _row_lift(self, large: bool):
