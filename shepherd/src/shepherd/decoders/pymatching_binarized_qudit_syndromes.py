@@ -736,8 +736,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
         equal-weight solver may take larger, sparse batches too. It returns
         None when the general way must decode them.
         """
+        lift = self._row_lift(len(detections) > _LIFT_SHOTS)
+        return None if lift is None else lift(detections, self.matching_passes)
+
+    def _row_lift(self, large: bool):
+        """The native solver with its graph. A large dense batch uses only a solver it has already."""
         key, lift = self._lift_rows
-        large = len(detections) > _LIFT_SHOTS
         if large and (lift is None or not getattr(lift, "_uniform", False)):
             return None
         # LiftRows holds a bound method. Either its owner or the outer
@@ -749,7 +753,17 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 return None
             lift = None if self._guard() else _lift_rows(self)      # it calls PyMatching itself
             self._lift_rows = (matching, graph), lift
-        return None if lift is None else lift(detections, self.matching_passes)
+        return lift
+
+    @_mends_graphs
+    def _lift_sparse(self, ptr, det, val) -> np.ndarray:
+        """The loop sampler's checked rows. Leave gaps between events out of every matching pass."""
+        solve = getattr(self._row_lift(False), "_sparse", None)
+        if solve is not None:
+            out = solve(ptr, det, val, self.matching_passes)
+            if out is not None:
+                return out
+        return self.decode_shots_sparse(ptr, det, val)
 
     # The native dense sampler is faster than sample_sparse on the matching
     # grid. A caller that already has sparse rows can use them directly.

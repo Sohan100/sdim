@@ -10,7 +10,8 @@ and compares them. The whole model is written out only where the short graph wou
 predictions of the whole one bit for bit, or would not be faster:
 
 - a circuit that the folded model does not take, or one without a loop that repeats,
-- "pymatching" at q > 2, where a tie may fall differently on the short graph,
+- "pymatching" at q > 2 for a decoder requested directly. In a study, _LoopMatching can keep
+  the loop sampler and use a short graph where the whole search fits, including ties,
 - edges on more than two detectors, for "union_find",
 - other decoders, and settings that `_folded` does not know,
 - too few passes for the short graph to pay.
@@ -81,11 +82,11 @@ def _folded_model(circuit):
     return _core_errors.FoldedErrorModel.from_core(held[0], held[1])
 
 
-def _takes(decoder, q: int) -> bool:
+def _takes(decoder, q: int, *, for_task: bool = False) -> bool:
     """Whether the short graph can give the predictions of this decoder at dimension q."""
     if type(decoder) is union_find.QuditUnionFindDecoder:
         return not decoder._options
-    return type(decoder) is matching.MatchingDecoder and q == 2
+    return type(decoder) is matching.MatchingDecoder and (q == 2 or for_task and 2 < q < 1 << 31)
 
 
 def longest_block(folded) -> int | None:
@@ -100,9 +101,9 @@ def decoder_for_folded(decoder, folded):
     return decoder.compile_decoder_for_dem(folded.unroll()) if compiled is None else compiled
 
 
-def _on_a_short_graph(decoder, folded):
+def _on_a_short_graph(decoder, folded, *, for_task: bool = False):
     """The decoder of a `FoldedErrorModel` on a short graph, or None where the whole model has to be written out."""
-    if not _takes(decoder, folded.dimension):
+    if not _takes(decoder, folded.dimension, for_task=for_task):
         return None
     block = longest_block(folded)
     if block is None:
@@ -111,6 +112,8 @@ def _on_a_short_graph(decoder, folded):
     short = short_passes(folded.spans[block])
     name = "pymatching" if type(decoder) is matching.MatchingDecoder else "union_find"
     folded_decoder = {"union_find": _folded.FoldedUnionFind, "pymatching": _folded.FoldedMatching}[name]
+    if name == "pymatching" and folded.dimension > 2:
+        folded_decoder = _folded._LoopMatching
     fewest = _FEWEST[name]
     # A look at the numbers first, as two models of a few passes cost more than the whole one of a short loop.
     if detectors == 0 or passes <= short + 1 or passes < fewest[1] * folded_decoder._shortest:
