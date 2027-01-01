@@ -167,24 +167,39 @@ def as_it_is(r):
     x = asis_of(r)
     if x is None:
         return 'not timed'
-    if x['stim_process'] == 'loads NumPy itself':
-        return 'same, Stim loads NumPy itself'
-    return f"{pair(x, 'other')}, ratio {x['ratio']:.2f}"
+    note = ', Stim loads NumPy itself' if x['stim_process'] == 'loads NumPy itself' else ''
+    return f"{pair(x, 'other')}, ratio {x['ratio']:.2f}{note}"
+
+
+def default_columns(r):
+    """The same comparison with sdim's default columns, for a row that leaves out the RESET columns."""
+    if r['reference'] != 'sdim_measured':
+        return ''
+    for x in main_rows('sdim'):
+        if all(x[f] == r[f] for f in ('circuit', 'step', 'batch', 'output', 'mode', 'tool')):
+            return f"{pair(x, 'sdim')}, ratio {x['ratio']:.2f}"
+    return 'not timed'
+
+
+def markdown(header, marks, body):
+    """A table without the columns that are empty in every row."""
+    keep = [i for i in range(len(header)) if i < 5 or not body or any(row[i] for row in body)]
+    return '\n'.join('|' + '|'.join(f' {row[i]} ' if row[i] else '  ' for i in keep) + '|' for row in [header] + body).replace(
+        '\n', '\n|' + '|'.join(marks[i] for i in keep) + '|\n', 1)
 
 
 def loss_tables(rs):
-    a = ['| # | Circuit | Step | Batch | Output | Kind | Rival | Ratio | Old ratio | sdim, both orders | Rival, both orders | Stim as it is |',
-         '|---:|---|---|---:|---|---|---|---:|---:|---:|---:|---|']
-    b = ['| # | Circuit | Step | Batch | Output | Kind | Rival | Gap |', '|---:|---|---|---:|---|---|---|---:|']
+    header = ['#', 'Circuit', 'Step', 'Batch', 'Output', 'Kind', 'Rival', 'Ratio', 'Old ratio', 'sdim, both orders',
+              'Rival, both orders', 'sdim with RESET columns', 'Stim as it is']
+    marks = ['---:', '---', '---', '---:', '---', '---', '---', '---:', '---:', '---:', '---:', '---:', '---']
+    body, gaps = [], []
     for i, r in enumerate(rs, 1):
         out = ', '.join(x for x in (r['output'], 'measured columns' if r['reference'] == 'sdim_measured' else '') if x)
-        head = f"| {i} | {r['circuit']} | {r['step']} | {r['batch']} | {out} | {'repeated' if r['mode'] == 'warm' else r['mode']} | {r['tool']} |"
+        head = [str(i), r['circuit'], r['step'], r['batch'], out, 'repeated' if r['mode'] == 'warm' else r['mode'], r['tool']]
         old_ratio = '' if r['old_ratio'] is None else f"{r['old_ratio']:.2f}"
-        a.append(head + f" {r['ratio']:.2f} | {old_ratio} | {pair(r, 'sdim')} | {pair(r, 'other')} | {as_it_is(r)} |")
-        b.append(head + f" {gap(r)} |")
-    if all(line.endswith(('|  |', 'Stim as it is |', '---|')) for line in a):
-        a = [line.rstrip().rsplit('|', 2)[0] + '|' for line in a]
-    return '\n'.join(a), '\n'.join(b)
+        body.append(head + [f"{r['ratio']:.2f}", old_ratio, pair(r, 'sdim'), pair(r, 'other'), default_columns(r), as_it_is(r)])
+        gaps.append(head + [gap(r)])
+    return markdown(header, marks, body), markdown(header[:7] + ['Gap'], marks[:7] + ['---:'], gaps)
 
 
 def old_all(reference, mode):
@@ -220,16 +235,33 @@ def full_table(mode):
 
 
 def asis_table():
-    rs = [r for r in rows if r['stim_process'] in ('no NumPy', 'loads NumPy itself') and r['reference'] == 'sdim' and r['work'] == 'equal']
-    loaded = {tuple(r[f] for f in ('circuit', 'step', 'batch', 'output')): r for r in main_rows() if r['mode'] == 'memory' and r['tool'] == 'stim'}
     lines = ['| Step | Stim loads NumPy itself | Stim as it is | Same cells, NumPy loaded |', '|---|---|---:|---:|']
-    for step in sorted({r['step'] for r in rs}):
-        mine = [r for r in rs if r['step'] == step]
-        twins = [loaded[tuple(r[f] for f in ('circuit', 'step', 'batch', 'output'))] for r in mine]
-        kinds = {r['stim_process'] for r in mine}
-        lines.append(f"| {step} | {'yes' if kinds == {'loads NumPy itself'} else 'no' if kinds == {'no NumPy'} else 'some cells'} | {count(mine, 'verdict')} | {count(twins, 'verdict')} |")
-    lines.append(f"| all | | {count(rs, 'verdict')} | {count([loaded[tuple(r[f] for f in ('circuit', 'step', 'batch', 'output'))] for r in rs], 'verdict')} |")
-    return '\n'.join(lines)
+    totals = []
+    cell = lambda r: tuple(r[f] for f in ('circuit', 'step', 'batch', 'output'))
+    for reference, mark in (('sdim', ''), ('sdim_measured', ', measured columns')):
+        rs = [r for r in rows if r['stim_process'] in ('no NumPy', 'loads NumPy itself') and r['reference'] == reference
+              and r['work'] == 'equal']
+        loaded = {cell(r): r for r in main_rows(reference) if r['mode'] == 'memory' and r['tool'] == 'stim'}
+        for step in sorted({r['step'] for r in rs}):
+            mine = [r for r in rs if r['step'] == step]
+            kinds = {r['stim_process'] for r in mine}
+            says = 'yes' if kinds == {'loads NumPy itself'} else 'no' if kinds == {'no NumPy'} else 'some cells'
+            lines.append(f"| {step}{mark} | {says} | {count(mine, 'verdict')} | {count([loaded[cell(r)] for r in mine], 'verdict')} |")
+        totals.append(f"| all{mark} | | {count(rs, 'verdict')} | {count([loaded[cell(r)] for r in rs], 'verdict')} |")
+    return '\n'.join(lines + totals)
+
+
+def no_result():
+    """Comparisons that were lost, level or untimed in the old run and have no figure for both tools now."""
+    have = {(x['reference'], x['circuit'], x['step'], x['batch'], x['output'], x['mode'], x['tool']) for x in rows}
+    out = []
+    for (reference, k), (verdict, ratio, source) in old.items():
+        if (verdict in ('loss', 'tie', 'failed', 'one order') and k[5] in ('stim', 'xtim', 'pymatching')
+                and (reference == 'sdim' or k[1] in MEASURE) and (reference,) + k not in have):
+            out.append(dict(reference=reference, circuit=k[0], step=k[1], batch=k[2], output=k[3], mode=k[4], tool=k[5],
+                            verdict='no result', work='unequal' if k[4] == 'first' and k[1] in UNEQUAL else 'equal',
+                            old_verdict=verdict, old_ratio=ratio, old_source=source))
+    return sorted(out, key=lambda r: (r['circuit'], r['step'], r['mode'], r['reference']))
 
 
 def unequal_tables():
@@ -292,7 +324,8 @@ if __name__ == '__main__':
     with open(out_dir / 'comparisons.csv', 'w', newline='') as f:
         w = csv.DictWriter(f, fields, lineterminator='\n')
         w.writeheader()
-        for r in sorted(rows, key=lambda r: tuple(str(r[x]) for x in ('reference', 'circuit', 'step', 'batch', 'output', 'mode', 'tool', 'stim_process'))):
+        order = ('reference', 'circuit', 'step', 'batch', 'output', 'mode', 'tool', 'stim_process')
+        for r in sorted(rows + no_result(), key=lambda r: tuple(str(r.get(x, '')) for x in order)):
             w.writerow({k: ('' if v is None else v) for k, v in r.items()})
     for mode, title in MODES:
         rs = [r for r in main_rows() if r['mode'] == mode]

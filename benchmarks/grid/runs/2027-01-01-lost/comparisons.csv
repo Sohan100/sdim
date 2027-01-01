@@ -80,6 +80,7 @@ sdim,fresh-rot-d11,measure_sample,1024,packed,first,stim,,win,0.7386571525525187
 sdim,fresh-rot-d11,measure_sample,1024,packed,memory,stim,NumPy loaded,loss,1.284342213288168,1.2849008857022353,1.2837837837837838,47.6015625,37.046875,47.5,37.0,MiB,equal,loss,1.9375,December run,lost_or_level
 sdim,fresh-rot-d11,measure_sample,1024,packed,memory,stim,loads NumPy itself,loss,1.3235830303754808,1.3251413658112223,1.3220265275059795,47.6015625,35.921875,47.5,35.9296875,MiB,equal,,,,lost_or_level
 sdim,fresh-rot-d11,measure_sample,1048576,default,first,stim,,win,0.12312874883977581,0.12745492161927655,0.11894941833737442,1.8538665971755408e-06,1.4545272741316867e-05,1.9567726259259177e-06,1.6450459811211127e-05,s/shot,unequal,win,0.08599602651685767,December run,lost_or_level
+sdim,fresh-rot-d11,measure_sample,1048576,default,memory,stim,,no result,,,,,,,,,equal,loss,1.6273507936260545,December run,
 sdim,fresh-rot-d11,measure_sample,64,default,first,stim,,loss,3.6424083567852716,4.087667399891943,3.2456502302339723,4.9372890657650714e-05,1.2078499992185243e-05,4.1531796853178093e-05,1.2796140651971655e-05,s/shot,unequal,loss,2.5038000777775564,December run,lost_or_level
 sdim,fresh-rot-d11,measure_sample,64,default,memory,stim,NumPy loaded,loss,1.2709674005300562,1.2709146534444562,1.2710201498048317,47.05859375,37.02734375,47.0625,37.02734375,MiB,equal,loss,1.9685019685029528,December run,lost_or_level
 sdim,fresh-rot-d11,measure_sample,64,default,memory,stim,loads NumPy itself,loss,1.315445532269696,1.3168998688237865,1.3139928018322609,47.05859375,35.734375,47.0625,35.81640625,MiB,equal,,,,lost_or_level
@@ -1572,7 +1573,9 @@ sdim,rot-d3-r5000,dem_sample,64,default,memory,stim,loads NumPy itself,tie,0.976
 sdim,rot-d3-r5000,dem_sample,64,packed,first,stim,,win,0.12027179671656058,0.15157487079201964,0.09543339875432216,0.00010489706249927622,0.000692047843756427,7.353798434905912e-05,0.0007705686406325185,s/shot,equal,win,0.045886718242163775,December run,lost_or_level
 sdim,rot-d3-r5000,dem_sample,64,packed,memory,stim,NumPy loaded,win,0.9467858659214974,0.9469342791122575,0.9466374759915651,275.3359375,290.765625,275.3125,290.83203125,MiB,equal,loss,1.077317675682574,December run,lost_or_level
 sdim,rot-d3-r5000,dem_sample,64,packed,memory,stim,loads NumPy itself,tie,0.9766923173254479,0.9769098569686218,0.9764748261243038,275.3359375,281.84375,275.3125,281.9453125,MiB,equal,,,,lost_or_level
+sdim,rot-d3-r5000,dem_sample,65536,default,first,stim,,no result,,,,,,,,,equal,failed,,December run,
 sdim,rot-d3-r5000,dem_sample,65536,default,first,xtim,,failed,,,,,2.165490632627387e-05,,1.6265395645143066e-05,s/shot,equal,failed,,December run,lost_or_level
+sdim,rot-d3-r5000,dem_sample,65536,default,warm,stim,,no result,,,,,,,,,equal,failed,,December run,
 sdim,rot-d3-r5000,dem_sample,65536,default,warm,xtim,,failed,,,,,1.3815164184582951e-05,,1.536843104549268e-05,s/shot,equal,failed,,December run,lost_or_level
 sdim,rot-d3-r5000,dem_setup,,,first,stim,,win,0.1934307522318147,0.23584983180790817,0.1586410116223416,0.02287826599967957,0.09700352900108555,0.01420142200004193,0.08951923499989789,s/call,equal,win,0.2462682237697327,December run,lost_or_level
 sdim,rot-d3-r5000,dem_setup,,,memory,stim,NumPy loaded,win,0.8516350127886724,0.8514916085690466,0.8517784411597636,275.28125,323.29296875,275.30078125,323.20703125,MiB,equal,tie,0.9879196737081187,December run,lost_or_level
@@ -1639,6 +1642,7 @@ sdim,rot-d3-r5000,measure_sample,64,default,memory,stim,loads NumPy itself,loss,
 sdim,rot-d3-r5000,measure_sample,64,packed,first,stim,,loss,2.1461756135053123,2.229128697033829,2.066309482325507,0.0004162104062856997,0.00018671439062245554,0.0003976463437425082,0.00019244278126961945,s/shot,unequal,loss,1.8988815002225408,December run,lost_or_level
 sdim,rot-d3-r5000,measure_sample,64,packed,memory,stim,NumPy loaded,tie,1.0326656026783347,1.0297306512103648,1.0356089193825042,117.9765625,114.5703125,117.921875,113.8671875,MiB,equal,loss,1.1825500644838307,December run,lost_or_level
 sdim,rot-d3-r5000,measure_sample,64,packed,memory,stim,loads NumPy itself,loss,1.1261119199553087,1.1268562047608388,1.1253681267474371,117.9765625,104.6953125,117.921875,104.78515625,MiB,equal,,,,lost_or_level
+sdim,rot-d3-r5000,measure_sample,65536,default,first,stim,,no result,,,,,,,,,unequal,failed,,December run,
 sdim,rot-d3-r5000,measure_sample,65536,default,warm,stim,,failed,,,,,,,0.0009139582547302294,s/shot,equal,failed,,December run,lost_or_level
 sdim,rot-d3-r5000,one_shot,,,first,stim,,win,0.7301179517184254,0.7985537038441511,0.6675471178148157,0.005265841999062104,0.006594223999854876,0.004634295000869315,0.006942274001630722,s/call,equal,win,0.49193827446238153,December run,lost_or_level
 sdim,rot-d3-r5000,one_shot,,,memory,stim,NumPy loaded,tie,1.0162644380230201,1.016602564102564,1.015926424405563,123.8984375,121.875,123.83984375,121.8984375,MiB,equal,loss,1.1249663249270299,December run,lost_or_level
@@ -2485,6 +2489,7 @@ sdim_measured,rot-d3-r5000,measure_sample,64,default,memory,stim,loads NumPy its
 sdim_measured,rot-d3-r5000,measure_sample,64,packed,first,stim,,loss,2.5689696384010583,2.6665049334730617,2.475001984875621,0.0004978748437451941,0.00018671439062245554,0.0004762962656172931,0.00019244278126961945,s/shot,unequal,loss,1.9027950919878762,December run,lost_or_level
 sdim_measured,rot-d3-r5000,measure_sample,64,packed,memory,stim,NumPy loaded,loss,1.0489276538091157,1.0454824411864985,1.052384219554031,119.78125,114.5703125,119.83203125,113.8671875,MiB,equal,loss,1.1636326846589904,December run,lost_or_level
 sdim_measured,rot-d3-r5000,measure_sample,64,packed,memory,stim,loads NumPy itself,loss,1.1438455305004829,1.144093724348929,1.1435973904939423,119.78125,104.6953125,119.83203125,104.78515625,MiB,equal,,,,lost_or_level
+sdim_measured,rot-d3-r5000,measure_sample,65536,default,first,stim,,no result,,,,,,,,,unequal,failed,,December run,
 sdim_measured,rot-d3-r5000,measure_sample,65536,default,warm,stim,,failed,,,,,,,0.0009139582547302294,s/shot,equal,failed,,December run,lost_or_level
 sdim_measured,rot-d3-r5000,one_shot,,,first,stim,,loss,3.5923812728364237,3.813434150942804,3.384142140289812,0.025146639000013238,0.006594223999854876,0.023493641998356907,0.006942274001630722,s/call,equal,loss,3.3161738867203128,December run,lost_or_level
 sdim_measured,rot-d3-r5000,one_shot,,,memory,stim,NumPy loaded,loss,1.2418998164489523,1.2418910256410256,1.2419086073191052,151.35546875,121.875,151.38671875,121.8984375,MiB,equal,loss,1.3391999496284563,December run,lost_or_level
