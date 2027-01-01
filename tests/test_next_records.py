@@ -96,7 +96,8 @@ def test_the_rows_the_draws_and_the_shot_are_those_of_the_longer_way(q, form, mo
             short = answered(patch)
             assert session(Program(fresh()), calls) == wanted
             if form in ("object", "file"):         # the others are compared with a copy in the longer way
-                assert sum(short) == len(calls) - 2     # all but the one with 4097 shots and the first, which is one shot without a plan
+                # All but the one with 4097 shots, and the first if that is one shot without a plan. At q > 2 the store gives a plan at once.
+                assert sum(short) == len(calls) - 2 + (form == "object" and q > 2)
 
 
 def changed_ways(q):

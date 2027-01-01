@@ -10,6 +10,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _streams, frame_chain
 from sdim import _measurement_records as records
+from sdim._circuit_object import held_core
 from sdim import _sweep, gatedata
 from sdim._feedback_rewrite import FeedbackProgram
 from sdim.stim_io import from_stim
@@ -254,8 +255,11 @@ def test_a_plan_from_the_object_is_that_of_the_arrays(q):
     for seed in range(8):
         circuit = mixed_circuit(q, 7, 200, seed, resets=0.3)
         for other in (False, True):
+            of_store = [records._store_plan(circuit, 7, q, on) for on in (other, not other)]
+            held_core(circuit)
             first = records._core_plan(circuit, 7, q, other)
-            for plan in (first[1], records._core_plan(circuit, 7, q, not other, first)[1]):
+            for plan in (first[1], records._core_plan(circuit, 7, q, not other, first)[1],
+                         *of_store, records._store_plan(circuit, 7, q, not other, first)):
                 twin = records.plan_of([circuit], 7, q, reset_columns=plan.reset_columns)
                 assert (plan.columns, plan.records) == (twin.columns, twin.records)
                 assert (plan.slots is None) is plan.reset_columns and (plan.slots is None or (plan.slots == twin.slots).all())
@@ -267,7 +271,7 @@ def test_a_plan_from_the_object_is_that_of_the_arrays(q):
     with pytest.raises(ValueError, match="another circuit"):
         native, one = _backend._native(), first[1].made
         ways = frame_ways(q)
-        native.planned_records(records._core_plan(small, 1, q)[0][1], ways, (1 << 16, 0, 8, 1 << 22, 1 << 22, 64, 1024, 64, 192, 16),
+        native.planned_records(held_core(small)[0], ways, (1 << 16, 0, 8, 1 << 22, 1 << 22, 64, 1024, 64, 192, 16),
                                print, False, one)
 
 

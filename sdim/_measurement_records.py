@@ -741,13 +741,27 @@ def _has_no_mul(store) -> bool:
     return gates is not None and not bool((gates == _MUL).any())
 
 
-def _first_plan(circuits: list, n: int, q: int, reset_columns: bool) -> RecordPlan | None:
-    """`first_plan` of sdim._form_shots with tell=True, which is only loaded for circuits that forms can serve."""
-    if any(map(has_noise, circuits)):
+def _first_plan(circuits: list, n: int, q: int, reset_columns: bool, same: tuple | None = None) -> RecordPlan | None:
+    """
+    `first_plan` of sdim._form_shots with tell=True, which is only loaded for circuits that forms can serve. `same` is a kept
+    (key, plan, ..) for the same circuits with the other columns, or None.
+    """
+    noisy = any(map(has_noise, circuits))
+    if len(circuits) == 1 and (q > 2 or noisy or not _may_have_forms(circuits[0], n)):
+        plan = _store_plan(circuits[0], n, q, reset_columns, same)
+        if plan is not None and (plan is not STOPPED or q > 2 or noisy):        # at q = 2 forms may still serve it
+            return plan
+    if noisy:
         return plan_of(circuits, n, q, reset_columns=reset_columns, tell=True, probe=True)
     from ._form_shots import first_plan
 
     return first_plan(circuits, n, q, reset_columns, tell=True)
+
+
+def _may_have_forms(circuit, n: int) -> bool:
+    """`_has_forms` for a circuit without noise."""
+    native, store = _backend._native(), operations_of(circuit)
+    return native is None or type(store) is not _OperationStore or store.closed or _has_forms(False, native.store_counts(store), n)
 
 
 def is_refused(program, circuits: list, n: int, q: int) -> bool:
@@ -826,7 +840,7 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, 
     `_is_core` takes. `known` is a kept (key, plan, ..) for the same circuit with the other columns, which spares the search, and
     `found` is what `first_row` has kept. A text that nobody has read into arrays stays unread, and loops stay folded in the
     store. STOPPED in the place of the plan if the relations are over the limit. None for a circuit that the way through the
-    arrays has to take. That is also so for one without noise that forms may serve. `locked` is that of `held_core`.
+    arrays has to take, see `wants_object`. `locked` is that of `held_core`.
     """
     native = _backend._native()
     store = operations_of(circuit)
@@ -838,9 +852,8 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, 
         if store.odd or store.exposed():
             return None
         size = len(store.params)
-        if (q == 2 and not store.pending and native.store_has_gate(store, _NOISE_BYTES) is False
-                and _has_forms(False, native.store_counts(store), n)):
-            return None         # without making an object
+        if not wants_object(native, store, n, q):
+            return None
         held = held_core(circuit, locked)
     else:
         held = unread[1]
@@ -856,22 +869,75 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, 
         searched = _search(native, store, held, size, known, reset_columns)
         if searched is None:
             return None
-    made, kinds, tables = searched
+    plan = _made_plan(n, q, *searched)
+    if plan is STOPPED and q == 2 and not core.has_gate(_NOISE_BYTES):      # forms may still serve it
+        return None
+    return ("core", core, n, q, size), plan
+
+
+def wants_object(native, store, n: int, q: int) -> bool:
+    """
+    Whether the plan of an open store comes from its object. Else it comes from the store itself, which spares the object. A circuit
+    that was made gate by gate has a row for each gate, and reading all of them twice takes up to a third of the plan's time. Small
+    circuits at q = 2 have an object, since their first rows are the fastest with one, see sdim._object_shot.
+    """
+    kept = store.kept_core
+    if store.folded or kept is not None and kept[2] is not None and kept[:2] == (store.version, len(store.rows)) and not store.pending:
+        return True
+    if q > 2:
+        return False
+    counts = native.store_counts(store)
+    if counts is None or counts[0] > _SMALL:
+        return False
+    return bool(store.pending) or native.store_has_gate(store, _NOISE_BYTES) is not False or not _has_forms(False, counts, n)
+
+
+def _made_plan(n: int, q: int, made, kinds, tables):
+    """The CoreRecordPlan of a _PlannedRecords after its search, or STOPPED."""
     if made.state == "costly":
         from ._form_shots import relations_of_gates
 
         gates, factors = made.frame.gate_rows(), np.array(made.frame.factors(), dtype=np.int64)
         relations = relations_of_gates(n, q, gates, factors, made.most_terms)
         made.go_on(tuple(np.ascontiguousarray(part, dtype=np.int64) for part in relations) if relations else None)
-    key = "core", core, n, q, size
-    if made.state != "ready":
-        return (key, STOPPED) if q > 2 or core.has_gate(_NOISE_BYTES) else None      # at q = 2 forms may still serve it
-    return key, CoreRecordPlan(n, q, made, kinds, tables)
+    return CoreRecordPlan(n, q, made, kinds, tables) if made.state == "ready" else STOPPED
+
+
+def _store_plan(circuit, n: int, q: int, reset_columns: bool, same: tuple | None = None):
+    """
+    The plan of `plan_of` for a start in |0>, from a store and without an object, or None for a circuit that `plan_of` has to take.
+    `same` is that of `_first_plan` and spares the search.
+    """
+    native = _backend._native()
+    if native is None or not 2 <= q < 1 << 31 or not isprime(q):
+        return None
+    made, kinds = _read_store(native, circuit, n, q)
+    if made is None:
+        return None
+    known = None
+    if same is not None and type(same[1]) is CoreRecordPlan and same[0][0] != "copy":
+        # A signal handler can have changed the circuit before it was read. It has the same version as before only if nobody has.
+        store = operations_of(circuit)
+        if type(store) is _OperationStore and not store.closed and (
+                _is_core(store, n, q, same[0]) if same[0][0] == "core" else _is_kept(store, n, q, same)):
+            known = same[1].made
+    planned = native.planned_frame(made, ways_of(q), _limits(q), kinds is not None, reset_columns, known)
+    return _made_plan(n, q, planned, kinds, [] if kinds is None else getattr(kinds, "tables", None))
 
 
 @lru_cache(maxsize=64)
 def ways_of(q: int) -> tuple:
     return frame._plain_rate, frame._slow_count, *frame._digits(q), frame.rules.MAX_BLOCK_WORK
+
+
+def _limits(q: int) -> tuple:
+    """The limits of a search in the extension."""
+    # The numbers of most_terms().
+    for_gate, for_record = next((terms for last, terms in _MOST_FOR_A_GATE if q <= last), 0), _MOST_FOR_A_RECORD
+    usual = 0
+    if for_gate is None:
+        usual, for_gate, for_record = _MOST_TERMS[0], 0, _MOST_TERMS[1]
+    return (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING, _MOST_REACHED, _FEWEST_QUDITS, _PROBED, _PROBED_PER)
 
 
 def _search(native, store, held, size, known, reset_columns: bool, only: bool = False):
@@ -886,23 +952,22 @@ def _search(native, store, held, size, known, reset_columns: bool, only: bool = 
     tables = [] if size is None else _tables_of(store, objects)
     if tables is None:
         return None
-    # The numbers of most_terms().
-    for_gate, for_record = next((terms for last, terms in _MOST_FOR_A_GATE if q <= last), 0), _MOST_FOR_A_RECORD
-    usual = 0
-    if for_gate is None:
-        usual, for_gate, for_record = _MOST_TERMS[0], 0, _MOST_TERMS[1]
     kinds = frame._Kinds(q)
 
     def kind_of(gate, channel, p, slot):
         return kinds.noise(objects[slot] if channel == "t" else {"prob": p, "noise_channel": channel}, gate == _N2)
 
     try:
-        made = native.planned_records(core, ways_of(q), (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING,
-                                                   _MOST_REACHED, _FEWEST_QUDITS, _PROBED, _PROBED_PER), kind_of, reset_columns,
+        made = native.planned_records(core, ways_of(q), _limits(q), kind_of, reset_columns,
                                       known[1].made if known is not None and known[0][0] == "core" and known[0][1] is core else None, only)
     except frame._Unusual:
         return None
     return None if made is None else (made, kinds, tables)
+
+
+def plan_first(core) -> bool:
+    """Whether two calls for one shot take less time if the first makes the plan."""
+    return core.totals()[0] > _SHORT and (core.dimension <= _PLAN_FIRST or not core.has_noise())
 
 
 def first_row(program, store, held, unread: bool, wide: bool, reset_columns: bool):
@@ -911,21 +976,31 @@ def first_row(program, store, held, unread: bool, wide: bool, reset_columns: boo
     `held` of a store. The search for the relations is made here, and the plan of the next call goes on from it. None for a circuit
     whose plan `_core_plan` has to make now. Then nothing has been drawn, and what was found out is kept as well.
     """
+    core = held[0]
+    if plan_first(core):
+        return None
+    small = core.totals()[0] <= _SHORT
     size = None if unread else len(store.params)
     searched = _search(_backend._native(), store, held, size, None, reset_columns, True)
-    core = held[0]
     row = None if searched is None else searched[0].first_row(core, frame._draw_seed, wide, reset_columns)
-    if row is None or core.totals()[0] > _SMALL_PLAN:
+    if row is None or not small:
         program.__dict__["_record_search"] = core, size, searched
     else:
         searched[0].finish(reset_columns)
         n, q = core.num_qudits, core.dimension
-        program.__dict__["_record_plan"] = ("core", core, n, q, size), CoreRecordPlan(n, q, *searched)
+        plan = CoreRecordPlan(n, q, *searched)
+        plan._calls = 1
+        program.__dict__["_record_plan"] = ("core", core, n, q, size), plan
     return row
 
 
-# A first call for one shot finishes the plan of a circuit with at most this many operations, which takes some us.
-_SMALL_PLAN = 1 << 12
+# Up to this many operations the first call for one shot takes its row from the relations and finishes the plan too, in some us. The
+# row reads each operation, while the search leaves out rounds that repeat. So for longer circuits two calls take less time with a plan
+# at once if they have no noise, and with noise up to this q. Above it the values of a plan's row take longer, and the row from the
+# relations comes first at any length.
+_SHORT, _PLAN_FIRST = 1 << 12, 128
+# Up to this many operations at q = 2 a circuit that was made gate by gate gets an object for its plan.
+_SMALL = 2500
 
 
 def _has_forms(noisy: bool, counts: tuple | None, n: int) -> bool:
@@ -977,6 +1052,8 @@ def _with_columns(program, kept: tuple, reset_columns: bool) -> RecordPlan | Non
 
 def _keep(program, key: tuple, plan: RecordPlan, copy_of, same: tuple | None) -> None:
     """Keeps the plan of a call, and that of `same` for the calls with the other columns if it is of the same circuits."""
+    if program.__dict__.get("_first_row"):      # a call that was answered without a plan counts for it
+        plan._calls, program.__dict__["_first_row"] = 1, 0
     if same is not None and same[0] == key:
         program.__dict__["_record_plan"] = key, plan, copy_of, same[1]
     else:
@@ -1042,7 +1119,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
             same = kept
         if not store.odd and dict not in map(type, store.params):
             start = store, key[1:], None
-            plan = _first_plan(circuits, n, q, reset_columns)
+            plan = _first_plan(circuits, n, q, reset_columns, same)
             if plan is None or plan is STOPPED:
                 _refuse(program, circuits, n, q, plan is STOPPED, start)
                 return None
@@ -1058,7 +1135,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     copy_of = frame._snapshot(circuits)
     if same is not None and not (same[0][0] == "copy" and same[2].same_circuits(circuits)):     # as they are in this copy
         same = None
-    plan = _first_plan(circuits, n, q, reset_columns)
+    plan = _first_plan(circuits, n, q, reset_columns, same)
     if plan is None or plan is STOPPED:
         program.__dict__["_record_plan"] = None
         _refuse(program, circuits, n, q, plan is STOPPED, (None, None, copy_of))

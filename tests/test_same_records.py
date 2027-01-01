@@ -114,6 +114,7 @@ def test_more_random_records_than_a_fill_block(q):
 def test_programs_give_the_same_and_leave_the_same_generators(q, monkeypatch):
     monkeypatch.setattr(_streams, "EVENTS", True)
     monkeypatch.setattr(records, "_core_plan", lambda *args: None)      # it comes before first_plan
+    monkeypatch.setattr(records, "_store_plan", lambda *args: None)
     monkeypatch.setattr(_object_shot, "first_row", lambda *args: None)
     rng = np.random.default_rng(q)
     for case in range(4):

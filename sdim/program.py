@@ -6700,7 +6700,12 @@ class Program:
         if ("_first_row" in self.__dict__ or _backend._native() is None or not (_streams.EVENTS and _streams.FRAMES)
                 or _chain() is not None or _own_shots(self)):
             return None
-        if _unread_store(self.circuits) is not None:
+        store = _unread_store(self.circuits)
+        if store is not None:
+            held = store.unread         # None if another thread has just read it
+            if held is not None and _object_shot.takes_plan(held[1][0]):
+                self.__dict__.setdefault("_first_row", 0)       # later calls don't ask again
+                return None
             return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
         return _under_loaded(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
 

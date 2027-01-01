@@ -209,6 +209,7 @@ def test_a_refusal_is_of_the_circuit_before_the_search(circuits, q, start, liste
             for name in ("_first_plan", "plan_of"):
                 patch.setattr(_measurement_records, name, search)
             patch.setattr(_measurement_records, "_core_plan", lambda *args: None)     # test_core_record_plan has its search
+            patch.setattr(_measurement_records, "_store_plan", lambda *args: None)
             patch.setattr("sdim._form_shots.form_plan", lambda *args, **options: None)
             assert _measurement_records._kept_plan(program, program.circuits, 3, q, initial) is None
         return _measurement_records.is_refused(program, program.circuits, 3, q)

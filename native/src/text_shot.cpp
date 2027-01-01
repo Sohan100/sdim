@@ -330,13 +330,10 @@ nb::object related_row(const std::shared_ptr<const CircuitCore>& object, const R
     const CircuitCore& core = *object;
     if (!wide && core.dimension() > 256) throw nb::value_error("a byte doesn't hold the values");
     CoreRuns runs;
-    // Errors has the rounds of a loop written out, and the plan doesn't ask for that. With 20,000 short rounds it took a fifth of the plan's
-    // time, for a row that the plan gives too.
-    constexpr std::int64_t kMostWritten = 1 << 12;
+    // The events of a shot have the rounds of a loop written out, and a plan doesn't. With a loop this row takes as long as the rest of the
+    // plan, which the next call would need as well.
     for (std::int64_t row = 0; row < core.rows(); ++row) {
-        if (core.body(row) < 0) continue;
-        if (!list_runs(core, CoreList::noise, kMostWritten, runs)) return nb::none();
-        break;
+        if (core.body(row) >= 0) return nb::none();
     }
     std::uint64_t start, gamma;
     stream_key_of(nb::cast<std::uint64_t>(draw()), start, gamma);

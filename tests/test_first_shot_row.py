@@ -10,7 +10,8 @@ from functools import partial
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _frame_forward, _object_shot, read_circuit, write_circuit
+from sdim import Circuit, Program, _backend, _frame_forward, _measurement_records, _object_shot, read_circuit, write_circuit
+from sdim._circuit_object import held_core
 from sdim.pauli_channel import canonical_pauli_probs
 from sdim.stim_io import from_stim
 
@@ -42,14 +43,15 @@ def random_circuit(q: int, n: int, operations: int, seed: int, noise: float = 0.
     return circuit
 
 
-def chain_code(q: int, checks: int, rounds: int, fresh: bool = False) -> Circuit:
+def chain_code(q: int, checks: int, rounds: int, fresh: bool = False, noisy: bool = True) -> Circuit:
     """A repetition code without loops, with checks that are used again or come fresh in each round."""
     circuit = Circuit(checks + 1 + checks * (rounds if fresh else 1), q)
     for r in range(rounds):
         first = checks + 1 + (checks * r if fresh else 0)
         for i in range(checks):
             circuit.add_gate("RESET", first + i)
-            circuit.add_gate("N1", i, prob=0.02, noise_channel="d")
+            if noisy:
+                circuit.add_gate("N1", i, prob=0.02, noise_channel="d")
             circuit.add_gate("CNOT", i, first + i)
             circuit.add_gate("CNOT_INV", i + 1, first + i)
             circuit.add_gate("M", first + i)
@@ -90,6 +92,15 @@ def gauge_code(q: int, checks: int, rounds: int) -> Circuit:
             if r % 2:
                 circuit.add_gate("H_INV", a)
     return circuit
+
+
+def with_object(make):
+    """A maker whose circuit has its object already, as after a call that made one. Other long circuits are planned without it."""
+    def made():
+        circuit = make()
+        assert held_core(circuit) is not None
+        return circuit
+    return made
 
 
 def ways(monkeypatch) -> list:
@@ -164,7 +175,7 @@ def test_the_row_is_that_of_the_plan(q, reset_columns, monkeypatch):
         make = partial(random_circuit, q, 1 + seed % 7, (3, 40, 300)[seed % 3], seed, 0.1 * (seed % 4 > 0))
         types = [{}, {"dtype": "auto"}, {"dtype": np.uint32}] + [{"bit_packed": True}, {"dtype": np.uint8}] * (q == 2)
         for options in types:
-            same(*both_ways(make, seed, _reset_columns=reset_columns, **options))
+            same(*both_ways(with_object(make), seed, _reset_columns=reset_columns, **options))
     assert "search" in used and used.count("plan") < len(used) * 3 // 4       # large rates are left to a plan
     assert ("shot" in used) == (q == 2 and not reset_columns)
 
@@ -202,12 +213,17 @@ def test_small_codes_on_qubits_take_a_shot_and_others_a_search(q, reset_columns,
     """A search leaves its relations to the next call, which makes the plan from them in the layout that it asks for."""
     from sdim import _measurement_records as records
 
+    monkeypatch.setattr(records, "_PLAN_FIRST", 0)      # as at a large q, where long circuits are searched first too
     used, searches, own = ways(monkeypatch), [], records._search
     monkeypatch.setattr(records, "_search", lambda *args: searches.append(1) or own(*args))
     made = [(partial(layered_code, q, 8, 4, 12), True), (partial(layered_code, q, 8, 2, 12), True),
-            (partial(layered_code, q, 8, 4, 80), False), (partial(chain_code, q, 8, 200), False), (partial(gauge_code, q, 40, 30), False)]
-    for make, shot in made:
+            (partial(layered_code, q, 8, 4, 80), False), (partial(chain_code, q, 8, 200), False), (partial(gauge_code, q, 40, 60), False)]
+    for plain, shot in made:
         del used[:]
+        same(*both_ways(plain, 3, _reset_columns=reset_columns))
+        assert used == ["shot" if not reset_columns else "search"] * (shot and q == 2)      # the others have a plan from the store
+        del used[:]
+        make = with_object(plain)
         same(*both_ways(make, 3, _reset_columns=reset_columns))
         assert used == ["shot" if shot and q == 2 and not reset_columns else "search"]
         if used == ["search"]:
@@ -224,9 +240,10 @@ def test_small_codes_on_qubits_take_a_shot_and_others_a_search(q, reset_columns,
 
 
 @pytest.mark.parametrize("q", [2, 3, LARGE])
-def test_the_layouts_in_turn_after_a_search(q):
+def test_the_layouts_in_turn_after_a_search(q, monkeypatch):
+    monkeypatch.setattr(_measurement_records, "_PLAN_FIRST", 0)
     for first in True, False:
-        for make in partial(gauge_code, q, 40, 30), partial(chain_code, q, 3, 5):
+        for make in with_object(partial(gauge_code, q, 40, 60)), with_object(partial(chain_code, q, 3, 5)), partial(gauge_code, q, 40, 60):
             program, planned = Program(make()), Program(make())
             planned.__dict__["_first_row"] = True
             for one in program, planned:
@@ -238,9 +255,10 @@ def test_the_layouts_in_turn_after_a_search(q):
 
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("text", [True, False])
-def test_a_change_after_a_search(q, text, tmp_path):
+def test_a_change_after_a_search(q, text, tmp_path, monkeypatch):
     """The next call has the rows of the circuit as it is then, and a copy of the program searches for itself."""
-    circuit = gauge_code(q, 40, 30)
+    monkeypatch.setattr(_measurement_records, "_PLAN_FIRST", 0)
+    circuit = with_object(partial(gauge_code, q, 40, 60))()
     if text:
         write_circuit(circuit, str(tmp_path / "c.chp"))
         circuit = read_circuit(str(tmp_path / "c.chp"))
@@ -258,11 +276,13 @@ def test_a_change_after_a_search(q, text, tmp_path):
 
 
 @pytest.mark.parametrize("q", [2, 3])
-def test_a_table_of_noise_that_changes_after_a_search(q):
+def test_a_table_of_noise_that_changes_after_a_search(q, monkeypatch):
+    monkeypatch.setattr(_measurement_records, "_PLAN_FIRST", 0)
     probs = canonical_pauli_probs({"X": 0.4}, q, 1)
     circuit = gauge_code(q, 40, 30)
     circuit.add_gate("N1", 0, pauli_probs=probs)
     circuit.add_gate("M", 0)
+    held_core(circuit)
     program = Program(circuit)
     program.sample_measurements(1)
     for key in list(probs):
@@ -274,13 +294,13 @@ def test_a_table_of_noise_that_changes_after_a_search(q):
 
 
 @pytest.mark.parametrize("q", [2, 3])
-def test_long_loops_take_a_plan(q, monkeypatch):
+def test_loops_take_a_plan(q, monkeypatch):
     used = ways(monkeypatch)
-    for rounds, way in (600, "search"), (9000, "plan"):
+    for rounds in 600, 9000:
         del used[:]
         text = f"R 0 1 2\nREPEAT {rounds} {{\n DEPOLARIZE1(0.01) 0 2\n CX 0 1\n CX 2 1\n MR 1\n}}\nM 0 1 2"
         same(*both_ways(lambda: from_stim(text, dimension=q), 9))
-        assert used == [way]
+        assert used in ([], ["plan"])
 
 
 def test_noise_with_a_table_takes_a_plan(monkeypatch):
@@ -291,7 +311,7 @@ def test_noise_with_a_table_takes_a_plan(monkeypatch):
         circuit.add_gate("N1", 0, pauli_probs=canonical_pauli_probs({"X": 0.4}, 3, 1))
         circuit.add_gate("M", [0, 1])
         return circuit
-    same(*both_ways(make, 2))
+    same(*both_ways(with_object(make), 2))
     assert used == ["plan"]
 
 
@@ -412,12 +432,16 @@ def test_how_new_pages_are_written(q, dtype, around, monkeypatch):
 @pytest.mark.parametrize("call", ["sample_measurements(1", "sample_measurements(64", "sample_measurements(6000",
                                   "iter_measurements(64, chunk_size=10"])
 @pytest.mark.parametrize("reset_columns", [True, False])
-def test_nothing_loads_under_a_lock(call, reset_columns):
-    """A detector that isn't a sum needs sdim._circuit_core, which a first call in a new process loads before it takes the locks."""
+@pytest.mark.parametrize("q", [2, 3])
+def test_nothing_loads_under_a_lock(call, reset_columns, q):
+    """
+    A detector that isn't a sum needs sdim._circuit_core for an object, which a first call in a new process loads before it takes the locks.
+    At q = 3 there is no object.
+    """
     code = """
 import builtins, sys
 from sdim import Circuit, Program
-c = Circuit(2, 3)
+c = Circuit(2, DIMENSION)
 c.add_gate("H", 0)
 c.add_gate("M", [0, 1])
 c.add_gate("DETECTOR", expr="rec[-1] * rec[-2]")
@@ -433,9 +457,9 @@ builtins.__import__ = load
 made = p.CALL, _reset_columns=LAYOUT)
 builtins.__import__ = own
 rows = made if hasattr(made, "shape") else next(made)
-assert rows.shape[1] == 2 and "sdim._circuit_core" in sys.modules
+assert rows.shape[1] == 2 and ("sdim._circuit_core" in sys.modules) is (DIMENSION == 2)
 assert not held, held
-""".replace("CALL", call).replace("LAYOUT", str(reset_columns))
+""".replace("CALL", call).replace("LAYOUT", str(reset_columns)).replace("DIMENSION", str(q))
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
@@ -458,3 +482,52 @@ def test_a_program_that_has_been_refused_a_plan(q, monkeypatch):
         seeded(seed)
         np.testing.assert_array_equal(other.sample_measurements(1), row)
         assert "_record_refused" in other.__dict__
+
+
+@pytest.mark.parametrize("reset_columns", [True, False])
+@pytest.mark.parametrize("q", [2, 3, LARGE])
+def test_the_first_call_counts(q, reset_columns):
+    """The table of a plan is made at the same call as if the first call had had a plan."""
+    for make in partial(chain_code, q, 3, 5), with_object(partial(chain_code, q, 3, 5)), with_object(partial(gauge_code, q, 40, 60)):
+        program, planned = Program(make()), Program(make())
+        planned.__dict__["_first_row"] = 0
+        for _ in range(6):
+            for one in program, planned:
+                seeded(4)
+                one.rows = one.sample_measurements(1, _reset_columns=reset_columns)
+            np.testing.assert_array_equal(program.rows, planned.rows)
+            if "_record_plan" in program.__dict__:
+                assert program._record_plan[1]._calls == planned._record_plan[1]._calls
+
+
+def test_a_frame_that_has_no_rows_to_plan():
+    from sdim import _measurement_records as records
+
+    native, limits = _backend._native(), records._limits(3)
+    store = chain_code(3, 3, 5)
+    made, kinds = records._read_store(native, store, 7, 3)
+    planned = native.planned_frame(made, records.ways_of(3), limits, kinds is not None, True)
+    assert planned.state == "ready"
+    for frame in made, None, object():
+        with pytest.raises((TypeError, ValueError)):
+            native.planned_frame(frame, records.ways_of(3), limits, False, True)
+    small = Circuit(1, 3)
+    small.add_gate("M", 0)
+    other, _ = records._read_store(native, small, 1, 3)
+    with pytest.raises(ValueError, match="another circuit"):
+        native.planned_frame(other, records.ways_of(3), limits, False, True, planned)
+
+
+@pytest.mark.parametrize("noisy", [True, False])
+@pytest.mark.parametrize("q", [2, 3, 127, 131, LARGE])
+def test_long_circuits_with_an_object(q, noisy, monkeypatch):
+    """They are searched first only with noise and at a large q, where the values of a plan's row take longer."""
+    used = ways(monkeypatch)
+    for reset_columns in True, False:
+        del used[:]
+        make = partial(chain_code, q, 8, 200, noisy=noisy)
+        same(*both_ways(with_object(make), 3, _reset_columns=reset_columns))
+        if noisy:
+            assert used == (["search"] if q > 128 else ["plan"])
+        else:
+            assert "search" not in used

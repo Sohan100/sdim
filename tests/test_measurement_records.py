@@ -265,13 +265,12 @@ def test_the_table_of_the_noise_comes_after_a_few_calls(q, shots, monkeypatch):
     rows = []
     for call in range(1, 9):
         rows.append(program.sample_measurements(shots))
-    made_at = [records._TABLE_CALLS + (shots == 1)]     # a first call for one shot makes no plan
-    assert made == made_at
+    assert made == [records._TABLE_CALLS]
     # The rows are those of new programs, which never get that far.
     seeded(4)
     for own in rows:
         np.testing.assert_array_equal(Program(circuit).sample_measurements(shots), own)
-    assert made == made_at
+    assert made == [records._TABLE_CALLS]
 
 
 @pytest.mark.parametrize("q", PRIMES)
@@ -651,15 +650,14 @@ def test_long_sums_give_the_same_relations_and_the_same_stop(q, monkeypatch):
 
 
 def count_core_plans(monkeypatch, found: list) -> None:
-    """Appends to `found` for each plan, or search that stops, from the object of a circuit."""
-    plan = records._core_plan
-
-    def counted(*args):
-        made = plan(*args)
-        if made is not None:
-            found.append(1)
-        return made
-    monkeypatch.setattr(records, "_core_plan", counted)
+    """Appends to `found` for each plan, or search that stops, from the object of a circuit or from its store."""
+    for name in "_core_plan", "_store_plan":
+        def counted(*args, plan=getattr(records, name)):
+            made = plan(*args)
+            if made is not None:
+                found.append(1)
+            return made
+        monkeypatch.setattr(records, name, counted)
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
@@ -689,7 +687,7 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
         return circuit, copy.deepcopy(program) if kind == "start" else program
 
     circuit, program = made()
-    for shots in (2, 1, 1, 3, 1, 300):      # a first call for one shot would not search
+    for shots in (1, 1, 3, 1, 300, 2):
         seeded(shots)
         rows = program.sample_measurements(shots)
         assert len(searched) == 1
@@ -942,6 +940,7 @@ def forms_only(native, n, q, gates, factors, most, kept=None):
 def test_forms_give_the_rows_of_the_search(q, monkeypatch):
     """A row depends on the noise and the fills, and not on the relations. So circuits with noise can take the forms."""
     monkeypatch.setattr(records, "_core_plan", lambda *args: None)      # whose search is in C++
+    monkeypatch.setattr(records, "_store_plan", lambda *args: None)
     own = records._relations
     other = 0
     for seed in range(16):

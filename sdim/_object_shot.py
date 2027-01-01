@@ -184,6 +184,11 @@ def _keeps_shot_arrays(unread) -> bool:
     return True
 
 
+def takes_plan(core) -> bool:
+    """Whether the first call on the object of a text makes its plan, so that `first_row` has nothing to give."""
+    return core.has_noise() and _measurement_records.plan_first(core)
+
+
 def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, locked: bool = False):
     """
     The array of `Program.sample_measurements(1)` for the first call of a program with one circuit at a prime q, or None for a call
@@ -209,8 +214,7 @@ def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, lock
         held = unread[1]
     elif not locked or store.odd or store.exposed():
         return None
-    elif (q == 2 and not store.pending and native.store_has_gate(store, records._NOISE_BYTES) is False
-          and records._has_forms(False, native.store_counts(store), initial.num_qudits)):
+    elif not records.wants_object(native, store, initial.num_qudits, q):
         return None         # a faster way makes no object
     else:
         held = held_core(circuit, True)
@@ -222,7 +226,7 @@ def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, lock
     wide = dtype is np.int64 and not bit_packed
     if not wide:
         dtype = _sample_dtype(dtype, q)
-    state["_first_row"] = True      # also after a None
+    state["_first_row"] = 0         # also after a None. 1 for a call that leaves the plan to the next one
     row = None
     if unread is not None and q == 2 and not core.has_noise():      # in less time than a search, and for longer circuits, without noise
         forms = _form_shots
@@ -243,6 +247,7 @@ def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, lock
         state.update(_pending_reference=PendingShot(core, program._reference_seed()), _reference_records=None, _measurement_results=None,
                      _stabilizer_tableau=None)
         state.pop("_lazy_tableau", None)
+        state["_first_row"] = 1
     return np.packbits(row, axis=1, bitorder="little") if bit_packed else row if wide else row.astype(dtype, copy=False)
 
 

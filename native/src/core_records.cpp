@@ -58,6 +58,15 @@ public:
         made_->ask_for_counts(ways_[1]);
     }
 
+    // Of a frame that has read its circuit. `kinds` says that its noise needs them.
+    PlannedRecords(nb::object frame, RecordFrame* made, const Limits& limits, nb::tuple ways, bool resets, const Relations* known, bool kinds)
+        : frame_(std::move(frame)), ways_(std::move(ways)), made_(made), n_(made->sizes().qudits), q_(made->sizes().dimension),
+          records_(made->sizes().records), limits_(limits), per_word_(nb::cast<I64>(ways_[2])), width_(nb::cast<I64>(ways_[3])),
+          most_work_(nb::cast<I64>(ways_[4])), resets_(resets), known_(known), searches_(false), kinds_(kinds) {
+        made_->ask_for_counts(ways_[1]);
+        without_gil([&] { search(); });
+    }
+
     // Without the GIL. False if the noise needs kinds, on a new frame.
     bool read(const CircuitCore& core) {
         if (!made_->read_gates(core, ways_[0])) return false;
@@ -211,26 +220,45 @@ private:
     double expected_ = 0.0;
 };
 
+using LimitTuple = std::tuple<I64, I64, I64, I64, I64, I64, I64, I64, I64, I64>;
+Limits limits_of(const LimitTuple& limits) {
+    return std::apply([](auto... of) { return Limits{of...}; }, limits);
+}
+
+// The relations of all records that `other`, a PlannedRecords of the same circuit or None, still has. Whether it has them.
+bool known_relations(nb::handle other, I64 records, Relations& known) {
+    if (other.is_none() || !nb::cast<PlannedRecords&>(other).has_all()) return false;
+    known = nb::cast<PlannedRecords&>(other).whole();
+    if (known.ends.back() && known.terms.back().row >= records) throw nb::value_error("the relations are of another circuit");
+    return true;
+}
+
+// The PlannedRecords of a FrameForward that has read a store and isn't ready yet, at prime q for qudits that start in |0>. So a circuit
+// that was made gate by gate needs no object. `kinds` says that ForwardPlan makes the tables of its noise. `other` is as `known` below.
+nb::object planned_frame(nb::object frame, nb::tuple ways, const LimitTuple& limits, bool kinds, bool resets, nb::handle other) {
+    RecordFrame* const made = record_frame_of(frame);
+    if (made == nullptr) throw nb::value_error("the frame hasn't read a circuit or is ready");
+    Relations known;
+    const bool has = known_relations(other, made->sizes().records, known);
+    return nb::cast(std::make_unique<PlannedRecords>(std::move(frame), made, limits_of(limits), std::move(ways), resets, has ? &known : nullptr, kinds).release(),
+                    nb::rv_policy::take_ownership);
+}
+
 // The PlannedRecords of a circuit object at prime q for qudits that start in |0>, with a column for each RESET or without. `known` is one of
 // the same circuit with the other columns, or None. It spares the search if it has a column for each record. kind_of is for noise that _plain_rate leaves out, see
 // FrameForward::read_core_kinds. With `only_search` it stops after the search, as "found". None for a circuit that the way through the arrays has to take, such as one with a detector that isn't a
 // sum of records, whose error that way words.
-nb::object planned_records(nb::handle object, nb::tuple ways, const std::tuple<I64, I64, I64, I64, I64, I64, I64, I64, I64, I64>& limits,
+nb::object planned_records(nb::handle object, nb::tuple ways, const LimitTuple& limits,
                            nb::handle kind_of, bool resets, nb::handle other, bool only_search) {
     const std::shared_ptr<const CircuitCore> core = core_of(object);
     if (core->in_loop()) return nb::none();
-    const auto& [usual, for_gate, for_record, solving, clearing, clearing_for_gate, reached, fewest, probed, probed_per] = limits;
-    const Limits all{usual, for_gate, for_record, solving, clearing, clearing_for_gate, reached, fewest, probed, probed_per};
+    const Limits all = limits_of(limits);
     Relations known;
-    if (!other.is_none() && !nb::cast<PlannedRecords&>(other).has_all()) other = nb::none();
-    if (!other.is_none()) {
-        known = nb::cast<PlannedRecords&>(other).whole();
-        if (known.ends.back() && known.terms.back().row >= core->totals().records) throw nb::value_error("the relations are of another circuit");
-    }
+    const bool has = known_relations(other, core->totals().records, known);
     const auto fresh = [&] {
         RecordFrame* frame = nullptr;
         nb::object made = new_record_frame(core->qudits(), core->dimension(), frame);
-        return std::make_unique<PlannedRecords>(*core, std::move(made), frame, all, ways, resets, other.is_none() ? nullptr : &known, only_search && other.is_none());
+        return std::make_unique<PlannedRecords>(*core, std::move(made), frame, all, ways, resets, has ? &known : nullptr, only_search && !has);
     };
     auto made = fresh();
     bool listed = false, read = false;
@@ -321,6 +349,8 @@ void bind_core_records(nb::module_& m) {
         .def("finish", &PlannedRecords::finish_plan, nb::arg("reset_columns"))
         .def("first_row", &PlannedRecords::first_row, nb::arg("core"), nb::arg("draw"), nb::arg("wide"), nb::arg("reset_columns"))
         .def("go_on", &PlannedRecords::go_on, nb::arg("found").none());
+    m.def("planned_frame", &planned_frame, nb::arg("frame"), nb::arg("ways"), nb::arg("limits"), nb::arg("kinds"), nb::arg("reset_columns"),
+          nb::arg("known").none() = nb::none());
     m.def("planned_records", &planned_records, nb::arg("core"), nb::arg("ways"), nb::arg("limits"), nb::arg("kind_of"),
           nb::arg("reset_columns") = true, nb::arg("known").none() = nb::none(), nb::arg("only_search") = false);
 }

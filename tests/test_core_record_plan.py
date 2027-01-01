@@ -11,6 +11,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _circuit_core, _streams, read_circuit
 from sdim import _measurement_records as records
+from sdim._circuit_object import held_core
 from sdim.circuit import operations_of
 from sdim.stim_io import from_stim
 
@@ -68,6 +69,7 @@ def counted(monkeypatch):
 def by_arrays(monkeypatch, make, *args):
     with monkeypatch.context() as patch:
         patch.setattr(records, "_core_plan", lambda *args: None)
+        patch.setattr(records, "_store_plan", lambda *args: None)
         return told(make(), *args)
 
 
@@ -167,7 +169,9 @@ def test_relations_over_the_limit(q, noise, monkeypatch, tmp_path):
 def test_a_circuit_that_changes_during_the_search(q, unread, monkeypatch):
     """As a signal handler can. Neither a plan nor a refusal is kept for the circuit after the change."""
     def make():
-        return from_stim(ROUNDS, q) if unread else built(q)
+        circuit = from_stim(ROUNDS, q) if unread else built(q)
+        assert held_core(circuit) is not None       # so that the plan comes from it at q > 2 too
+        return circuit
 
     way = records._core_plan
     for stopped in False, True:
@@ -193,6 +197,41 @@ def test_a_circuit_that_changes_during_the_search(q, unread, monkeypatch):
                     random.seed(1)
                     each.rows = each.sample_measurements(50).tolist()
                 assert program.rows == fresh.rows
+
+
+@pytest.mark.parametrize("reset_columns", [False, True])
+@pytest.mark.parametrize("q", [3, 2147483629])
+def test_a_circuit_that_changes_around_the_read_of_a_store(q, reset_columns, monkeypatch):
+    """The relations of a kept plan for the other columns serve the circuit that they are of, and no other."""
+    way = records._read_store
+    for before in False, True:
+        circuit = built(q)
+        program, left = Program(circuit), []
+
+        def read(native, circuit, *args, left=left, before=before):
+            if before and left:
+                left.pop()()
+            made = way(native, circuit, *args)
+            if left:
+                left.pop()()
+            return made
+        with monkeypatch.context() as patch:
+            patch.setattr(records, "_read_store", read)
+            program.sample_measurements(2, _reset_columns=not reset_columns)
+            assert circuit.__dict__["operations"].kept_core is None     # no object was made
+            left.append(lambda circuit=circuit: [circuit.add_gate("H", 0), circuit.add_gate("M", 0), circuit.add_gate("M", 0)])
+            width = program.sample_measurements(2, _reset_columns=reset_columns).shape[1]
+        fresh = Program(built(q))
+        if before:
+            assert width == program.sample_measurements(1, _reset_columns=reset_columns).shape[1]
+        fresh.circuits[0].add_gate("H", 0)
+        fresh.circuits[0].add_gate("M", [0])
+        fresh.circuits[0].add_gate("M", [0])
+        for each in program, fresh:
+            np.random.seed(1)
+            random.seed(1)
+            each.rows = each.sample_measurements(50, _reset_columns=reset_columns).tolist()
+        assert program.rows == fresh.rows
 
 
 @pytest.mark.parametrize("forms_serve", [False, True])
@@ -257,6 +296,7 @@ def test_a_table_in_the_hands_of_its_owner(monkeypatch):
         with monkeypatch.context() as patch:
             if way is None:
                 patch.setattr(records, "_core_plan", lambda *args: None)
+                patch.setattr(records, "_store_plan", lambda *args: None)
             table = dict(TABLE)
             program, rows = Program(built(3, table)), []
             for p in 0.2, 0.2, 0.8, 0.0:
@@ -273,9 +313,11 @@ def test_params_that_somebody_asks_for_between_calls(monkeypatch):
     """A rate that changes in the params of one row of an open store."""
     for q in 2, 3:
         found = []
-        for way in records._core_plan, lambda *args: None:
+        for way in (whole := records._core_plan), lambda *args: None:
             with monkeypatch.context() as patch:
                 patch.setattr(records, "_core_plan", way)
+                if way is not whole:
+                    patch.setattr(records, "_store_plan", way)
                 circuit = built(q)
                 program, rows = Program(circuit), []
                 for p in None, None, 1.0, 0.0:
@@ -300,6 +342,7 @@ def test_other_calls(options, monkeypatch):
             return str(error)
     with monkeypatch.context() as patch:
         patch.setattr(records, "_core_plan", lambda *args: None)
+        patch.setattr(records, "_store_plan", lambda *args: None)
         want = calls(Program(from_stim(ROUNDS, 3)))
     assert calls(Program(from_stim(ROUNDS, 3))) == want
 
@@ -310,9 +353,11 @@ def test_errors_are_those_of_the_arrays(monkeypatch, tmp_path):
     for line in "DETECTOR rec[-5]", "DETECTOR 2*rec[-1] + 1", "LOGICAL_OBSERVABLE rec[-1]*rec[-1]", "M 7":
         path.write_text(f"#\nH 0\nM 0\n{line}\n")
         found = []
-        for way in records._core_plan, lambda *args: None:
+        for way in (whole := records._core_plan), lambda *args: None:
             with monkeypatch.context() as patch:
                 patch.setattr(records, "_core_plan", way)
+                if way is not whole:
+                    patch.setattr(records, "_store_plan", way)
                 np.random.seed(1)
                 random.seed(1)
                 try:

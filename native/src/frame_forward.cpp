@@ -4109,6 +4109,8 @@ public:
     }
     SDIM_FIRST_CALL void ask_for_counts(nb::object slow_count) override { slow_count_ = std::move(slow_count); }
     SDIM_FIRST_CALL std::vector<int64_t> gate_factors() const override { return factors(); }
+    RecordSizesOfFrame sizes() const override { return {plan_.circuit.n, plan_.circuit.q, plan_.circuit.records}; }
+    bool is_open() const { return !ready_ && !plan_.core; }
     SDIM_FIRST_CALL GateList gate_list() const override {
         const Circuit& c = plan_.circuit;
         GateList out;
@@ -4929,6 +4931,12 @@ SDIM_FIRST_CALL nb::object new_record_frame(int64_t n, int64_t q, RecordFrame*& 
     auto own = std::make_unique<FrameForward>(n, q);
     made = own.get();
     return nb::cast(own.release(), nb::rv_policy::take_ownership);
+}
+
+RecordFrame* record_frame_of(nb::handle frame) {
+    if (!nb::isinstance<FrameForward>(frame)) return nullptr;
+    FrameForward* const made = nb::inst_ptr<FrameForward>(frame);
+    return made->is_open() ? made : nullptr;
 }
 
 SmallFrame* small_frame_of(nb::handle plan) {

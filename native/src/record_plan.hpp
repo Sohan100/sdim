@@ -80,6 +80,9 @@ nanobind::object related_row(const std::shared_ptr<const CircuitCore>& core, con
 
 // The part of FrameForward (frame_forward.cpp) that the records of a circuit object use. Only what takes an object of Python needs the GIL,
 // but read_gates() can ask rate_of without it.
+struct RecordSizesOfFrame {
+    std::int64_t qudits, dimension, records;
+};
 class RecordFrame {
 public:
     virtual ~RecordFrame() = default;
@@ -94,7 +97,9 @@ public:
     virtual void take(Relations&& relations) = 0;           // which become its detectors, and have to be right
     virtual double get_ready(std::int64_t per_word, std::int64_t fill_width, std::int64_t most_work) = 0;    // the events in a shot
     virtual void ask_for_counts(nanobind::object slow_count) = 0;
+    virtual RecordSizesOfFrame sizes() const = 0;
 };
 nanobind::object new_record_frame(std::int64_t n, std::int64_t q, RecordFrame*& made);
+RecordFrame* record_frame_of(nanobind::handle frame);       // that of a FrameForward that has read a circuit and isn't ready, or null
 
 }  // namespace sdim_native
