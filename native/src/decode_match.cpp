@@ -159,6 +159,7 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
 //
 // The distances are Dijkstra's with buckets as wide as the shortest edge: no node of a bucket can
 // improve another one of it, so the nodes of one are taken in the order in which they came.
+template <bool kCheckParts>
 MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 weight, I64In2 edge_obs) {
     const auto m = static_cast<int64_t>(edge_u.shape(0));
     const auto no = static_cast<int64_t>(edge_obs.shape(1));
@@ -178,27 +179,38 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     if (n >= (int64_t(1) << 31)) return out.release();
     // PyMatching's integers, as `_certify.integer_weights` has them.
     double top = 0.0;
-    bool whole = true;
+    bool whole = true, uniform = m > 0 && m <= (int64_t{1} << 24);
     for (int64_t e = 0; e < m; ++e) {
         const double x = weight.data()[e];
         if (!(x > 0.0 && x < 1e300)) return out.release();
         top = std::max(top, x);
+        uniform = uniform && x == weight.data()[0];
         whole = whole && x == std::nearbyint(x);
     }
     const double scale = whole ? 1.0 : static_cast<double>((1 << 24) - 1) / top;
     if (!(top * scale < static_cast<double>(1 << 28))) return out.release();
-    std::vector<uint32_t> w(static_cast<std::size_t>(m));
+    std::vector<uint32_t> w;
     int64_t least = kFarthest, most = 0;
     uint32_t seen[MatchTables::kWeights];
     double sum = 0.0;
-    for (int64_t e = 0; e < m; ++e) {
-        w[e] = 2 * static_cast<uint32_t>(std::round(weight.data()[e] * scale));
-        if (w[e] == 0) return out.release();
-        least = std::min<int64_t>(least, w[e]);
-        most = std::max<int64_t>(most, w[e]);
-        sum += w[e];
-        if (out->weights < MatchTables::kWeights && std::find(seen, seen + out->weights, w[e]) == seen + out->weights)
-            seen[out->weights++] = w[e];
+    if (uniform) {
+        // All edges have the same integer length. With at most 2^24 edges
+        // and each below 2^29, the product is exact like the running sum.
+        least = most = 2 * static_cast<uint32_t>(std::round(top * scale));
+        if (least == 0) return out.release();
+        out->weights = 1;
+        sum = static_cast<double>(m * least);
+    } else {
+        w.resize(static_cast<std::size_t>(m));
+        for (int64_t e = 0; e < m; ++e) {
+            w[e] = 2 * static_cast<uint32_t>(std::round(weight.data()[e] * scale));
+            if (w[e] == 0) return out.release();
+            least = std::min<int64_t>(least, w[e]);
+            most = std::max<int64_t>(most, w[e]);
+            sum += w[e];
+            if (out->weights < MatchTables::kWeights && std::find(seen, seen + out->weights, w[e]) == seen + out->weights)
+                seen[out->weights++] = w[e];
+        }
     }
     if (most / least > (int64_t(1) << 16)) return out.release();       // too many buckets
     out->longest = static_cast<uint32_t>(2 * most);
@@ -216,13 +228,13 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     out->nodes.assign(static_cast<std::size_t>(n), Node{2 * kInf, 0, 0, 0, 0, 0, false});
     std::vector<std::vector<int32_t>> buckets(static_cast<std::size_t>(most / least) + 2);
     const auto wheel = static_cast<int64_t>(buckets.size());
-    sdim_native::UnreadPartsBuilder parts(n);
+    sdim_native::UnreadPartsBuilder parts(kCheckParts ? n : 0);
     int64_t waiting = 0;
     for (int64_t e = 0; e < m; ++e) {
         uint64_t mask = 0;
         for (int64_t o = 0; o < no; ++o) mask |= static_cast<uint64_t>(edge_obs.data()[e * no + o] & 1) << o;
-        parts.add(u[e], v[e], mask != 0);
-        const uint32_t dist = 2 * w[e];
+        if constexpr (kCheckParts) parts.add(u[e], v[e], mask != 0);
+        const uint32_t dist = 2 * (uniform ? static_cast<uint32_t>(least) : w[e]);
         if (v[e] >= 0) {
             out->arcs[start[u[e] + 1]++] = {static_cast<int32_t>(v[e]), dist, mask};
             out->arcs[start[v[e] + 1]++] = {static_cast<int32_t>(u[e]), dist, mask};
@@ -241,7 +253,7 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
         ++waiting;
     }
     // PyMatching omits edges above its weight limit. Such a boundary would be spurious.
-    if (top <= 0x1p24 - 1) out->skip = parts.finish().skip;
+    if (kCheckParts && top <= 0x1p24 - 1) out->skip = parts.finish().skip;
     start.pop_back();
     const int64_t width = 2 * least;
     std::vector<int32_t> now;
@@ -716,7 +728,10 @@ void bind_decode_match(nb::module_& m) {
           "to_boundary"_a.noconvert(), "wint"_a.noconvert(), "masks"_a.noconvert(), "adj_start"_a.noconvert(),
           "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), nb::rv_policy::take_ownership,
           "The tables of decode_match, from those of shepherd's _certify.tables and the decoder's graph.");
-    m.def("match_tables_local", &make_local_tables, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
+    m.def("_match_tables_first", &make_local_tables<false>, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
+          "weight"_a.noconvert(), "edge_obs"_a.noconvert(), nb::rv_policy::take_ownership,
+          "Local tables without a component search, for short calls.");
+    m.def("match_tables_local", &make_local_tables<true>, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
           "weight"_a.noconvert(), "edge_obs"_a.noconvert(), nb::rv_policy::take_ownership,
           "Tables of decode_match whose lists are made around the events of a shot, for the first shots.");
     m.def("decode_match_sparse", &decode_match_sparse, "tables"_a, "offsets"_a.noconvert(),

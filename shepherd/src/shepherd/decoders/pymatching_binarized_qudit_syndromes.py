@@ -83,6 +83,7 @@ import math
 import sys
 import time
 from collections import defaultdict
+from types import BuiltinFunctionType
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -244,12 +245,6 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # `_clock.guard` of the graph: None until a shot goes to PyMatching, False when no shot can
         # pass the limit of PyMatching's times.
         self._clock = None
-        if type(self) is CompiledMatchingDecoder:
-            self._unread = None
-            if "_adj_start" in self.__dict__:
-                # A fresh graph needs a fresh lift, including the projection mask.
-                for name in _LIFT:
-                    self.__dict__.pop(name, None)
         if not self._build_native(columns):
             self._batch = _batch_applies(self)
             self._matching = _matching_graph(self)
@@ -287,7 +282,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._costs = [None, None, 0, False, False, 0.0, None, None, 0]
         # `_decode_first`'s tables (None until its first block, False when it is over or PyMatching's
         # graph is there already), the seconds that it has taken and its shots.
-        self._first = [False if "_matching" in self.__dict__ else None, 0.0, 0]
+        state = self.__dict__
+        self._first = [False if "_matching" in state else None, 0.0, 0]
+        if type(self) is CompiledMatchingDecoder:
+            # Only a rebuild can have a lift or projection mask to discard.
+            state.pop("_unread", None)
+            if "_adj_start" in state:
+                for name in _LIFT:
+                    state.pop(name, None)
         # `_near` and the tables of `_loop_tables` made from it.
         self._shots_tables = None
 
@@ -616,12 +618,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             for at in range(begin, stop, step):
                 residuals = _residuals(detections[at:min(at + step, stop)], self.dimension)
                 values = out[at:min(at + step, stop)]
-                lift = self._match_and_lift
-                if (type(self) is CompiledMatchingDecoder and type(self.dimension) is int and self.dimension > 2
-                        and getattr(lift, "__func__", None) is _DEFAULT_LIFT):
-                    lift(residuals, values, self.matching_passes, None, True)
+                if type(self) is CompiledMatchingDecoder and type(self.dimension) is int and self.dimension > 2:
+                    self._match_and_lift(residuals, values, self.matching_passes, None, True)
                 else:
-                    lift(residuals, values, self.matching_passes)
+                    self._match_and_lift(residuals, values, self.matching_passes)
         return out
 
     def _decode_few(self, detections: np.ndarray):
@@ -640,7 +640,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if self._certified:
             return None
         if self._packed is False:
-            tables = self._few_local()
+            local = self._few_local
+            # Existing overrides can send all shots straight to PyMatching.
+            tables = (local(len(detections)) if getattr(local, "__func__", None) is _DEFAULT_FEW_LOCAL
+                      else local())
             most = ()
             if tables is not None and tables.weights <= 2 and (_is_loaded() or not self._is_small()):
                 most = (int(_DENSEST_TIED * self._num_nodes),)
@@ -712,7 +715,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             parts.append(part)
         return np.concatenate(parts)
 
-    def _few_local(self):
+    def _few_local(self, shots=None):
         """
         `_local_tables` for `_decode_few`, or None where PyMatching takes less time for the first
         shots, without a boundary. With one or two edge weights it gets the
@@ -722,19 +725,22 @@ class CompiledMatchingDecoder(CompiledDecoder):
         shots took 0.2 to 0.96 of PyMatching's time with up to a third of the detectors fired.
         A small decoder (`_is_small`) keeps all of its shots here while PyMatching is not loaded.
         """
-        tables = None if self.fast else self._local_tables()
+        tables = None if self.fast else self._local_tables(shots is None or shots >= _PART_SHOTS)
         if tables is None or tables.depth == math.inf and (_is_loaded() or not self._is_small()):
             return None
         return tables
 
     def _lift_few(self, detections: np.ndarray):
         """
-        `_match_and_lift` for at most `_LIFT_SHOTS` shots in one call of sdim's native module, or
+        `_match_and_lift` for a few shots in one native call. An existing
+        equal-weight solver may take larger, sparse batches too. It returns
         None when the general way must decode them.
         """
-        if len(detections) > _LIFT_SHOTS:
-            return None
         matching, lift = self._lift_rows
+        if len(detections) > _LIFT_SHOTS:
+            if lift is None or matching is not self._matching or not getattr(lift, "_uniform", False):
+                return None
+            return lift(detections, self.matching_passes)
         if matching is not self._matching:
             lift = None if self._guard() else _lift_rows(self)      # it calls PyMatching itself
             self._lift_rows = self._matching, lift
@@ -770,8 +776,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             direct = (type(self) is CompiledMatchingDecoder and type(self.dimension) is int
                       and 2 <= self.dimension < 1 << 31
                       and original(self.decode_shots, _DEFAULT_DECODE)
-                      and original(self._decode_blocks, _DEFAULT_BLOCKS)
-                      and original(self._match_and_lift, _DEFAULT_LIFT))
+                      and original(self._decode_blocks, _DEFAULT_BLOCKS))
             for start in range(0, shots, step):
                 stop = min(start + step, shots)
                 lo, hi = ptr[start], ptr[stop]
@@ -940,20 +945,25 @@ class CompiledMatchingDecoder(CompiledDecoder):
                                        else False)
         return None if tables is False else tables
 
-    def _local_tables(self):
+    def _local_tables(self, check_parts=True):
         """
         `match_tables_local`'s tables, made once in one pass over the edges, or None: no such
         kernel, more than 64 observables, or edges that it does not take.
         """
         if self._local is False:
-            make = getattr(_sdim_native(), "match_tables_local", None)
+            native = _sdim_native()
+            make = getattr(native, "match_tables_local", None)
+            if not check_parts:
+                make = getattr(native, "_match_tables_first", make)
             made = None
             edges = self.edge_u, self.edge_v, self.edge_weight, self.edge_obs
             if (make is not None and 0 < self.num_observables <= 64
                     and all(isinstance(a, np.ndarray) and a.flags.c_contiguous and a.flags.aligned and a.dtype == t
                             for a, t in zip(edges, (np.int64, np.int64, np.float64, np.int64)))
                     and self.edge_obs.shape == (len(self.edge_u), self.num_observables)):
-                made = self._without_guard(make(self._num_nodes, *edges))
+                made = make(self._num_nodes, *edges)
+                if check_parts or self._num_nodes > _MANY_NODES:
+                    made = self._without_guard(made)
             self._local = made if made is not None and made.usable else None
         return self._local
 
@@ -1422,7 +1432,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         return out, ptr, line, power % self.dimension
 
     def _lift_unread(self) -> tuple:
-        """Optional native argument for unguarded predictions. A mixed row always goes to PyMatching whole."""
+        """Optional mask for unguarded predictions. Any row sent to PyMatching keeps every event."""
         if type(self) is not CompiledMatchingDecoder:
             return ()
         known = self.__dict__.get("_unread")
@@ -1434,11 +1444,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 or type(weight) is not np.ndarray or weight.ndim != 1 or weight.dtype != np.float64
                 or not weight.flags.aligned or type(self.num_observables) is not int):
             return ()
-        for a in (self.edge_u, self.edge_v, self.edge_cu, self.edge_cv, self.edge_obs):
-            if type(a) is not np.ndarray or a.dtype != np.int64 or not a.flags.aligned:
+        shape = weight.shape
+        for a in (self.edge_u, self.edge_v, self.edge_cu, self.edge_cv):
+            if type(a) is not np.ndarray or a.dtype != np.int64 or not a.flags.aligned or a.shape != shape:
                 return ()
-        if (any(a.shape != weight.shape for a in (self.edge_u, self.edge_v, self.edge_cu, self.edge_cv))
-                or self.edge_obs.shape != (len(weight), self.num_observables)):
+        obs = self.edge_obs
+        if (type(obs) is not np.ndarray or obs.dtype != np.int64 or not obs.flags.aligned
+                or obs.shape != (len(weight), self.num_observables)):
             return ()
         skip = make(self._matchable, self._edge_u, self._edge_v, np.ascontiguousarray(weight),
                     self._inv_u, self._inv_v, self._obs)
@@ -1528,8 +1540,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
 # Reusing a sparse block as scratch must preserve dense overrides.
 _DEFAULT_DECODE = CompiledMatchingDecoder.decode_shots
 _DEFAULT_BLOCKS = CompiledMatchingDecoder._decode_blocks
-# Only the original call accepts the predictions-only argument.
-_DEFAULT_LIFT = CompiledMatchingDecoder._match_and_lift
+_DEFAULT_FEW_LOCAL = CompiledMatchingDecoder._few_local
 
 
 def _packed_rows(offsets, events, width: int) -> np.ndarray:
@@ -2023,10 +2034,20 @@ def _lift_rows(decoder: CompiledMatchingDecoder):
     make = getattr(_sdim_native(), "LiftRows", None)
     if make is None or decoder._num_nodes == 0 or decoder.num_observables == 0:
         return None
-    return make(_edges_call(decoder._matching), decoder._matchable, decoder.num_detectors, decoder.num_observables,
+    graph = decoder._matching
+    decode = _edges_call(graph)
+    made = make(decode, decoder._matchable, decoder.num_detectors, decoder.num_observables,
                 decoder._adj_start, decoder._adj_other, decoder._adj_edge, decoder._edge_u, decoder._edge_v,
                 decoder._coef_u, decoder._coef_v, decoder._inv_u, decoder._inv_v, decoder._obs, decoder.dimension,
                 *(decoder._lift_unread() if type(decoder) is CompiledMatchingDecoder else ()))
+    # A replacement graph or callback must still receive every event list.
+    if (type(decoder) is CompiledMatchingDecoder and decoder.__dict__.get("_unread") is not None
+            and hasattr(made, "_uniform_edges")
+            and type(graph) is _pymatching().Matching
+            and type(getattr(decode, "__self__", None)) is getattr(_cpp_pymatching(), "MatchingGraph", None)
+            and type(getattr(decode, "__func__", decode)) is BuiltinFunctionType):
+        made._uniform_edges(np.ascontiguousarray(decoder.edge_weight))
+    return made
 
 
 def _native_presolve():
@@ -2167,6 +2188,10 @@ _GAIN = (0.12, 0.25)
 # The same share with `decode_match`: 0.6 to 0.8 on the circuits of benchmarks/bench_decoder_stages.py.
 _MATCH_GAIN = (0.5, 0.5)
 _AMORTIZE = 3
+# A first short call keeps all events. On two repetition memories at distances
+# 11 and 21, checking components cost 20 to 23 percent for one shot and saved
+# 14 to 20 percent at 32. Full tables still check them after a short start.
+_PART_SHOTS = 32
 # From this many nodes on `_without_guard` looks whether the graph needs a guard.
 _MANY_NODES = 1 << 20
 # The same for `_decode_few` with `_local_tables`. On surface codes of distance 3 to 21 at p = 0.001 to
@@ -2179,8 +2204,9 @@ _SHORT_RUN_SECONDS = 0.05
 # `_block_shots`' probes are blocks this many times smaller than a whole one.
 _PROBE_SHIFT = 4
 # `_decode_few` takes calls of at most `_FEW_SHOTS` shots, and of at most `_MORE_SHOTS`, the most that its
-# native call takes, when they have at most `_MORE_ENTRIES` entries. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
-# it saves nothing at high noise.
+# native call takes, when they have at most `_MORE_ENTRIES` entries. `_lift_few` takes at most
+# `_LIFT_SHOTS` on a new decoder. At equal weights the native solver also checks larger batches
+# for sparse rows before deciding whether to take them.
 _FEW_SHOTS = 256
 _MORE_SHOTS = 4096
 _MORE_ENTRIES = 1 << 23
