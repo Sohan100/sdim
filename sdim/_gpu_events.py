@@ -21,7 +21,7 @@ from ._lazy_jit import thread_count
 from ._locks import alone_under_lock
 from ._poisson_build import B_EVERY, B_KIND, B_ROOM, B_WIDTH, EventPlan, build_plan
 from ._poisson_rates import ONCE
-from ._tasks import _run_tasks, _stream_key
+from ._tasks import _run_tasks
 
 # A piece has at most this many bytes of rows and of its other arrays, and at most this part of the free memory.
 _PIECE_BYTES, _PIECE_PART = 1 << 28, 8
@@ -386,7 +386,9 @@ class GpuEventStream(GpuStream):
         # The numba kernel of the CPU reads count tables too, so both take one plan.
         plan = build_plan(dem) if plan is None else plan
         self._cpu = kernel.EventStream(dem, seed, stream, plan)
-        super().__init__(EventTiles(plan, _stream_key(seed), stream, gpu), (dem.num_detectors, dem.num_observables))
+        # With seed=None a second key would make partial and whole tiles disagree.
+        key = self._cpu._start, self._cpu._gamma
+        super().__init__(EventTiles(plan, key, stream, gpu), (dem.num_detectors, dem.num_observables))
 
     def _arrays(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
         size, stop = self.tiles.plan.shots, first + shots
