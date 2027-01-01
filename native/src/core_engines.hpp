@@ -16,6 +16,7 @@
 namespace sdim_native {
 
 constexpr std::int64_t kMostRuns = std::int64_t{1} << 26;       // rows that run, the rounds of loops counted
+constexpr std::int64_t kMostLooped = std::int64_t{1} << 40;     // the same where the list keeps its loops and most rounds are left out
 
 // symbol_run.cpp: the records of shot `shot` of the noiseless circuit, noise left out, as symbol_values gives them. False for a
 // circuit that the other ways have to take. Needs no GIL.
@@ -56,7 +57,7 @@ class MarkedDraws final : public OutcomeSource {
 public:
     MarkedDraws(SymbolDraws& draws, std::vector<std::uint8_t>& deterministic) : draws_(draws), deterministic_(deterministic) {}
     std::uint32_t outcome(std::int64_t record) override {
-        deterministic_.at(static_cast<std::size_t>(record)) = 0;
+        if (!deterministic_.empty()) deterministic_.at(static_cast<std::size_t>(record)) = 0;       // or FoldedRecords has the flags
         return draws_.next();
     }
 
@@ -73,6 +74,13 @@ bool store_records(const StoreView& store, std::int64_t n, std::int64_t q, Isa i
 // records mod part if part^2 does not divide q, and P is the one of WeylTableau, |k> to tau^(k^2) |k>.
 bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records, std::int64_t& left_out,
                   std::uint32_t part = 0);
+
+// The shot of out.core without noise, with the flags. `source` clears those in out.deterministic if that isn't empty. A long shot
+// gives out.folded instead. False as in core_shot.
+bool whole_shot(Isa isa, OutcomeSource& source, CoreRecords& out);
+// idle_qudits.cpp: the circuit without noise, detectors and the qudits that stay |0>, which become one qudit, with the same records. Null if most
+// qudits are in use, or if it has a gate that the engines refuse.
+std::shared_ptr<const CircuitCore> without_idle_qudits(const CircuitCore& core);
 
 // composite_shot.cpp: a prime power p^e of q, with the stream of its random outcomes. `words` hold the 64 values of a fill, see
 // CounterDraws. With `words` 0 every random outcome is the least one that its part allows.

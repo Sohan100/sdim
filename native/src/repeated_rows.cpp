@@ -9,6 +9,7 @@
 namespace sdim_native {
 namespace {
 
+using I32 = std::int32_t;
 using I64 = std::int64_t;
 using U64 = std::uint64_t;
 
@@ -45,7 +46,8 @@ U64 RepeatedRows::key(I64 place) const {
         const I64 r = row(k), g = a_.list.gate(r), begin = start(r), end = a_.list.end(r);
         key = mix(key, static_cast<U64>(g) << 32 ^ static_cast<U64>(end - begin));
         if (runs_) {
-            key = mix(key, static_cast<U64>(runs_[r].at[0]) << 32 ^ static_cast<U64>(has_target(g) ? runs_[r].at[1] : 0));
+            const I32* const at = runs_->run(r).at;
+            key = mix(key, static_cast<U64>(at[0]) << 32 ^ static_cast<U64>(has_target(g) ? at[1] : 0));
             continue;
         }
         if (end > begin) key = mix(key, static_cast<U64>(a_.qudits.at(begin)));
@@ -56,21 +58,37 @@ U64 RepeatedRows::key(I64 place) const {
 
 RepeatedRows::RepeatedRows(const RowArrays& arrays) : a_(arrays) { find(); }
 
-RepeatedRows::RepeatedRows(const CoreRuns& runs, const I64* ends)
-    : a_{RowList(ends, nullptr), {}, {}, nullptr, nullptr, static_cast<I64>(runs.runs.size())}, runs_(runs.runs.data()) {
-    for (const CoreRuns::Rounds& r : runs.rounds) {
+RepeatedRows::RepeatedRows(const RunPlaces& runs)
+    : a_{RowList(&runs, nullptr), {}, {}, nullptr, nullptr, runs.size()}, runs_(&runs), loops_(runs.loops().size() > 1) {
+    if (loops_ || a_.rows == 0) return;
+    gates_.reserve(static_cast<std::size_t>(a_.rows));
+    for (I64 place = 0; place < a_.rows; ++place) {
+        const I64 gate = runs.run(place).gate;
+        gates_.push_back(gate == kMeasureReset ? kCoreReset : gate);
+    }
+    a_.list = RowList(&runs, gates_.data());
+    find();
+}
+
+const RepeatedRows::Stretch* RepeatedRows::find_loop(std::size_t k) const {
+    if (k < walked_) {
+        walked_ = 0;
+        loop_at_ = 0;
+        walk_ = {0, 1, 0};
+    }
+    for (RunPlaces::Rounds r; walked_ <= k;) {
+        if (!runs_->rounds_from(loop_at_, r)) return nullptr;
+        loop_at_ = r.end;
         // With the rounds before the loop that are the same, such as the first one of a memory.
         // Not further back than the last stretch, since many equal loops in a row would then all be compared again for each.
-        const I64 from = stretches_.empty() ? 0 : stretches_.back().end;
         I64 first = r.first;
-        while (first - r.size >= from && same(first, first + r.size, r.size) == r.size) first -= r.size;
-        if (r.end - first >= kRounds * r.size) stretches_.push_back({first, r.size, r.end});
+        while (first - r.size >= walk_.end && same(first, first + r.size, r.size) == r.size) first -= r.size;
+        if (r.end - first < kRounds * r.size) continue;
+        walk_ = {first, r.size, r.end};
+        loop_first_ = r.first;
+        ++walked_;
     }
-    if (!runs.rounds.empty() || a_.rows == 0) return;
-    gates_.reserve(runs.runs.size());
-    for (const CoreRun& run : runs.runs) gates_.push_back(run.gate == kMeasureReset ? kCoreReset : run.gate);
-    a_.list = RowList(ends, gates_.data());
-    find();
+    return &walk_;
 }
 
 void RepeatedRows::find() {
@@ -166,7 +184,7 @@ void RepeatedRows::find() {
 
 bool RepeatedRows::equal(I64 i, I64 j) const {
     if (runs_) {        // every run is a place
-        const CoreRun &a = runs_[i], &b = runs_[j];
+        const CoreRun &a = runs_->run(i), &b = runs_->run(j);
         if (a.gate != b.gate || a.count != b.count || a.kind != b.kind) return false;
         const auto words = static_cast<std::size_t>(has_target(a.gate) ? 2 * a.count : a.count);
         return a.at == b.at || std::memcmp(a.at, b.at, words * sizeof *a.at) == 0;
@@ -207,7 +225,12 @@ bool RepeatedRows::all_equal(I64 from, I64 to, I64 shift) const {
 I64 RepeatedRows::same(I64 from, I64 to, I64 shift) const {
     if (all_equal(from, to, shift)) return to - from;
     I64 i = from;
-    while (i < to && equal(i, i - shift)) ++i;
+    while (i < to) {
+        // The rounds of a loop are the same.
+        if (loops_ && i - shift >= loop_first_ && to <= walk_.end && shift % walk_.period == 0) return to - from;
+        if (!equal(i, i - shift)) break;
+        ++i;
+    }
     return i - from;
 }
 

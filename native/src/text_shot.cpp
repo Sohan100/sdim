@@ -38,7 +38,7 @@ public:
         if (!bits_.is_valid()) throw nb::python_error();
     }
     std::uint32_t outcome(std::int64_t record) override {
-        deterministic_.at(static_cast<std::size_t>(record)) = 0;
+        if (!deterministic_.empty()) deterministic_.at(static_cast<std::size_t>(record)) = 0;       // or FoldedRecords has the flags
         return draw();
     }
     std::uint32_t draw() {
@@ -230,8 +230,7 @@ bool without_noise(const CircuitCore& core) {
                         [](const CoreKind& kind) { return kind.gate == kCoreN1 || kind.gate == kCoreN2; });
 }
 
-// The numbers of qubits for which a shot may run by columns. They take n^2 / 2 bytes.
-constexpr std::int64_t kLeastColumns = 32, kMostColumns = 8192;
+constexpr std::int64_t kLeastColumns = 32;      // the fewest qubits for which the first shot may run by columns
 constexpr std::int64_t kWideColumns = 1500;     // above it, one measurement of each qubit at most, as each layer costs more
 // Fewer for a text with a loop, as in on_columns. A long text on 257 qubits, with 12 operations for each of its words, took 191 ms and 200 MB
 // by columns and 20 ms and 55 MB by symbols.
@@ -267,21 +266,29 @@ bool first_by_columns(const CircuitCore& core) {
     const std::int64_t n = core.qudits();
     if (n < kLeastColumns) return false;
     const bool few_rounds = core.totals().operations <= 12 * core.word_count();
-    // Texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp).
-    if (core.rewritten()) return few_rounds;
-    if (n > kMostColumns) return false;
+    // Texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp). Where those take much memory,
+    // only the texts with mostly random outcomes do. Without any, 40,000 qubits took 144 ms and 780 MB by columns and 29 ms and 65 MB by
+    // symbols.
+    const bool rewritten = core.rewritten();
+    if (rewritten ? !few_rounds || n <= kMostColumns : n > kMostColumns) return rewritten && few_rounds;
     // Columns write out all rounds of a loop, and symbols leave out what repeats. So a text with a loop only goes to columns where its
     // later shots do so too, as on_columns of circuit_core_calls.cpp says. This bounds the memory.
-    if (!few_rounds || n >= kLoopColumns)
+    if (!rewritten && (!few_rounds || n >= kLoopColumns))
         for (std::int64_t row = 0; row < core.rows(); ++row)
             if (core.body(row) >= 0) return false;
     CoreRuns runs;
     if (!list_runs(core, CoreList::gates, kMostRuns, runs)) return false;
     std::int64_t layers = 0;
     const std::int64_t records = core.totals().records, random = likely_random(runs, n, layers);
+    if (rewritten) return 4 * random >= records && random;
     if (layers > kLayers && random < kPerLayer * layers) return false;
     if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
     return 4 * random >= records && random;
+}
+
+bool coin_shot(Isa isa, PyObject* getrandbits, CoreRecords& out) {
+    PythonDraws draws(getrandbits, static_cast<std::uint32_t>(out.core->dimension()), out.deterministic);
+    return whole_shot(isa, draws, out);
 }
 
 bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, CoreRecords& out) {
@@ -304,11 +311,7 @@ bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, Co
         out.deterministic.reserve(static_cast<std::size_t>(ops->measurements));
         column_shot(*ops, ops->live.data(), isa, has_fast_pext(), draw, out.values, out.deterministic);
     } else {
-        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
-        std::vector<std::uint32_t> values;
-        if (!core_records(core, isa, draws, values, out.left_out)) return false;
-        if (values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
-        out.values.assign(values.begin(), values.end());
+        if (!whole_shot(isa, draws, out)) return false;
     }
     keep_of_shot(object, out, std::move(ops));
     return true;

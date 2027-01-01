@@ -3,6 +3,7 @@
 // run. A gate takes O(n) for n qudits, whatever q < 2^31 is. A random measurement goes through the 2 n rows and takes O(n^2),
 // and O(n) more for each generator that each pivot changes, so at most O(n^3). Ctrl+C ends the run.
 #include "core_engines.hpp"
+#include "folded_records.hpp"
 #include "long_run.hpp"
 #include "numpy_out.hpp"
 #include "prime_power_frame.hpp"
@@ -67,20 +68,26 @@ public:
         filled_.resize(static_cast<std::size_t>(2 * n + 1));
     }
 
-    void run(const CoreRecords& records, const std::vector<CoreRun>& runs) {
+    void run(const CoreRecords& records, const CoreRuns& listed) {
         const auto& kinds = records.core->kinds();
-        std::size_t record = 0, error = 0;
+        std::size_t error = 0;
+        ShotReader reader(records);
         I64 gates = 0;
         const auto measured = [&](I64 a, bool in_x) {
-            const U64 m = static_cast<U64>(records.values.at(record));
-            if (!records.deterministic.at(record++)) {
+            I64 value = 0;
+            bool deterministic = false;
+            if (!reader.next(value, deterministic)) throw std::logic_error("the shot has other records");
+            const U64 m = static_cast<U64>(value);
+            if (!deterministic) {
                 if (in_x) hadamard(a, true);
                 collapse(a, m);
                 if (in_x) hadamard(a, false);
             }
             return m;
         };
-        for (const CoreRun& run : runs) {
+        RunWalk runs(listed);
+        while (const CoreRun* const next = runs.next()) {
+            const CoreRun& run = *next;
             const I32* const w = run.at;
             for (I64 k = 0; k < run.count; ++k) {
                 if (k % 256 == 0) look_();
@@ -127,7 +134,9 @@ public:
                 }
             }
         }
-        if (record != records.values.size() || error != records.errors.size()) throw std::logic_error("the shot has other records");
+        I64 value = 0;
+        bool deterministic = false;
+        if (reader.next(value, deterministic) || error != records.errors.size()) throw std::logic_error("the shot has other records");
     }
 
     nanobind::object arrays() const {
@@ -469,7 +478,7 @@ nanobind::object replay(const CoreRecords& records, const CoreRuns& runs) {
     std::unique_ptr<Replay<T>> made;
     without_gil([&] {
         made = std::make_unique<Replay<T>>(records.core->qudits(), static_cast<U64>(records.core->dimension()));
-        made->run(records, runs.runs);
+        made->run(records, runs);
     });
     return made->arrays();
 }
@@ -478,7 +487,7 @@ nanobind::object replay(const CoreRecords& records, const CoreRuns& runs) {
 
 nanobind::object weyl_blocks(const CoreRecords& records) {
     CoreRuns listed;
-    if (!list_runs(*records.core, CoreList::all, kMostRuns, listed)) return nanobind::none();
+    if (!list_runs(*records.core, CoreList::all, kMostLooped, listed, true)) return nanobind::none();
     const U64 q = static_cast<U64>(records.core->dimension()), order = q % 2 ? q : 2 * q;
     if (order * q <= U64{1} << 16) return replay<U16>(records, listed);
     return q < 32768 ? replay<U32>(records, listed) : replay<U64>(records, listed);

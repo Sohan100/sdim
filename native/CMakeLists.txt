@@ -132,6 +132,7 @@ set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_
     src/text_read.cpp src/dem_text_read.cpp
     src/stim_read.cpp
     src/tableau_gates.cpp
+    src/run_places.cpp src/folded_records.cpp src/idle_qudits.cpp
     src/flat_ops.cpp
     src/column_shot.cpp src/core_errors.cpp src/error_explain.cpp src/circuit_places.cpp
     src/regions.cpp src/flows.cpp src/time_reverse.cpp

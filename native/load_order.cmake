@@ -77,6 +77,7 @@ file(CONFIGURE OUTPUT "${SDIM_LOAD_ORDER}" @ONLY CONTENT "SECTIONS
     *(.text._ZN8nanobind10make_tuple* .text._ZN*6ColumnI*C[12]* .text._ZN8nanobind6detail11type_casterINS_7ndarrayIJK[lb]NS0_5shapeIJLln1EEEENS_8c_contig*from_python*)
     *(.text._ZZN8nanobind6detail11func_createILb0ELb1ERPFNS_6objectENS_6handleEES2_* .text._ZZN8nanobind6detail11func_createILb0ELb1ERPFNS_6objectENS_6handleElS3_lS3_lddd*)
     *(.text._ZN*5DenseINS0_4BitsENS0_8FlatRowsIS2_EEE* .text._ZN*8run_withINS0_4BitsEE* .text._ZN*4RowsINS0_4BitsEE*)
+    *(.text._ZN8nanobind6detail*11CoreRecords*)
     *(.text._ZN*12RepeatedRows* .text._ZNK*12RepeatedRows* .text._ZN*11SymbolPanel* .text._ZNK*11SymbolPanel*)
 @sdim_order_text@    *(.text._ZN*6SearchINS0_4BitsEE* .text._ZNK*6SearchINS0_4BitsEE*)
 @sdim_order_rest@    *(.text._ZZN8nanobind6detail11func_create*)

@@ -4,23 +4,27 @@
 
 #include "circuit_core.hpp"
 #include "circuit_store.hpp"
+#include "run_places.hpp"
 
 #include <cstdint>
 #include <vector>
 
 namespace sdim_native {
 
-// The gates of rows and where their operations end, from two arrays or from the rows of a circuit store.
+// The gates of rows and where their operations end, from two arrays or from the rows of a circuit store. The ends also from the runs of a
+// circuit object.
 class RowList {
 public:
     RowList(const std::int64_t* ends, const std::int64_t* gates) : ends_(ends), gates_(gates) {}
     explicit RowList(const StoreRow* rows) : rows_(rows) {}
+    RowList(const RunPlaces* places, const std::int64_t* gates) : gates_(gates), places_(places) {}
     std::int64_t gate(std::int64_t row) const { return rows_ ? rows_[row].gate : gates_[row]; }
-    std::int64_t end(std::int64_t row) const { return rows_ ? rows_[row].end : ends_[row]; }
+    SDIM_FE_INLINE std::int64_t end(std::int64_t row) const { return places_ ? places_->end(row) : rows_ ? rows_[row].end : ends_[row]; }
 
 private:
     const std::int64_t *ends_ = nullptr, *gates_ = nullptr;
     const StoreRow* rows_ = nullptr;
+    const RunPlaces* places_ = nullptr;
 };
 
 // The rows of a circuit as symbol_run.cpp has them.
@@ -40,10 +44,15 @@ public:
     };
 
     explicit RepeatedRows(const RowArrays& arrays);
-    // The runs of a circuit object, whose operations end at ends[i]. Its loops are the stretches if it has any.
-    RepeatedRows(const CoreRuns& runs, const std::int64_t* ends);
+    // The runs of a circuit object. Its loops without a loop inside are the stretches if it has any.
+    explicit RepeatedRows(const RunPlaces& runs);
 
-    const std::vector<Stretch>& stretches() const { return stretches_; }
+    // Stretch number k, or null after the last one. Those of loops are found one after the other, as a loop around them can have any
+    // number of rounds, so a pointer is good up to the next call.
+    const Stretch* stretch(std::size_t k) const {
+        if (!loops_) return k < stretches_.size() ? &stretches_[k] : nullptr;
+        return k + 1 == walked_ ? &walk_ : find_loop(k);
+    }
     std::int64_t row(std::int64_t place) const {
         return rows_.empty() ? place : rows_[static_cast<std::size_t>(place)];
     }
@@ -55,6 +64,7 @@ public:
 
 private:
     void find();
+    const Stretch* find_loop(std::size_t k) const;
     struct Layer {
         std::int64_t place;
         std::uint64_t key;
@@ -64,7 +74,12 @@ private:
     bool all_equal(std::int64_t from, std::int64_t to, std::int64_t shift) const;
 
     RowArrays a_;
-    const CoreRun* runs_ = nullptr;             // instead of the arrays but gates and ends
+    const RunPlaces* runs_ = nullptr;           // instead of the arrays but gates and ends
+    bool loops_ = false;                        // whether the stretches are those of its loops
+    mutable Stretch walk_{0, 1, 0};             // the last one that was asked for
+    mutable std::int64_t loop_first_ = 0;       // where its loop starts, maybe after equal rounds before it
+    mutable std::size_t walked_ = 0;            // and its number + 1
+    mutable std::int64_t loop_at_ = 0;          // where the loop after it is looked for
     std::vector<std::int64_t> gates_;           // of runs_
     bool scalars_ = false;                      // whether a row has a `first` and `second`
     std::vector<std::int64_t> rows_;            // by place, if some row does nothing

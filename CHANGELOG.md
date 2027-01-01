@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
 - The C++ extension takes the items of an array that does not start at a multiple of their size into memory of its own, and copies them back when it fills the array. It used to read and write them where they were, which C++ does not allow.
 - The first small packed batch of an extended error model in a process takes 12 to 30 % less time, since its check of NumPy's random stream has less to draw.
+- The first tableau shot of a circuit with a long `REPEAT` keeps the loop as it is. For 900 qubits and 1,000 rounds of `MXX`, it takes 3.4 ms instead of 451 and 3 MB of memory besides the row instead of 691, and more rounds take no more memory. Qudits that are only measured or reset take next to no memory, so `Y 0` and `M 40000` need less than 1 MB instead of 773. The rows stay the same.
 
 ## [1.0.0] - 2024-09-19
 

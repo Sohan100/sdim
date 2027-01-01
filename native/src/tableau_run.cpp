@@ -16,6 +16,7 @@
 #include "column_shot.hpp"
 #include "core_engines.hpp"
 #include "flat_ops.hpp"
+#include "folded_records.hpp"
 #include "held_store.hpp"
 #include "kept_shots.hpp"
 #include "noisy_shot.hpp"
@@ -1543,7 +1544,14 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
                      defer ? groups : results, defer);
 }
 
-// Values as a new array of shape (1, values).
+// The values of a shot as a new array of shape (1, values).
+nb::object row_of(const FoldedRecords& records) {
+    const auto size = static_cast<size_t>(records.size());
+    auto* data = new I64[size + 1];
+    nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
+    records.write(data);
+    return numpy_wrap<I64>(data, 1, size, free);
+}
 SDIM_HOT nb::object row_of(const std::vector<I64>& values) {
     if (!values.empty() && values.size() * sizeof(I64) <= numpy_out_detail::kCopyBytes) {
         void* data = nullptr;
@@ -1735,23 +1743,28 @@ void core_replay(const CoreRecords& records, Shot& shot) {
     const I64 q = core.dimension();
     if (core.qudits() != shot.t.n || q != shot_dimension(shot)) throw nb::value_error("the shot has another size");
     CoreRuns listed;
-    if (!list_runs(core, CoreList::all, kMostRuns, listed)) throw std::runtime_error("the replay doesn't know the circuit");
+    if (!list_runs(core, CoreList::all, kMostLooped, listed, true)) throw std::runtime_error("the replay doesn't know the circuit");
     ShotCount count(shot.count);
+    // `check` comes once for each record, after `outcome` if that is asked for one.
+    ShotReader reader(records);
+    I64 recorded = 0;
+    bool was_deterministic = false, there = reader.next(recorded, was_deterministic);
     const auto outcome = [&](I64) {
-        if (count.written >= static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has more outcomes");
-        return records.values[static_cast<size_t>(count.written)];
+        if (!there) throw std::runtime_error("the replay of a shot has more outcomes");
+        return recorded;
     };
     const auto check = [&](I64 value, bool deterministic) {
-        const size_t at = static_cast<size_t>(count.written);
-        if (at >= records.values.size() || records.values[at] != value || (records.deterministic[at] != 0) != deterministic)
-            throw std::runtime_error("the replay of a shot has other outcomes");
+        if (!there || recorded != value || was_deterministic != deterministic) throw std::runtime_error("the replay of a shot has other outcomes");
         count.advance();
+        there = reader.next(recorded, was_deterministic);
     };
     SignalWatch watch;
     const I64 gate = gate_time(shot.t.n), measurement = measurement_time(shot.t.n);
     I64 gates = 0;              // noise gates before the run
     auto error = records.errors.begin();
-    for (const CoreRun& run : listed.runs) {
+    RunWalk runs(listed);
+    while (const CoreRun* const next = runs.next()) {
+        const CoreRun& run = *next;
         const std::int32_t* const w = run.at;
         if (run.gate == kCoreN1 || run.gate == kCoreN2) {
             const I64 size = run.gate == kCoreN2 ? 2 : 1;
@@ -1781,17 +1794,19 @@ void core_replay(const CoreRecords& records, Shot& shot) {
             for (I64 k = 0; k < run.count; ++k) watch.look(gate), flat_gate(shot.t, kOps[run.gate], w[k], w[k], x ? power : 0, x ? 0 : power);
         }
     }
-    if (count.written != static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has fewer outcomes");
+    if (there) throw std::runtime_error("the replay of a shot has fewer outcomes");
 }
 
 // The qudit of each record. Call it with the GIL, which guards the one that several records share.
 std::shared_ptr<const std::vector<I64>> measured_of(const CoreRecords& records) {
     if (records.measured && !records.measured->empty()) return records.measured;
     std::vector<I64> out;
-    out.reserve(records.values.size());
+    out.reserve(static_cast<size_t>(records.core->totals().records));
     CoreRuns listed;
-    if (!list_runs(*records.core, CoreList::gates, kMostRuns, listed)) throw std::runtime_error("the replay doesn't know the circuit");
-    for (const CoreRun& run : listed.runs) {
+    if (!list_runs(*records.core, CoreList::gates, kMostLooped, listed, true)) throw std::runtime_error("the replay doesn't know the circuit");
+    RunWalk runs(listed);
+    while (const CoreRun* const next = runs.next()) {
+        const CoreRun& run = *next;
         if (run.gate < kCoreM || (run.gate > kCoreReset && run.gate != kMeasureReset)) continue;
         for (I64 k = 0; k < run.count; ++k) {
             out.push_back(run.at[k]);
@@ -1801,6 +1816,21 @@ std::shared_ptr<const std::vector<I64>> measured_of(const CoreRecords& records) 
     if (!records.measured) return std::make_shared<const std::vector<I64>>(std::move(out));
     *records.measured = std::move(out);
     return records.measured;
+}
+
+// The values and flags of a shot, also of one that keeps them folded.
+std::pair<std::vector<I64>, std::vector<std::uint8_t>> records_of(const CoreRecords& records) {
+    if (!records.folded) return {records.values, records.deterministic};
+    std::pair<std::vector<I64>, std::vector<std::uint8_t>> out;
+    out.first.reserve(static_cast<size_t>(records.folded->size()));
+    out.second.reserve(static_cast<size_t>(records.folded->size()));
+    ShotReader reader(records);
+    bool deterministic = false;
+    for (I64 value = 0; reader.next(value, deterministic);) {
+        out.first.push_back(value);
+        out.second.push_back(deterministic);
+    }
+    return out;
 }
 
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
@@ -2180,7 +2210,7 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
         ran.core = text.core;
         if (!text_shot(text.object, first, kind, bits.ptr(), ran)) Py_RETURN_NONE;
         if (first) set_entry(text.known, names[kLeftOut], nb::int_(ran.left_out).ptr());
-        row = row_of(ran.values);
+        row = ran.folded ? row_of(*ran.folded) : row_of(ran.values);
         records = nb::cast(std::move(ran), nb::rv_policy::move);
     }
     made.keep(args[0], names, records);
@@ -2385,7 +2415,7 @@ void bind_tableau_run(nb::module_& m) {
              "qudits"_a.noconvert(), "record_qudit"_a.noconvert())
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     nb::class_<CoreRecords>(m, "_CoreRecords", "The records of one shot of a circuit object, as FlatRecords gives them.")
-        .def("row", [](const CoreRecords& r) { return row_of(r.values); })
+        .def("row", [](const CoreRecords& r) { return r.folded ? row_of(*r.folded) : row_of(r.values); })
         .def("weyl_blocks", &weyl_blocks)
         .def("left_out", [](const CoreRecords& r) { return r.left_out; })
         .def("errors", [](const CoreRecords& r) {
@@ -2394,13 +2424,17 @@ void bind_tableau_run(nb::module_& m) {
             return all;
         }, "(noise gate, x, z, x2, z2) for each error, X^x Z^z on its first qudit and its second.")
         .def("arrays", [](const CoreRecords& r) {
-            return nb::make_tuple(numpy_array<I64>(std::vector<I64>(*measured_of(r))), numpy_array<I64>(std::vector<I64>(r.values)),
-                                  numpy_bools(std::vector<std::uint8_t>(r.deterministic)));
+            auto [values, deterministic] = records_of(r);
+            return nb::make_tuple(numpy_array<I64>(std::vector<I64>(*measured_of(r))), numpy_array<I64>(std::move(values)),
+                                  numpy_bools(std::move(deterministic)));
         })
         .def("results", [](const CoreRecords& r, nb::handle cls, bool fast, nb::list groups, bool defer) {
             const auto qudits = measured_of(r);
-            return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits->data(), r.values.data(), r.deterministic.data(),
-                             static_cast<I64>(r.values.size()), groups, defer);
+            std::pair<std::vector<I64>, std::vector<std::uint8_t>> own;
+            if (r.folded) own = records_of(r);
+            const std::vector<I64>& values = r.folded ? own.first : r.values;
+            return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits->data(), values.data(), (r.folded ? own.second : r.deterministic).data(),
+                             static_cast<I64>(values.size()), groups, defer);
         }, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     m.def("plain_copies", [](nb::handle cls, nb::dict registry, nb::handle expected) { return plain_copies(cls, registry, expected); }, "cls"_a, "registry"_a, "expected"_a,
           "attributes_are(expected), for a class that `registry`, copyreg.dispatch_table, does not hold and that has no "

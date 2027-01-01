@@ -24,6 +24,7 @@
 // symbol of its own, so any correct run gives the same arrays.
 #include "circuit_core.hpp"
 #include "core_engines.hpp"
+#include "folded_records.hpp"
 #include "frame_events_shared.hpp"
 #include "held_store.hpp"
 #include "kept_frame.hpp"
@@ -83,9 +84,10 @@ struct SymbolCircuit {
     std::int64_t most_terms;        // the run stops with an error when the records have more terms than this
     SymbolDraws* draws = nullptr;   // for the records of one shot, which are then the constants of SymbolForms
     const RepeatedRows* repeated = nullptr;         // only with draws
-    // For a circuit object, instead of the arrays but the ends in `list`: its runs and its kinds.
-    const CoreRun* runs = nullptr;
+    // For a circuit object, instead of the arrays: its runs, which `list` has too, and its kinds.
+    const RunPlaces* runs = nullptr;
     const CoreKind* kinds = nullptr;
+    FoldedRecords* folded = nullptr;        // takes the values of a long shot with draws, of which SymbolForms then has the last ones
     OutcomeSource* source = nullptr;        // in place of draws, which then only has to be there
     bool handles_signals = false;   // the caller catches Raised, and holds nothing that a handler could wait for
     int threads = 1;                // at most this many, and 1 with runs
@@ -109,6 +111,7 @@ struct SymbolForms {
     std::vector<std::int64_t> start = {0};
     std::vector<std::int32_t> symbol, random;
     std::int64_t left_out = 0;      // operations of repeated rounds that did not run
+    std::int64_t gone = 0;          // the values before constant[0], which SymbolCircuit::folded has
 };
 
 enum class SymbolError : std::int64_t { none, index, same, record, terms };
@@ -785,6 +788,7 @@ public:
         keeps_all_ = from.keeps_all_;
         records_before_ = from.records_before_;
         coins_ = std::move(from.coins_);
+        random_ = std::move(from.random_);
         threads_ = from.threads_;
         counted_ = std::move(from.counted_);
         team_ = std::move(from.team_);
@@ -831,8 +835,12 @@ public:
                     continue;
                 }
             }
-            I64 g = c_.runs ? c_.runs[row].gate : c_.list.gate(row);
-            const I64 end = c_.list.end(row);
+            I64 end = 0;
+            const CoreRun* const now_run = c_.runs ? &c_.runs->run(row, end) : nullptr;
+            if (!now_run) end = c_.list.end(row);
+            I64 g = now_run ? now_run->gate : c_.list.gate(row);
+            // A run that goes on with flat columns starts inside of a row.
+            const I64 first = now_run ? end - operations_of(*now_run) : 0;
             if (!c_.runs && !((g >= 1 && g <= 16) || g == 22 || g == 33)) {
                 start = end;
                 continue;
@@ -842,9 +850,8 @@ public:
                 --look_;
                 if (stops(row)) return SymbolError::none;
                 I64 a64, b64 = 0;
-                if (c_.runs) {
-                    // A run that goes on with flat columns starts inside of a row.
-                    const RunStep now = step_of(c_.runs[row], i - (row ? c_.list.end(row - 1) : 0));
+                if (now_run) {
+                    const RunStep now = step_of(*now_run, i - first);
                     g = now.gate, a64 = now.a, b64 = now.b;
                 } else {
                     a64 = c_.qudits.at(i);
@@ -876,8 +883,8 @@ public:
                         shift(slot_[x], q_ - 1);
                         break;
                     case 22:
-                        power(*this, slot_[z], c_.runs ? c_.kinds[c_.runs[row].kind].factor % q_ : static_cast<U32>(c_.first[row]));
-                        power(*this, slot_[x], c_.runs ? c_.kinds[c_.runs[row].kind].inverse % q_ : static_cast<U32>(c_.second[row]));
+                        power(*this, slot_[z], now_run ? c_.kinds[now_run->kind].factor % q_ : static_cast<U32>(c_.first[row]));
+                        power(*this, slot_[x], now_run ? c_.kinds[now_run->kind].inverse % q_ : static_cast<U32>(c_.second[row]));
                         break;
                     case 33: {
                         const I64 k = c_.targets.at(i);
@@ -942,28 +949,32 @@ private:
         const I64 patience = c_.repeated ? 8 * n_ + 64 : std::numeric_limits<I64>::max();
         I64 progress = c_.rows ? c_.list.end(c_.rows - 1) : 0, left_then = left;
         for (I64 row = c_.rows - 1; row >= 0 && left > 0; --row) {
-            const I64 g = c_.runs ? 0 : c_.list.gate(row), start = row ? c_.list.end(row - 1) : 0;
+            I64 end = 0;
+            const CoreRun* const run = c_.runs ? &c_.runs->run(row, end) : nullptr;
+            if (!run) end = c_.list.end(row);
+            const I64 g = run ? 0 : c_.list.gate(row), start = run ? end - operations_of(*run) : row ? c_.list.end(row - 1) : 0;
             if (left != left_then) {
                 left_then = left;
-                progress = c_.list.end(row);
-            } else if (progress - c_.list.end(row) > patience) {
+                progress = end;
+            } else if (progress - end > patience) {
                 for (Last& last : last_) {
-                    if (last.at < 0) last.at = c_.list.end(row) - 1;
-                    if (last.before < 0) last.before = c_.list.end(row) - 1;
+                    if (last.at < 0) last.at = end - 1;
+                    if (last.before < 0) last.before = end - 1;
                 }
                 return;
             }
-            if (c_.runs)
-                for (I64 i = c_.list.end(row) - 1; i >= start; --i) {
-                    const RunStep now = step_of(c_.runs[row], i - start);
+            if (run) {
+                for (I64 i = end - 1; i >= start; --i) {
+                    const RunStep now = step_of(*run, i - start);
                     use(now.a, i, now.gate);
                     if (now.gate >= 9 && now.gate <= 13) use(now.b, i, now.gate);
                 }
-            else if ((g >= 1 && g <= 16) || g == 22 || g == 33)
-                for (I64 i = c_.list.end(row) - 1; i >= start; --i) {
+            } else if ((g >= 1 && g <= 16) || g == 22 || g == 33) {
+                for (I64 i = end - 1; i >= start; --i) {
                     use(c_.qudits.at(i), i, g);
                     if (g >= 9 && g <= 13) use(c_.targets.at(i), i, g);
                 }
+            }
         }
     }
 
@@ -1093,9 +1104,9 @@ private:
     void next_round(I64 row) {
         round_row_ = -1;
         if (!c_.repeated) return;
-        const auto& all = c_.repeated->stretches();
-        for (; stretch_ < all.size(); ++stretch_, saved_.there = false, failed_ = 0, records_before_ = -1) {
-            const RepeatedRows::Stretch& s = all[stretch_];
+        for (; const RepeatedRows::Stretch* const next = c_.repeated->stretch(stretch_);
+             ++stretch_, saved_.there = false, failed_ = 0, records_before_ = -1) {
+            const RepeatedRows::Stretch& s = *next;
             if (failed_ >= kFailures) continue;
             for (round_ = std::max(round_, s.first + s.period); round_ + s.period <= s.end; round_ += s.period)
                 if (c_.repeated->row(round_) >= row) {
@@ -1112,7 +1123,7 @@ private:
 
     // At the end of a round, before `row`.  Returns the row to go on with.
     I64 at_round(I64 row) {
-        const RepeatedRows::Stretch& s = c_.repeated->stretches()[stretch_];
+        const RepeatedRows::Stretch& s = *c_.repeated->stretch(stretch_);
         now_ = c_.repeated->start(row);
         if (saved_.there && saved_.draws != drawn_) {
             saved_.there = false;
@@ -1122,7 +1133,7 @@ private:
         drawn_before_ = drawn_;
         // At odd q an ancilla without a reset counts up, and nothing repeats.  Saving the state of a small code costs
         // more than a round then, so a short stretch has to show two equal rounds first.
-        const std::size_t size = out_.constant.size();
+        const std::size_t size = made();
         const bool likely = Row::kQubits || (s.end - s.first) >= kManyRounds * s.period
                             || (records_before_ >= 0 && same_records(size - static_cast<std::size_t>(records_before_)));
         records_before_ = static_cast<I64>(size);
@@ -1132,7 +1143,7 @@ private:
             if (pending_) flush();      // the outcomes of reset_alone()
             const I64 shift = round_ - saved_.place;
             const std::size_t records =
-                (out_.constant.size() - saved_.records) / static_cast<std::size_t>(shift / s.period);
+                (made() - saved_.records) / static_cast<std::size_t>(shift / s.period);
             if ((Row::kQubits || same_records(records)) && is_saved(c_.repeated->lookback(saved_.place, round_))) {
                 const I64 rounds = (s.end - round_) / shift;
                 const I64 same = c_.repeated->same(round_, round_ + rounds * shift, shift) / shift;
@@ -1167,7 +1178,7 @@ private:
         saved_.there = true;
         saved_.place = round_;
         saved_.draws = drawn_;
-        saved_.records = out_.constant.size();
+        saved_.records = made();
         saved_.measured = measured_.size();
         saved_.numbers.clear();
         saved_.numbers.reserve(static_cast<std::size_t>(3 * n_));
@@ -1209,11 +1220,11 @@ private:
 
     // Whether the last round gave the records of the one before, but for coins.  If not, the state is hardly back.
     bool same_records(std::size_t records) const {
-        const std::size_t size = out_.constant.size();
+        const std::size_t size = made();
         if (size < 2 * records) return false;
         const auto coin = [&](std::size_t k) { return std::binary_search(coins_.begin(), coins_.end(), static_cast<I64>(k)); };
         for (std::size_t k = size - records; k < size; ++k)
-            if (out_.constant[k] != out_.constant[k - records] && !(coin(k) && coin(k - records))) return false;
+            if (value_at(k) != value_at(k - records) && !(coin(k) && coin(k - records))) return false;
         return true;
     }
 
@@ -1226,7 +1237,7 @@ private:
             if (!same_stabilizers()) return false;
         }
         if (lookback > static_cast<I64>(saved_.measured)) return false;
-        const auto value = [&](std::size_t k) { return out_.constant[static_cast<std::size_t>(measured_[k])]; };
+        const auto value = [&](std::size_t k) { return value_at(static_cast<std::size_t>(measured_[k])); };
         for (std::size_t k = 1; k <= static_cast<std::size_t>(std::max<I64>(lookback, 0)); ++k)
             if (value(measured_.size() - k) != value(saved_.measured - k)) return false;
         return true;
@@ -1287,6 +1298,7 @@ private:
 
     // Gives the records since save() again, `times` times, with new values for the coins.
     void repeat_records(I64 times) {
+        if (c_.folded) return repeat_folded(times);
         const std::size_t records = out_.constant.size() - saved_.records, measured = measured_.size() - saved_.measured;
         const std::size_t size = out_.constant.size(), listed = measured_.size(), all = static_cast<std::size_t>(times);
         out_.constant.resize(size + records * all);
@@ -1301,6 +1313,51 @@ private:
             for (auto coin = coins; coin != coins_.end(); ++coin)
                 out_.constant[static_cast<std::size_t>(*coin + later)] = value_of(*coin + later);
         }
+    }
+
+    void repeat_folded(I64 times) {
+        const std::size_t records = made() - saved_.records;
+        std::vector<U32> round(records);
+        for (std::size_t k = 0; k < records; ++k) round[k] = value_at(saved_.records + k);
+        const std::vector<I64> coins(std::lower_bound(coins_.begin(), coins_.end(), static_cast<I64>(saved_.records)), coins_.end());
+        if (coins.empty()) {
+            hand_over(0);
+            c_.folded->repeat(round.data(), static_cast<I64>(records), times);
+            out_.gone += static_cast<I64>(records) * times;
+            return;
+        }
+        for (I64 t = 1; t <= times; ++t) {
+            hand_over(window_);
+            const std::size_t from = made();
+            out_.constant.insert(out_.constant.end(), round.begin(), round.end());
+            for (const I64 coin : coins) {
+                const I64 at = coin + t * static_cast<I64>(records);
+                out_.constant[static_cast<std::size_t>(coin) - saved_.records + from - static_cast<std::size_t>(out_.gone)] = value_of(at);
+            }
+        }
+    }
+
+    // The values so far, and one of them.
+    SDIM_FE_INLINE std::size_t made() const { return static_cast<std::size_t>(out_.gone) + out_.constant.size(); }
+    SDIM_FE_INLINE U32 value_at(std::size_t k) const {
+        const auto gone = static_cast<std::size_t>(out_.gone);
+        return k >= gone ? out_.constant[k - gone] : c_.folded->value(static_cast<I64>(k));
+    }
+
+    // Gives all values to c_.folded but the last `keep`, if there are twice as many. The search for repeated rounds reads the last
+    // few rounds again and again.
+    void hand_over(std::size_t keep) {
+        std::vector<U32>& values = out_.constant;
+        if (values.size() < 2 * keep || values.size() == keep) return;
+        const std::size_t count = values.size() - keep;
+        const I64 end = out_.gone + static_cast<I64>(count);
+        const auto random = std::lower_bound(random_.begin(), random_.end(), end);
+        c_.folded->take(values.data(), static_cast<I64>(count), random_.data(), random - random_.begin());
+        random_.erase(random_.begin(), random);
+        values.erase(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(count));
+        out_.gone = end;
+        const I64 needed = saved_.there ? std::min(end, static_cast<I64>(saved_.records)) : end;
+        coins_.erase(coins_.begin(), std::lower_bound(coins_.begin(), coins_.end(), needed));
     }
 
     // --------------------------------------------------------------------------------------------
@@ -1802,8 +1859,9 @@ private:
     }
 
     void record(I64 random, bool numbered) {
-        if (numbered) measured_.push_back(static_cast<I64>(out_.constant.size()));
+        if (numbered && !c_.runs) measured_.push_back(static_cast<I64>(out_.constant.size()));     // no FEEDBACK in runs
         out_.constant.push_back(constant_);
+        if (c_.folded && out_.constant.size() >= 2 * window_) hand_over(window_);
         if (c_.draws) return;
         if (Row::kQubits && many_terms_) {
             const std::size_t at = out_.symbol.size(), end = at + static_cast<std::size_t>(outcomes_.entries(outcome()));
@@ -1861,10 +1919,13 @@ private:
 
     U32 draw() {
         ++drawn_;
-        return value_of(static_cast<I64>(out_.constant.size()));
+        return value_of(static_cast<I64>(made()));
     }
     // The next value, for a record.
-    U32 value_of(I64 record) { return c_.source ? c_.source->outcome(record) : c_.draws->next(); }
+    U32 value_of(I64 record) {
+        if (c_.folded) random_.push_back(record);
+        return c_.source ? c_.source->outcome(record) : c_.draws->next();
+    }
 
     // The entry of a column whose row the fewest columns have, as far as weight_ knows, among a few entries.  Every
     // column with that row changes.  In a chain of parity checks the first entry has the row of all checks before.
@@ -1960,7 +2021,7 @@ private:
         if (!alone(d, e)) return false;
         collapse(d, e, pivot(alpha(d), p), -1, 0, false);
         if (!c_.resets) return true;
-        const I64 at = static_cast<I64>(out_.constant.size());
+        const I64 at = static_cast<I64>(made());
         coins_.push_back(at);
         outcome_is(-1, value_of(at));
         record(-1, false);
@@ -1986,6 +2047,7 @@ private:
 
     // Numbers the symbols that records hold, in the order of their records.
     void finish() {
+        if (c_.folded) hand_over(0);
         if (!any_hidden_ || c_.draws) return;
         std::vector<I64> number(hidden_.size());
         I64 count = 0;
@@ -2032,6 +2094,9 @@ private:
     static constexpr I64 kManyRounds = 20;
     SavedState saved_;
     std::vector<I64> coins_;        // the records of reset_alone(), but for those of rounds that were left out
+    std::vector<I64> random_;       // with c_.folded, the records with a random outcome that it has not taken yet
+    // The values that are kept next to c_.folded, at least a few rounds of each loop.
+    std::size_t window_ = c_.runs ? static_cast<std::size_t>(std::max<I64>(1 << 14, 3 * c_.runs->most_records())) : 0;
     I64 records_before_ = -1;       // the records before the last round, -1 for a round that was not seen
     std::size_t stretch_ = 0;       // of c_.repeated, the one that runs or comes next
     I64 round_ = 0, round_row_ = -1;                // where its next round ends, a place and a row
@@ -2167,7 +2232,7 @@ struct ShotValues {
         const I64 q = circuit.q;
         const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first,
                                      circuit.second, circuit.rows});
-        if (!repeated.stretches().empty()) circuit.repeated = &repeated;
+        if (repeated.stretch(0)) circuit.repeated = &repeated;
         SymbolForms out;
         run_shot(q, seed, shot, [&](SymbolDraws& draws) {
             circuit.draws = &draws;
@@ -2361,30 +2426,33 @@ nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, c
 // The constants of the forms of a run with values. False for a circuit that the other ways have to take.
 // Without draws the forms of all records, in a run of every round, or false if they have more than `most_terms` terms.
 static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws* draws, OutcomeSource* source, SymbolForms& out,
-                        U32 part = 0, I64 most_terms = std::numeric_limits<I64>::max()) {
+                        U32 part = 0, I64 most_terms = std::numeric_limits<I64>::max(), std::shared_ptr<const FoldedRecords>* folded = nullptr) {
     const I64 q = part ? I64{part} : core.dimension();
     CoreRuns listed;
-    std::vector<I64> ends;
-    if (!list_runs(core, CoreList::gates, kMostRuns, listed)) return false;
-    ends.reserve(listed.runs.size());
-    I64 end = 0;
-    for (const CoreRun& run : listed.runs) ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
-    SymbolCircuit circuit{core.qudits(), q, RowList(ends.data(), nullptr), {}, {}, nullptr, nullptr,
-                          static_cast<I64>(listed.runs.size()), resets, most_terms};
-    circuit.runs = listed.runs.data();
+    // A shot leaves out most rounds of a long loop, and its memory doesn't depend on their number.
+    if (!list_runs(core, CoreList::gates, draws ? kMostLooped : kMostRuns, listed, true)) return false;
+    const RunPlaces places(listed);
+    SymbolCircuit circuit{core.qudits(), q, RowList(&places, nullptr), {}, {}, nullptr, nullptr, places.size(), resets, most_terms};
+    circuit.runs = &places;
+    std::shared_ptr<FoldedRecords> made;
+    if (folded && core.totals().records >= kFoldedRecords) circuit.folded = (made = std::make_shared<FoldedRecords>(places, static_cast<U32>(q))).get();
     circuit.kinds = core.kinds().data();
     circuit.draws = draws;
     circuit.source = source;
     circuit.weyl = part != 0;
     circuit.handles_signals = true;
-    const RepeatedRows repeated(listed, ends.data());
+    const RepeatedRows repeated(places);
     // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
     const I64 least = q == 2 ? 0 : 6;
-    for (const RepeatedRows::Stretch& s : repeated.stretches())
-        if (draws && s.end - s.first >= least * s.period) circuit.repeated = &repeated;
+    for (std::size_t k = 0; draws && !circuit.repeated; ++k) {
+        const RepeatedRows::Stretch* const s = repeated.stretch(k);
+        if (!s) break;
+        if (s->end - s->first >= least * s->period) circuit.repeated = &repeated;
+    }
     I64 where = 0;
     bool good = false;
     unless_interrupted([&] { good = run_circuit(circuit, out, where, isa) == SymbolError::none; });
+    if (good && made) *folded = std::move(made);
     return good;
 }
 
@@ -2411,7 +2479,7 @@ bool store_records(const StoreView& store, I64 n, I64 q, Isa isa, U64 seed, int 
     circuit.threads = checked_threads(threads);
     circuit.handles_signals = true;
     const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first, circuit.second, circuit.rows});
-    if (!repeated.stretches().empty()) circuit.repeated = &repeated;
+    if (repeated.stretch(0)) circuit.repeated = &repeated;
     SymbolDraws draws(static_cast<U32>(q), seed, 0);
     deterministic.assign(static_cast<std::size_t>(records), 1);
     MarkedDraws source(draws, deterministic);
@@ -2427,12 +2495,28 @@ bool store_records(const StoreView& store, I64 n, I64 q, Isa isa, U64 seed, int 
     return true;
 }
 
-bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part) {
+static bool run_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part,
+                        std::shared_ptr<const FoldedRecords>* folded) {
     SymbolDraws unread(part ? part : static_cast<U32>(core.dimension()), 0, 0);
     SymbolForms out;
-    if (!core_values(core, true, isa, &unread, &source, out, part)) return false;
+    const std::shared_ptr<const CircuitCore> used = without_idle_qudits(core);
+    if (!core_values(used ? *used : core, true, isa, &unread, &source, out, part, std::numeric_limits<I64>::max(), folded)) return false;
     records = std::move(out.constant);
     left_out = out.left_out;
+    return true;
+}
+
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part) {
+    return run_records(core, isa, source, records, left_out, part, nullptr);
+}
+
+bool whole_shot(Isa isa, OutcomeSource& source, CoreRecords& out) {
+    const auto records = static_cast<std::size_t>(out.core->totals().records);
+    if (out.core->totals().records < kFoldedRecords) out.deterministic.assign(records, 1);
+    std::vector<U32> values;
+    if (!run_records(*out.core, isa, source, values, out.left_out, 0, &out.folded)) return false;
+    if ((out.folded ? static_cast<std::size_t>(out.folded->size()) : values.size()) != records) throw std::logic_error("a shot has another number of records");
+    out.values.assign(values.begin(), values.end());
     return true;
 }
 

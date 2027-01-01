@@ -39,10 +39,12 @@ stock_getrandbits  store_has_gate
 
 # One shot without noise of a circuit that was read from a text. The parts of its engine for qubits, with their template
 # arguments, are in load_order.cmake, and so is the search that says whether its records get a plan.
-column_kernels  core_records  core_shot  core_values  CountedTerms::outcome  fill_impl  has_plan  Lists::~Lists
+coin_shot  column_kernels  core_shot  core_values  CoreRecords::~CoreRecords  CountedTerms::outcome  fill_impl  first_by_columns
+has_plan  likely_random  Lists::~Lists
 MarkedDraws::outcome  measured_of  noiseless_records  probe_gates  PythonDraws::outcome  repeat_rows  run_circuit
 SymbolDraws::next  SymbolDraws::SymbolDraws  SymbolDraws::~SymbolDraws  SymbolForms::SymbolForms
-SymbolForms::~SymbolForms  tangled_gates  text_row  text_shot  unread_text  without_noise
+RowList::end  RunPlaces::find  RunPlaces::read  RunPlaces::rounds_in  RunPlaces::run  RunPlaces::RunPlaces
+SymbolForms::~SymbolForms  tangled_gates  text_row  text_shot  unread_text  whole_shot  without_idle_qudits  without_noise
 
 @rest
 

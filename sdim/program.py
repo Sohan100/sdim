@@ -2721,10 +2721,53 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
     return not bool((needed > seen).any())
 
 
-def _check_simulation(circuits: list) -> None:
-    """Validate the gates and records together on a previously checked single store."""
+# Up to so many operations with all rounds, a later tableau shot takes less time with the arrays, whatever repeats.
+_FEW_WRITTEN = 1 << 14
+
+
+def _keeps_loops(store) -> bool:
+    """
+    Whether a tableau shot takes the calls of this store with their loops as they are, by the object that held_core of
+    sdim._circuit_object makes. The first shot of a circuit does. If that had to run most of the rounds, or the circuit is short, the later
+    ones without noise write the loops out, since these shots take less time with the arrays.
+    """
+    if store.unread is not None or not store.folded:        # in this order, as `folded` reads the text
+        return False
+    kept = store.kept_core
+    if kept is None or kept[:2] != (store.version, len(store.rows)):
+        return True
+    if kept[2] is None:
+        return False
+    core, _, known = kept[2]
+    if core.has_noise() or "left_out" not in known:
+        return True
+    return core.totals()[0] > _FEW_WRITTEN and not core.worth_arrays(known["left_out"], 2)
+
+
+def _check_loops(circuits: list, store) -> None:
+    """_check_simulation for the only circuit of a program, whose store stays folded."""
+    version, kept = (store.version, len(store.rows)), store.kept_core
+    known = None if kept is None or kept[2] is None or kept[:2] != version else kept[2][2]
+    if known is not None and "checked" in known:
+        return
+    _refuse_non_clifford_gates(circuits, _PROGRAM_REFUSAL)
+    counted = _sums_in_range(store)
+    if counted is None:
+        _check_record_references(circuits)
+    elif known is not None and not counted[0] and not counted[1]:       # or a params dict can change without a call
+        known["checked"] = True
+
+
+def _check_simulation(circuits: list, keep_loops: bool = False) -> None:
+    """
+    Validate the gates and records together on a previously checked single store. With `keep_loops` the loops of a store that
+    _keeps_loops stay as they are. Otherwise this writes them out.
+    """
     if _checked_by_reading(circuits):
         return
+    if (keep_loops and _backend._native() is not None and type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit
+            and (store := _open_store(circuits[0])) is not None and _keeps_loops(store)):
+        return _check_loops(circuits, store)
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
         store = _open_store(circuits[0])
         if store is not None and (native := _backend._native()) is not None:
@@ -6823,12 +6866,14 @@ class Program:
         runner = _sdim_module("tableau.tableau_runner")
         ran, noise_on = None, self._tableau_noise_enabled
         # A circuit without an object is taken for a noiseless one first. flat_shot stops at a noise gate.
+        if store.unread is None and store.folded and not _keeps_loops(store):
+            _check_simulation(circuits)     # which writes them out
         plain = store.unread is None and not store.folded and store.kept_core is None
         if plain:
             ran = runner.flat_shot(store, initial, noise_on, _records_needed_cached)
         if ran is None and (store.unread is not None or store.folded or runner._has_noise_gate(store)) and self._native_noise():
             if store.unread is None:
-                _check_simulation(circuits)
+                _check_simulation(circuits, True)
             ran = _object_shot.tableau_shot(circuits[0], initial)
         if ran is None and not plain:
             ran = runner.flat_shot(store, initial, noise_on, _records_needed_cached)
@@ -6899,6 +6944,8 @@ class Program:
         if (store is not None and type(initial) is PendingIdentity and len(circuits) == 1 and circuit.num_qudits == n
                 and _backend._native() is not None and runner._NATIVE_RUN and runner.JIT_ENABLED and runner._BIT_ROWS
                 and not (options.verbose or options.show_gate or options.show_measurement)):
+            if store.unread is None and store.folded and not _keeps_loops(store):
+                _check_simulation(circuits)     # which writes them out
             if store.unread is None and not store.folded:
                 operations = runner.flat_operations(store, n, q, _records_needed_cached, True)      # makes simulate's checks
             elif (held := _circuit_object.held_core(circuit)) is not None:
@@ -6912,13 +6959,15 @@ class Program:
         if noise:
             return None
         if operations is None and (core is None or store.unread is None):
-            _check_simulation(circuits)
+            _check_simulation(circuits, core is not None)
         seed, records = random.getrandbits(64), None
         if (operations is not None or core is not None) and (lazy := runner.LazyTableau.after(initial)) is not None:
             if core is None:
                 records = _sdim_module("_symbol_run").shot_records(store, operations, seed)
             else:
                 records = core.noiseless_records(seed, _backend.native_isa())
+                if records is not None and store.unread is None and "left_out" not in held[2]:
+                    held[2]["left_out"] = records.left_out()
         if records is None:
             return with_private_draws(SymbolOutcomes(q, seed), lambda: self._simulate_tableau(options))
         lazy.records = records

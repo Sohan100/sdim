@@ -82,6 +82,8 @@ struct ShotError {
     std::uint32_t x[2], z[2];
 };
 
+class FoldedRecords;
+
 // What a shot leaves. With the errors it can run again without a draw, for the tableau at its end.
 struct CoreRecords {
     struct Error {
@@ -91,6 +93,7 @@ struct CoreRecords {
     std::shared_ptr<const CircuitCore> core;
     std::vector<std::int64_t> values;           // with those of RESET, in order
     std::vector<std::uint8_t> deterministic;    // for each value
+    std::shared_ptr<const FoldedRecords> folded;        // instead of both in a long shot without noise. ShotReader of folded_records.hpp reads either.
     std::vector<Error> errors;                  // in order
     std::int64_t left_out = 0;                  // operations of repeated rounds that did not run
     std::shared_ptr<std::vector<std::int64_t>> measured;    // the qudit of each value, for many shots of one circuit. The first use fills it.

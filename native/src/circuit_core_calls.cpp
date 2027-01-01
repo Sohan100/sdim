@@ -6,6 +6,8 @@
 #include "column_shot.hpp"
 #include "cpu.hpp"
 #include "flows.hpp"
+#include "folded_records.hpp"
+#include "text_shot.hpp"
 #include "time_reverse.hpp"
 #include "frame_small.hpp"
 #include "long_run.hpp"
@@ -350,6 +352,8 @@ bool worth_columns(const Handle& self) {
 bool tableau_columns(const Handle& self) {
     const CircuitCore& core = *self.core;
     if (core.dimension() != 2 || core.qudits() == 0) return false;
+    // Symbols take less time and far less memory for so wide a text with few random outcomes, which one shot has shown.
+    if (core.rewritten() && core.qudits() > kMostColumns && self.left_out >= 0 && 4 * self.random < core.totals().records) return false;
     return on_columns(core) || (core.rewritten() && core.totals().operations <= 12 * core.word_count()) || worth_columns(self);
 }
 
@@ -374,7 +378,7 @@ std::shared_ptr<std::vector<I64>> shared_measured(const Handle& self) {
 // What worth_columns wants to know of a noiseless shot with symbols.
 void keep_counts(const Handle& self, const CoreRecords& out) {
     self.left_out = out.left_out;
-    self.random = std::count(out.deterministic.begin(), out.deterministic.end(), 0);
+    self.random = out.folded ? out.folded->randoms() : std::count(out.deterministic.begin(), out.deterministic.end(), 0);
 }
 
 // The CoreRecords of the shot at q = 2 on columns, whose random outcomes Python's `random` makes of `getrandbits`, or a null object for a
@@ -422,14 +426,10 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
         auto next = [&] { return draws.next(); };
         if (columns && (done = column_records(core, isa, next, ops, out))) return;
         symbols = true;
-        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         MarkedDraws source(draws, out.deterministic);
-        std::vector<std::uint32_t> values;
-        done = core_records(core, isa, source, values, out.left_out);
-        out.values.assign(values.begin(), values.end());
+        done = whole_shot(isa, source, out);
     });
     if (!done) return nb::none();
-    if (out.values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
     ++self.noiseless;
     if (self.core == out.core) {        // else the circuit has changed while other threads ran
         out.measured = shared_measured(self);
@@ -588,6 +588,16 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
     const bool noiseless = !noise || !has_noise(*self.core);
     if (noiseless && !getrandbits.is_none() && tableau_columns(self)) {
         if (nb::object made = coin_records(self, isa, getrandbits); made.is_valid()) return made;
+    }
+    if (noiseless && !getrandbits.is_none()) {
+        CoreRecords out;
+        out.core = self.core;
+        if (!coin_shot(isa, getrandbits.ptr(), out)) return nb::none();
+        if (self.core == out.core) {
+            out.measured = shared_measured(self);
+            keep_counts(self, out);
+        }
+        return nb::cast(std::move(out), nb::rv_policy::move);
     }
     Generator python_owner(python), numpy_owner(numpy);
     ShotDraws draws(python_owner, numpy_owner);
@@ -1200,7 +1210,8 @@ std::shared_ptr<const FlatOps> shot_operations(nb::handle object) { return nb::c
 
 std::shared_ptr<const FlatOps> column_operations(const CircuitCore& core) {
     auto made = std::make_shared<FlatOps>();
-    if (!made->read(core)) return {};
+    const std::shared_ptr<const CircuitCore> used = without_idle_qudits(core);
+    if (!made->read(used ? *used : core)) return {};
     if (made->n > kSmallColumns) made->live = column_liveness(*made);
     return made;
 }
