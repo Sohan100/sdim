@@ -12,6 +12,7 @@ goes the way of the written-out model.
 
 from __future__ import annotations
 
+from itertools import islice
 from typing import Any
 
 import numpy as np
@@ -19,10 +20,13 @@ import numpy as np
 # A thread draws and decodes about so many events at a time. The rows of more would leave the cache, which took up to a third
 # longer with 65,000 of them, and with 8,000 the calls cost up to a quarter more (d = 3 to 9, 2,000 and 20,000 rounds, 4 cores).
 _EVENTS = 20_000
-# Nor do their rows take more than so many bytes while they are drawn, a bit for each detector at q = 2. With four times as many a
-# batch took up to a third longer.
+# Rows that are drawn together take no more than so many bytes meanwhile, a bit for each detector at q = 2 and up to four bytes above.
+# With four times as many a batch took up to a third longer. A piece with more rows is drawn in several parts and decoded in one
+# call, as a call costs 0.1 ms however few events it has.
 _BYTES = 3 << 20
-# The pieces whose places in the stream are taken at a time.
+# The most parts of a piece. By then the decoder's call is a small share.
+_PARTS = 64
+# The pieces whose places in the stream are taken at a time, if each has one part.
 _PIECES = 1024
 # The first piece of a decoder's first batch is so many times smaller than the others. Its thousand events say well enough how
 # many a shot has, and with a whole piece a call of 20,000 shots lost 17 ms before it went over (repetition d = 9, 1,500 rounds).
@@ -157,6 +161,15 @@ def takes(decoder: Any, q: int) -> bool:
     return _takes(decoder, q) and not is_cacheable(decoder)
 
 
+def _joined(parts: list[tuple]) -> tuple:
+    """The sparse rows of several calls of `LoopSampler.rows` as those of one."""
+    if len(parts) == 1:
+        return parts[0]
+    offsets, *rest = zip(*parts)
+    counts = np.concatenate([np.diff(ptr) for ptr in offsets])
+    return np.concatenate(([0], np.cumsum(counts))), *map(np.concatenate, rest)
+
+
 def count_errors(sampler: Any, decoder: Any, shots: int, expected: int = 0) -> tuple[int, int]:
     """
     Draws up to `shots` shots, decodes them, and returns how many it did and how many of them have a wrong prediction. It stops
@@ -177,21 +190,24 @@ def count_errors(sampler: Any, decoder: Any, shots: int, expected: int = 0) -> t
     threads = _team() if decoder._releases else 1
     events = max(sampler.events, 1.0)
     # At least one piece for each thread, if they have something to do.
-    step = min(int(min(_EVENTS, max(_EVENTS / 4, shots * events / threads)) / events), _BYTES // max(1, sampler.row_bytes))
-    step = max(1, step)
+    most = max(1, _BYTES // max(1, sampler.row_bytes))
+    step = min(max(1, int(min(_EVENTS, max(_EVENTS / 4, shots * events / threads)) / events)), _PARTS * most)
+    block = step * max(8 * threads, _PIECES // -(-step // most))
     # A small piece comes first if none has said yet how many events a shot has. A large first batch then goes over early. Only a
     # decoder that may go over counts its shots.
     small = max(1, step // _FIRST) if decoder._goes_over and not decoder._shots and shots > step else 0
     done = errors = 0
     while done < shots:
-        sizes = [min(step, shots - at) for at in range(done, min(shots, done + _PIECES * step), step)] if done or not small else [small]
-        places, found = sampler.places(sizes), [None] * len(sizes)
+        sizes = [min(step, shots - at) for at in range(done, min(shots, done + block), step)] if done or not small else [small]
+        parts = [[min(most, size - at) for at in range(0, size, most)] for size in sizes]
+        places, found = iter(sampler.places([part for some in parts for part in some])), [None] * len(sizes)
+        places = [list(islice(places, len(some))) for some in parts]
 
         def piece(i: int) -> None:
             # Asked before the draw: shots that were drawn count, whatever they are.
             if decoder._wants_whole(last - decoder._shots):
                 return
-            *rows, observables = sampler.rows(places[i])
+            *rows, observables = _joined([sampler.rows(place) for place in places[i]])
             found[i] = int(np.count_nonzero((decoder._decode_piece(*rows) != observables).any(axis=1)))
 
         _run_tasks(piece, len(sizes), threads)

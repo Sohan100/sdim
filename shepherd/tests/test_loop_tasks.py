@@ -288,7 +288,9 @@ def test_counts_of_equal_events(always, monkeypatch, name, q):
         flat = Decoder.create(name).compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
         drawn, draw = [], type(compiled.sampler).rows
         monkeypatch.setattr(type(compiled.sampler), "rows", lambda self, *a: drawn.append(draw(self, *a)) or drawn[-1])
-        monkeypatch.setattr(_loop_task, "_EVENTS", 100)
+        parts = seed % 4 > 1            # a piece is drawn in parts of 3 shots
+        monkeypatch.setattr(_loop_task, "_EVENTS", 1000 if parts else 100)
+        monkeypatch.setattr(_loop_task, "_BYTES", 3 * compiled.sampler.row_bytes if parts else 3 << 20)
         _, stats = run_batch("it", 500, state)
         monkeypatch.setattr(type(compiled.sampler), "rows", draw)
         assert stats.shots == 500 == sum(len(rows[0]) - 1 for rows in drawn) and len(drawn) > 1
@@ -396,6 +398,27 @@ def test_only_the_first_piece_is_a_small_one(always, monkeypatch, name):
     if name == "pymatching":
         assert len(drawn.pop(0)) == 1
     assert len(drawn) == 2 and min(map(len, drawn)) > 1
+
+
+@native
+@pytest.mark.parametrize("most, parts, calls", ((1, 64, 16), (3, 2, 167), (7, 64, 3), (1000, 64, 3)))
+def test_the_parts_of_a_piece(always, monkeypatch, most, parts, calls):
+    """Large rows are drawn a few at a time, and one call of the decoder takes them together, in the order of the stream."""
+    compiled = _get_compiled("it", state_of(Task(random_circuit(7, 3, 200), "union_find")))
+    sampler, decoder = compiled.sampler, compiled.decoder
+    monkeypatch.setattr("shepherd.decoders._sample_decode._team", lambda: 1)
+    monkeypatch.setattr(_loop_task, "_EVENTS", 400 * sampler.events)
+    monkeypatch.setattr(_loop_task, "_BYTES", most * sampler.row_bytes)
+    monkeypatch.setattr(_loop_task, "_PARTS", parts)
+    drawn, got, draw, decode = [], [], type(sampler).rows, decoder._decode_piece
+    monkeypatch.setattr(type(sampler), "rows", lambda self, place: drawn.append(draw(self, place)) or drawn[-1])
+    monkeypatch.setattr(decoder, "_decode_piece", lambda *rows: got.append(rows) or decode(*rows), raising=False)
+    assert _loop_task.count_errors(sampler, decoder, 1000)[0] == 1000
+    assert len(got) == calls and max(len(ptr) - 1 for ptr, *_ in drawn) <= most
+    for k in (1, 2):
+        np.testing.assert_array_equal(np.concatenate([x[k] for x in got]), np.concatenate([x[k] for x in drawn]))
+    np.testing.assert_array_equal(np.concatenate([np.diff(x[0]) for x in got]), np.concatenate([np.diff(x[0]) for x in drawn]))
+    assert all(ptr[0] == 0 and ptr[-1] == len(det) == len(val) for ptr, det, val in got)
 
 
 @native
