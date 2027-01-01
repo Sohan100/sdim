@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 23:29 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 23:31 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -33,7 +33,7 @@ The owner's rule of Jan 1, on top of the review agents above. Nobody does the ot
 
 | Finished or nearly finished work | Built by | Own review | Reviewed by | State, Jan 1 |
 |---|---|---|---|---|
-| `light-matching-load` 95d625fc on 6a054541 | Codex | READY | Planner | in review since 23:26 UTC, only 389dcc7d..95d625fc |
+| `light-matching-load` 95d625fc on 6a054541 | Codex | READY | Planner | in review since 23:26 UTC, only 389dcc7d..95d625fc. One finding so far, copies keep old observables, ends and coefficients after an edit |
 | `long-loop-and-fork-repairs` 48ccaca7 on 51fc1caa | Planner | last tests and third round open | Codex | repairs of all five points pushed at 21:53 UTC, only 7bd9ba2b..48ccaca7, after READY. Both fork tests pass on Perlmutter with and without the extension |
 | `measurement-columns-first-shot` 363dc22b on 51fc1caa | Planner | waits for the repairs | Codex | HOLD since 22:37 UTC, no wrong row, two slower cases, chain codes made gate by gate and very wide sparse texts, repairs in work |
 | `folded-unread-parts` 27d9d9d6 on 6df49fd9 | Planner | two slower cases repaired, second round open | Codex | after READY |
