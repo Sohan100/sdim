@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 09:23 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 09:58 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -130,7 +130,7 @@ The large branch goes in as three pieces, so that the five branches on top of it
 ## 5. Structural work (early to mid January)
 
 - [x] Decoders of repeated rounds connected to `Task`, `collect` and `run_batch`, on `decoders-keep-loops`, planner, since Dec 31. Don't build on 7ce33704. Union-find at every prime q, matching at q = 2. First 1,000 shots with 100,000 rounds, seconds before, now and Stim with PyMatching, surface d = 3 matching 25.6, 1.07 and 35.9, union-find 13.2 and .93, surface d = 5 matching did not fit in memory, 3.13 and 174. On f7c5567e 96 whole runs of `collect` at q = 2, 3 and 2147483647, none slower than before in either order, no wrong result in seven review rounds. Union-find at q > 2 with p at or below .00001 was up to 2.2 times slower, repaired in e369a843, READY. Repetition code d = 3 with 100,000 rounds at q = 2147483647, p = .00001, 100,000 shots, 4 workers, 10.5 s before and .76 now, 868 MiB and 60
-- [ ] Split `native/src/frame_forward.cpp` by number type on `faster-extension-build`, free, offered to Codex, before `single-frame-shot` changes the same file. It takes 8 to 12 minutes to compile alone and the whole build waits for it
+- [ ] Split `native/src/frame_forward.cpp` by number type on `faster-extension-build`, taken by Codex, pushed on the base after the running merge. The one file takes 8 to 12 minutes and the whole build waits for it. A trial with one file for each number type rebuilt the wheel in 261 seconds with 4 jobs and the unchanged files cached, the clean build is still being timed
 - [ ] Folded sampling with the error rates in C++
 - [ ] Decoders leave out detectors no observable can see (part 0, Codex)
 - [ ] Review of `gpu-decoding` bb114e25, then sampling and decoding in one call on the GPU
@@ -142,6 +142,8 @@ The owner asked for it on Dec 31. Several of the newest speedups were built agai
 - [ ] A table of every fast way at q = 2, 3, 5, 101, 65537, 2147483647 and at 4, 6, 36 and 2147483646, first and later calls
 - [ ] One noiseless shot and the default first shot of a text at q > 2. Since afedc046 `simulate(1)` and the tableau method have it at every prime q and the command line at prime q under 128, the default `sample_measurements(1)` has it at every prime q on `measurement-columns-first-shot`. Left are the shot by columns at q > 2 and the default first shot at composite q, where the pilot found over 40 times the time at q = 4 and 6, Codex after that merge
 - [ ] First measurements at q > 2, the newest step of `faster-first-measurements` takes q = 2 only
+- [ ] One shot of detectors at q > 2 on `single-frame-shot`, Codex. Trial at q = 2147483647 and d = 9 from 9.03 to 4.24 ms, the call after it still has to get no slower
+- [ ] First shot of an extended error model with T gates at q > 2, Codex, after the work above. `_first_call` in sdim/magic.py takes rotating axes only at q = 2, so the first shot takes 139 µs there, 371 at q = 3 and 405 at 2147483647. With it the limit of 16,384 shots and the TypeError for arrays of byte order `>u8`
 - [~] First decode and studies of repeated rounds with matching at q > 2. Union-find has both at every prime q. Codex, the studies on `qudit-matching-in-loops`, READY, the first decode on `first-match-above-two`, `first-qudit-edges` and `middle-matching-graph`, READY
 - [~] Composite q wherever a definition exists. `from_stim` and the commands have it on `composite-error-commands`, READY. `Program.sample_detectors(method="dem")` still refuses it, Codex after the split of `program.py`. Then the ways of the two lines above
 
