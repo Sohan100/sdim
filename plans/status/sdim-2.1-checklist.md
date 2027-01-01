@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 07:57 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 08:07 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -37,7 +37,7 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Piece two of the large branch, extended error models on the CPU, done | `extended-model-upgrades` |
 | Planner | Studies of repeated rounds, merged | `decoders-keep-loops` |
 | Planner | Loss 11, first measurements with one column for each measurement, and of small circuits in a running process, in work since 06:41 UTC on Jan 1 | `measurement-columns-first-shot` |
-| Planner | Environment variables on Windows, in work since 06:41 UTC on Jan 1 | `windows-environment-repairs` |
+| Planner | Environment variables on Windows, and two errors with NumPy before 2, READY on afedc046, for the merge after the one that runs. Windows itself is checked by GitHub, result open | `windows-environment-repairs` b95ae312 |
 | Codex | `skip-unread-parts` and `label-times-charge`, READY. Later `grid-first-measurements` and `read-wide-circuit-rounds` | part 0 |
 | Codex | First decoder from a small error model at q > 2, part 5b, READY on afedc046, for the merge after the one that runs | `first-qudit-edges` 3c5fb29b |
 | Codex | Composite q in `from_stim`, and `sample`, `m2d` and `convert` on the command line, part 5b, READY on afedc046, for the merge after the one that runs. Flat text at composite q is read as fast as at the prime next to it | `read-composite-circuits` 119464c1 |
@@ -76,7 +76,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] Merged as 637af054 on Dec 31 at 22:16 UTC. `extended-model-upgrades` 8050c223, `faster-small-strings` d45d48aa, `faster-first-measurements` c158b134 and `collector-after-interrupts` 19dbf73a. With it the tests of the Intel Mac job in several processes and a fair baseline for the speed job on AMD machines
 - [x] Merged as afedc046 on Jan 1 at 06:38 UTC. `faster-first-text-shot` 002c7a2e, `faster-circuit-reading` bc2a98ca, `array-and-xdem-repairs` 4e72442e, `one-gpu-event-key` 73037a5e and `decoders-keep-loops` e369a843, plus two small repairs of lost time. With the extension 37,140 passed, without 24,383 passed, shepherd 2,967 and 1,888 passed, no new failure, no wrong access under the address sanitizer. `simulate(1)` of a noisy text, ms before and after, d = 3 .80 and .33, d = 11 1.98 and 1.44. Command line for one shot at d = 3 98.6 and 16.8. `collect` on surface d = 3 with 20,000 rounds, matching, 1.33 s with 546 MB and .26 s with 63 MB. First measurements at d = 5 .476 and .493, the largest loss
 - [~] The next merge runs since 06:41 UTC on Jan 1, done Jan 1 to 2. `gpu-sampling-upgrades` 8657cb24, `skip-unread-parts` 8ba35cba, `label-times-charge` 01a15296, `equal-rows-in-wide-batches` 5100d257, `qudit-matching-in-loops` 5fc7e5e3 and `same-lines-after-loading` 49f58cf8, all READY, and nothing else
-- [ ] The merge after that, Jan 2 to 4. `first-qudit-edges` 3c5fb29b, which holds `first-match-above-two` 17bde72f, then `read-composite-circuits` 119464c1, all three READY, then `measurement-columns-first-shot` and `windows-environment-repairs`, each when it is READY. The pushed tips join each other without a conflict today
+- [ ] The merge after that, Jan 2 to 4. `first-qudit-edges` 3c5fb29b, which holds `first-match-above-two` 17bde72f, then `read-composite-circuits` 119464c1 and `windows-environment-repairs` b95ae312, all four READY, then `measurement-columns-first-shot` when it is READY. The pushed tips join each other without a conflict today
 
 ## 2. Biggest losses
 
@@ -110,7 +110,7 @@ Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those b
 - [x] `array-and-xdem-repairs` 4e72442e, merged. Arrays from NumPy that aren't aligned are copied before C++ reads them, no public call gave a wrong row before. First batch of 2 shots of small extended error models, microseconds on df1db55c and now, 472 and 413, 449 and 431, 564 and 470, d = 5 1,885 and 861
 - [ ] Texts with MXX or MPP in long loops are written out round by round and run out of 8 GB at 900 qubits. Old, found in the review of loss 9. Planner
 - [ ] On Python 3.11 a process that forks while another thread runs its first noisy shot can die in the fork handler, 2 of 336 processes in a test built to provoke it, none of 144 on 3.13. Old. Planner
-- [~] On Windows SDIM_NO_NATIVE and SDIM_NATIVE_ISA are ignored when os.environ sets them after the extension has loaded, 8 of the 16 failures of GitHub's Windows job on 637af054. Found on Jan 1. Seven more are 32 bit integers in tests, one is open. Planner, in work on `windows-environment-repairs`
+- [~] On Windows the extension ignores what os.environ sets after it has loaded, 8 of the 16 failures of GitHub's Windows job on 637af054. Repaired on `windows-environment-repairs` b95ae312, READY. Release 2.0.2 has it only for SDIM_OUTPUT_POOL. The branch also repairs `decode_shots_sparse` of a folded matching decoder at q = 2, which raised TypeError on Windows with NumPy before 2 for a shot with a tie, and a search for a module of NumPy under a caller's lock. The other failures were in tests. GitHub's Windows result is open
 - [ ] Written-out texts under 256 qubits with more than 512 layers and few random records, first tableau shot up to 2.4 times as long as before `faster-first-text-shot`, at most 5 ms. Planner
 - [~] `mac-signal-tests` 47419ee9 merged, then results on GitHub's Macs
 - [~] Suite in parts for Intel Macs, the last run was stopped at 360 minutes, in several processes since 637af054
@@ -143,7 +143,7 @@ The owner asked for it on Dec 31. Several of the newest speedups were built agai
 - [ ] One noiseless shot and the default first shot of a text at q > 2. Since afedc046 `simulate(1)` and the tableau method have it at every prime q and the command line at prime q under 128, the default `sample_measurements(1)` and the shot by columns only at q = 2
 - [ ] First measurements at q > 2, the newest step of `faster-first-measurements` takes q = 2 only
 - [~] First decode and studies of repeated rounds with matching at q > 2. Union-find has both at every prime q. Codex, the studies on `qudit-matching-in-loops`, READY, the first decode on `first-match-above-two` and `first-qudit-edges`, READY
-- [~] Composite q wherever a definition exists. `from_stim` has it on `read-composite-circuits`, READY. Next `detect` and `analyze_errors` on the command line, which refuse it although the library makes detectors and error models there, then the ways of the two lines above
+- [~] Composite q wherever a definition exists. `from_stim` has it on `read-composite-circuits`, READY. The commands `detect` and `analyze_errors` refuse it although the library makes detectors and error models there, Codex changes that after loss 10. Then the ways of the two lines above
 
 ## 6. Later, after the losses (mid January)
 
