@@ -1610,7 +1610,10 @@ NB_MODULE(_native, m) {
        "Whether kernels use PEXT and PDEP on a CPU with these CPUID words, on any machine. For tests.");
     m.def("has_fast_pext", &sdim_native::has_fast_pext, "Whether they do on this CPU.");
 
-    m.def("axpy_mod", [](Int64Vector y, ConstInt64Vector x, int64_t c, int64_t q, const std::string& isa) {
+    // The arrays as they are given, since copies of two that overlap would not.
+    using GivenY = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
+    using GivenX = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
+    m.def("axpy_mod", [](GivenY y, GivenX x, int64_t c, int64_t q, const std::string& isa) {
         if (q < 2 || q >= (int64_t{1} << 31)) {
             throw nb::value_error("q must be in 2 .. 2**31 - 1");
         }
@@ -1630,6 +1633,16 @@ NB_MODULE(_native, m) {
         const std::uintptr_t bytes = n * sizeof(int64_t);
         if (ax != ay && n > 0 && ax < ay + bytes && ay < ax + bytes) {
             throw nb::value_error("x and y overlap without being the same array; pass a copy of x");
+        }
+        sdim_native::AlignedCopy own_y, own_x;      // y gets its values back when own_y goes, also after an error
+        const std::size_t step = sizeof(int64_t);
+        if (sdim_native::AlignedCopy::needed(py, step)) [[unlikely]] {
+            if (!own_y.take(py, step, 1, &n, &step, true)) throw std::bad_alloc();
+            py = static_cast<int64_t*>(own_y.data());
+        }
+        if (sdim_native::AlignedCopy::needed(px, step)) [[unlikely]] {
+            if (!own_x.take(const_cast<int64_t*>(px), step, 1, &n, &step, false)) throw std::bad_alloc();
+            px = static_cast<const int64_t*>(own_x.data());
         }
         unsigned bad;
         {

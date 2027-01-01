@@ -63,20 +63,26 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
     if module is None:
         _run_one_by_one(run, x, z, phase, inverse)
         return False
-    given = [x, z, phase] if letters is None else [x, z, phase, letters]
-    if threads > 1 and not all(array.flags.aligned for array in given):
+    _run_parts(module, run, (x, z, phase, letters), inverse, 0, count, _TILE, threads)
+    return letters is not None
+
+
+def _run_parts(module, run, arrays, inverse, start, count, tile, threads):
+    """`run_tiles` on at most this many threads, for arrays = x, z, phase and letters or None."""
+    given = [array for array in arrays if array is not None]
+    if threads > 1 and not all(a.flags.aligned for a in given) and all(a.flags.writeable for a in given):
         # The extension copies all of an array that isn't aligned, and back, at each call. Threads that share the array
         # would then undo the work of each other, so they get one aligned copy.
-        copies = [array.copy() for array in given]
+        copies = [None if array is None else array.copy() for array in arrays]
         try:
-            return run_rows(run, *copies[:3], inverse=inverse, threads=threads,
-                            letters=None if letters is None else copies[3])
+            _run_parts(module, run, copies, inverse, start, count, tile, threads)
         finally:
-            for array, copy in zip(given, copies):
-                array[...] = copy
-    part = run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), letters=letters)
-    _in_parts(part, count, _TILE, threads)
-    return letters is not None
+            for array, copy in zip(arrays, copies):
+                if array is not None:
+                    array[...] = copy
+        return
+    x, z, phase, letters = arrays
+    _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), start, letters), count, tile, threads)
 
 
 def _in_parts(part, count, tile, threads):
@@ -244,8 +250,8 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
     if module is not None:
         x, z = _pairs(run, 1)[0] if into is None else into
         phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
-        _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2,
-                            letters), n, _TILE if q <= 3 else 128, threads)
+        _run_parts(module, run, (x, z, phase, letters), inverse, 1 if kind == "X" else 2, n,
+                   _TILE if q <= 3 else 128, threads)
         return x, z, phase
     x, z = np.zeros(shape, dtype=dtype), np.zeros(shape, dtype=dtype)
     k = np.arange(n)

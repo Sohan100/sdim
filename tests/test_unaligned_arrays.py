@@ -13,7 +13,7 @@ from sdim import Circuit, ExtendedTableau, Program, _backend
 from sdim._flip_simulator import FlipSimulator
 from sdim._matmul_mod import matmul
 from sdim._pauli_direct import string_through
-from sdim._pauli_rows import _state_type, rows_after, run_rows
+from sdim._pauli_rows import _state_type, generators, rows_after, run_rows
 from sdim._pauli_run import PauliRun
 from sdim._pauli_string import PauliString
 from sdim._shots import write_shots
@@ -107,6 +107,26 @@ def test_many_strings_through_a_circuit(q, threads, by):
           z.astype(np.int64) % q if q > 2 else z[:, [0] * 5] % 2, by=by)
 
 
+@needs_native
+@pytest.mark.parametrize("by", SHIFTS)
+@pytest.mark.parametrize("q", PRIMES)
+def test_threads_that_fill_the_letters_of_generators(q, by):
+    run = PauliRun(layered(600, q))
+    for kind in "XZ":
+        for _ in range(3):
+            check(lambda letters: generators(run, kind, threads=4, letters=letters), np.zeros(600, np.int64), by=by)
+
+
+@needs_native
+@pytest.mark.parametrize("threads", [1, 4])
+def test_letters_that_are_read_only_leave_the_strings(threads):
+    run, count = PauliRun(layered(5, 3)), 3000
+    arrays = [shifted(np.ones((count, 5), _state_type(3)), 1) for _ in "xz"] + [shifted(np.zeros(count, np.int64), 1)]
+    with pytest.raises(TypeError):
+        run_rows(run, *arrays, threads=threads, letters=shifted(np.zeros(count, np.int64), 1, writeable=False))
+    assert (arrays[0] == 1).all() and (arrays[1] == 1).all() and (arrays[2] == 0).all()
+
+
 @pytest.mark.parametrize("by", SHIFTS)
 @pytest.mark.parametrize("q", [*PRIMES, 6, 2147483646])
 def test_arithmetic_mod_q(q, by):
@@ -187,6 +207,8 @@ def test_one_array_as_two_arguments(by):
     q = 65537
     y = np.arange(200, dtype=np.int64)
     check(lambda y: NATIVE.axpy_mod(y, y, 3, q, "scalar"), y, by=by)
+    error, text = check(lambda y: NATIVE.axpy_mod(y[1:], y[:-1], 3, q, "scalar"), y, by=by, fails=True)
+    assert error is ValueError and "overlap" in text
 
 
 @needs_native
