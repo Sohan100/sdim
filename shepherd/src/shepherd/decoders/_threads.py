@@ -323,13 +323,9 @@ def decode_union_find(decoder, detections: np.ndarray, threads: int) -> np.ndarr
         return decoder.decode_shots(detections)
     from shepherd.decoders import union_find
 
-    scan = union_find._private_scan(decoder, detections, growth)
-    if scan is not None:
-        return _union_find(decoder, growth, detections.shape[0], detections.shape[1],
-                           lambda a, b: union_find._scanned(scan, detections[a:b], decoder.dimension),
-                           threads, private=True)
     return _union_find(decoder, growth, detections.shape[0], detections.shape[1],
-                       lambda first, past: decoder._fired(detections[first:past]), threads)
+                       lambda first, past: decoder._fired(detections[first:past]), threads,
+                       private=type(decoder) is union_find.CompiledUnionFind)
 
 
 def decode_union_find_sparse(decoder, shot_ptr, detectors, values, threads: int) -> np.ndarray:

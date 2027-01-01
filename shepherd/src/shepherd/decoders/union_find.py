@@ -1255,32 +1255,9 @@ def _defer_unread(decoder, growth) -> bool:
             and decoder.max_cluster_cells < getattr(growth, "unread_cells", 0) <= DENSE_FALLBACK_MAX_CELLS)
 
 
-def _private_scan(decoder, values, growth):
-    # Accept only the original dense route. A Python hook could return a
-    # caller's buffers or retain mutable views into an otherwise fresh batch.
-    if (not _defer_unread(decoder, growth) or type(values) is not np.ndarray
-            or values.ndim != 2 or values.dtype.kind not in "biu" or not values.dtype.isnative
-            or values.shape[1] != decoder.num_detectors or "_fired" in vars(decoder)
-            or "_decode_sparse" in vars(decoder) or CompiledUnionFind._fired is not _FIRED
-            or CompiledUnionFind._decode_sparse is not _DECODE_SPARSE):
-        return None
-    native = sdim_native()
-    scan = getattr(native, "fired_detectors", None)
-    if (type(scan).__name__ == "nb_func" and type(scan).__module__ == "nanobind"
-            and type(scan) is type(getattr(native, "decode_growth", None))
-            and type(scan) is type(getattr(native, "growth_tables", None))
-            and scan.__name__ == "fired_detectors" and scan.__module__ == "sdim._native"):
-        return scan
-    return None
-
-
-def _scanned(scan, values, q):
-    return scan(_aligned_contiguous(_reduce_uint64(values, q)), q)
-
-
 def _owned_rows(batch, private):
     if private:
-        # fired_detectors returned three fresh vector-backed arrays.
+        # Both dense readers allocate fresh offsets, indices and residues.
         for a in batch:
             a.flags.writeable = False
         return batch
@@ -1759,10 +1736,10 @@ class CompiledUnionFind(CompiledDecoder):
                     state = _DelayedSparse(grow, self._growth, settings, flags, None, [held])
                     _remember_unread(self, state)
                     return predictions
-        scan = _private_scan(self, detections, self._growth)
-        if scan is not None:
-            return _DECODE_SPARSE(self, *_scanned(scan, detections, self.dimension), private=True)
-        return self._decode_sparse(*self._fired(detections))
+        rows = self._fired(detections)
+        if type(self) is CompiledUnionFind:
+            return self._decode_sparse(*rows, private=True)
+        return self._decode_sparse(*rows)
 
     def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
                             values: np.ndarray) -> np.ndarray:
@@ -1981,7 +1958,7 @@ class CompiledUnionFind(CompiledDecoder):
         if fired is not None:
             det = np.asarray(detections)
             if det.dtype.kind in "biu" and det.dtype.isnative and det.shape[1:] == (self.num_detectors,):
-                return _scanned(fired, det, self.dimension)
+                return fired(_aligned_contiguous(_reduce_uint64(det, self.dimension)), self.dimension)
         return whole_tuple(_dense_to_sparse(self._as_detections(detections), self.dimension))
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
@@ -2132,10 +2109,6 @@ class CompiledUnionFind(CompiledDecoder):
     def _solve_cluster(self, dets: list[int], edges: list[int], s: np.ndarray) -> np.ndarray | None:
         """A solution of H_c x == s_c mod q over the cluster's edges, or None (validity test)."""
         return gf_q.solve(self._cluster_matrix(dets, edges), s[dets], self.dimension)
-
-
-_FIRED = CompiledUnionFind._fired
-_DECODE_SPARSE = CompiledUnionFind._decode_sparse
 
 
 # With fewer mechanisms than this the native code makes the edges from arrays of all lines, which is

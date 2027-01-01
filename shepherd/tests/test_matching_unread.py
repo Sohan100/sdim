@@ -5,6 +5,29 @@ import pytest
 pytest.importorskip("pymatching")
 
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+from test_pymatching_lift import reference_decode
+
+
+@pytest.mark.skipif(not hasattr(matching._sdim_native(), "_match_tables_first"), reason="needs native first tables")
+@pytest.mark.parametrize("shots", [1, 8, 31, 32, 64])
+def test_short_first_call_leaves_component_search_to_full_tables(monkeypatch, shots):
+    monkeypatch.setattr(matching, "_BUILD_SCALE", float("inf"))
+    u = np.array([0, 0, 1, 2, 2, 3], np.int64)
+    v = np.array([-1, 1, -1, -1, 3, -1], np.int64)
+    decoder = matching.CompiledMatchingDecoder(
+        dimension=2, num_detectors=4, num_observables=1, edge_u=u, edge_v=v,
+        edge_cu=np.ones_like(u), edge_cv=np.ones_like(u),
+        edge_obs=np.array([[1], [0], [0], [0], [0], [0]], np.int64), edge_weight=np.ones(6))
+    data = np.zeros((64, 4), np.uint8)
+    data[::2, 0] = 1
+    data[::3, 3] = 1
+    for rows in (data[:shots], data):
+        np.testing.assert_array_equal(decoder.decode_shots(rows), rows[:, :1])
+    assert decoder._local.has_unread == (shots >= matching._PART_SHOTS)
+    monkeypatch.setattr(matching, "_BUILD_SCALE", 0)
+    assert decoder._certifies(4097, True)
+    assert decoder._near.has_unread
+    np.testing.assert_array_equal(decoder.decode_shots(data), data[:, :1])
 
 
 @pytest.mark.skipif(matching._native_match() is None, reason="needs native matching")
@@ -122,3 +145,119 @@ def test_lift_preserves_all_events_on_every_mixed_pass(q, shots, monkeypatch):
     rows[:, [0, 1]] = 0
     assert not decoder.decode_shots(rows).any()
     assert not sent
+
+
+def _equal_edges(q, weight=1.0):
+    u = np.array([0, 0, 1, 2, 3, 4, 5], np.int64)
+    v = np.array([-1, 1, 2, 3, 4, 5, -1], np.int64)
+    return matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=6, num_observables=2, edge_u=u, edge_v=v,
+        edge_cu=np.where(u % 2, q - 1, 1), edge_cv=np.where(v < 0, 0, 1),
+        edge_obs=np.array([[1, 0], [1, 2], [0, 1], [0, 0], [0, 0], [1, 0], [0, 0]], np.int64),
+        edge_weight=np.full(len(u), weight, np.float64), matching_passes=3)
+
+
+@pytest.mark.parametrize("q", [3, 4, 6, 65537, 2147483646, 2147483647])
+@pytest.mark.parametrize("weight", [1., 0.25])
+def test_uniform_lift_all_event_sets_against_the_general_decoder(q, weight):
+    # Include tied paths, two boundary events, and charges that need a second pass.
+    data = (np.arange(64)[:, None] >> np.arange(6)) & 1
+    data = data * np.array([1, 2, 1 - q, q - 1, 1, -2], np.int64)
+    decoder = _equal_edges(q, weight)
+    expected = _equal_edges(q, weight)._decode_blocks(data)
+    for rows, want in ((data, expected), (data[::-1].copy(), expected[::-1])):
+        np.testing.assert_array_equal(decoder.decode_shots(rows), want)
+
+
+@pytest.mark.skipif(not hasattr(matching._sdim_native(), "LiftRows"), reason="needs native lifted matching")
+def test_uniform_lift_does_not_bypass_a_replaced_graph(monkeypatch):
+    decoder = _equal_edges(3)
+    graph = decoder._matching
+    if not hasattr(graph, "_matching_graph"):
+        pytest.skip("PyMatching uses its public method")
+
+    class Wrapped:
+        def decode_to_edges_array(self, events):
+            raise KeyboardInterrupt
+
+    data = np.array([[1, 0, 0, 0, 0, 0]], np.int64)
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_matching_graph", Wrapped())
+        with pytest.raises(KeyboardInterrupt):
+            decoder.decode_shots(data)
+
+
+@pytest.mark.skipif(not hasattr(getattr(matching._sdim_native(), "LiftRows", None), "_uniform_edges"),
+                    reason="needs native equal-weight matching")
+def test_uniform_pairs_only_take_unique_short_matchings():
+    decoder = _equal_edges(3)
+    seen = []
+    call = matching._edges_call(decoder._matching)
+
+    def record(events):
+        seen.append(tuple(events.tolist()))
+        return call(events)
+
+    # Use the native entry point to observe where it needs PyMatching.
+    lift = matching._sdim_native().LiftRows(
+        record, decoder._matchable, decoder.num_detectors, decoder.num_observables,
+        decoder._adj_start, decoder._adj_other, decoder._adj_edge, decoder._edge_u, decoder._edge_v,
+        decoder._coef_u, decoder._coef_v, decoder._inv_u, decoder._inv_v, decoder._obs, decoder.dimension)
+    lift._uniform_edges(decoder.edge_weight)
+    events = [[0], [2, 3], [0, 2, 3], [0, 1, 4, 5], [1, 2, 3], [0, 5], [1, 3], [2]]
+    rows = np.zeros((len(events), decoder.num_detectors), np.int64)
+    for k, fired in enumerate(events):
+        rows[k, fired] = 1
+    # Just one pass here. Later residuals have their own matching.
+    result = lift(rows, 1)
+    other = _equal_edges(3)
+    other.matching_passes = 1
+    np.testing.assert_array_equal(result, other._decode_blocks(rows))
+    assert seen == [(1, 2, 3), (0, 5), (1, 3), (2,)]
+
+
+@pytest.mark.skipif(not hasattr(getattr(matching._sdim_native(), "LiftRows", None), "_uniform"),
+                    reason="needs native equal-weight matching")
+@pytest.mark.parametrize("q", [3, 6, 65537, 2147483647])
+def test_larger_uniform_batches_leave_dense_rows_to_the_general_lift(q):
+    n = 32
+    u = np.r_[0, np.arange(n, dtype=np.int64)].astype(np.int64)
+    v = np.r_[-1, np.arange(1, n), -1].astype(np.int64)
+
+    def make():
+        return matching.CompiledMatchingDecoder(
+            dimension=q, num_detectors=n, num_observables=1, edge_u=u, edge_v=v,
+            edge_cu=np.ones_like(u), edge_cv=np.where(v < 0, 0, q - 1),
+            edge_obs=(np.arange(len(u)) == 0).astype(np.int64)[:, None], edge_weight=np.ones(len(u)))
+
+    decoder = make()
+    sparse = np.zeros((1000, n), np.int64)
+    sparse[::2, 0] = -1
+    sparse[::3, 7:9] = [1, -1]
+    sparse[::11, 9] = q - 1
+    decoder.decode_shots(sparse[:1])
+    lift = decoder._lift_rows[1]
+    assert lift._uniform
+    dense = np.ones_like(sparse)
+    assert lift(dense, decoder.matching_passes) is None
+    other = make()
+    for data in (sparse, dense, sparse[::-1].copy()):
+        np.testing.assert_array_equal(decoder.decode_shots(data), other._decode_blocks(data))
+
+
+@pytest.mark.parametrize("q", [3, 4, 6, 65537, 2147483646, 2147483647])
+def test_mixed_components_match_the_per_shot_reference(q):
+    # Two identical chains, only one with an observable. Cover every fired
+    # set with both equal and unequal charges, and ambiguous pairs too.
+    u = np.array([0, 0, 1, 2, 3, 3, 4, 5], np.int64)
+    v = np.array([-1, 1, 2, -1, -1, 4, 5, -1], np.int64)
+    decoder = matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=6, num_observables=1, edge_u=u, edge_v=v,
+        edge_cu=np.ones_like(u), edge_cv=np.where(v < 0, 0, q - 1),
+        edge_obs=(np.arange(len(u)) == 0).astype(np.int64)[:, None], edge_weight=np.ones(len(u)),
+        matching_passes=3)
+    for powers in (1, np.array([q - 1, 1, -2, -1, 1, q - 1], np.int64)):
+        rows = ((np.arange(64, dtype=np.int64)[:, None] >> np.arange(6)) & 1) * powers
+        expected = reference_decode(decoder, rows, 3)[0][-1]
+        np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
+        np.testing.assert_array_equal(decoder.decode_shots(np.tile(rows, (16, 1))), np.tile(expected, (16, 1)))
