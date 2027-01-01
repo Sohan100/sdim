@@ -1898,9 +1898,19 @@ if form == "calls":
         c.add_gates("N1", list(range(8)), noise_channel="f", prob=0.1)
         c.add_gates("M", list(range(8)))
         c.add_gate("DETECTOR", expr="rec[-1]")
+elif form in ("joined", "two"):       # an observable in several parts
+    c = from_stim((block + "OBSERVABLE_INCLUDE(0) rec[-1]\n") * 20, dimension=q)
+    c = c + c if form == "joined" else c
 else:
     c = from_stim(block * 40 if form == "text" else block + "REPEAT 300 {\n" + block + "}\n", dimension=q)
-p = Program(c)
+
+def make():
+    made = Program(c)
+    if form == "two":
+        made.append_circuit(c)
+    return made
+
+p = make()
 held, loaded = [], []
 
 class Look:
@@ -1925,7 +1935,7 @@ if sys.argv[4] == "later":
 first = rows(p, int(sys.argv[5]))
 assert not held, held
 assert "sdim._tasks" in sys.modules and "sdim.dem" not in loaded
-one = rows(Program(c), int(sys.argv[5]), chunk_size=500)
+one = rows(make(), int(sys.argv[5]), chunk_size=500)
 assert first[1] == one[1]
 for a, b in zip(first[0], one[0], strict=True):
     np.testing.assert_array_equal(a, b)
@@ -1937,6 +1947,7 @@ for a, b in zip(first[0], one[0], strict=True):
 @pytest.mark.parametrize("q,form,before,shots", [
     (2, "text", "first", 65536), (2, "loop", "later", 65536), (3, "text", "first", 4000), (3, "calls", "first", 20000),
     (3, "loop", "later", 20000), (6, "text", "first", 20000), (2147483647, "text", "later", 4000), (2147483646, "loop", "first", 4000),
+    (2, "joined", "first", 65536), (3, "joined", "later", 20000), (3, "two", "first", 5000), (2147483647, "two", "later", 5000),
 ])
 def test_threads_load_before_a_call_takes_its_locks(method, q, form, before, shots):
     subprocess.run([sys.executable, "-P", "-c", _FIRST_LARGE_CALL, str(q), form, method, before, str(shots)], check=True, timeout=120)

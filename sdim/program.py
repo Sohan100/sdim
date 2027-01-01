@@ -5569,14 +5569,18 @@ def _under_program(program, work, *args):
 _NUMPY = vars(np)      # has "random" once numpy.random is loaded
 
 
-def _under_program_with_threads(program, work, *args):
-    """_under_program for a call that can need the module for threads, which is loaded without the locks (see ThreadsNotLoaded)."""
+def _with_threads(program, under, *args):
+    """
+    under(*args), which takes the lock of `program`, for a call that can need the module for threads. That module is loaded without the
+    locks (see ThreadsNotLoaded). A Program that runs for another one leaves that to it, whose lock is held here.
+    """
     try:
-        return _under_program(program, work, *args)
+        return under(*args)
     except _circuit_object.ThreadsNotLoaded:
-        pass
+        if "_runs_for_another" in program.__dict__:
+            raise
     _load_first(functools.partial(_load_sdim_module, "_tasks"))
-    return _under_program(program, work, *args)
+    return under(*args)
 
 
 def _load_for(program, call: str) -> None:
@@ -6114,14 +6118,15 @@ class Program:
 
     def _run_added_up(self, method: str, shots, /, **options):
         """A sampling method for joined circuits that have an observable in common (see sdim._observable_sums)."""
-        return _under_lock(self._lock, _observable_sums.run, self, method, () if shots is None else (shots,), options)
+        return _with_threads(self, _under_lock, self._lock, _observable_sums.run, self, method, () if shots is None else (shots,), options)
 
     def _run_with_parts(self, method: str, shots, /, **options):
         """A sampling method for circuits that its usual way refuses: with an observable that several lines of a
         joined circuit add to (see sdim._observable_sums), or with observable parts (see sdim._observables)."""
         if _observable_sums.repeat(self.circuits):
             return self._run_added_up(method, shots, **options)
-        return _under_lock(self._lock, _sdim_module("_observables").run, self, method, () if shots is None else (shots,), options)
+        return _with_threads(self, _under_lock, self._lock, _sdim_module("_observables").run, self, method,
+                             () if shots is None else (shots,), options, {})
 
     def simulate(self, shots: int = 1, show_measurement: bool = False, record_tableau: bool = False, force_tableau: bool = False,
                  verbose: bool = False, show_gate: bool = False, exact: bool = False, 
@@ -6456,8 +6461,8 @@ class Program:
                     if rows:
                         return rows
                 _load_for(self, "detectors")
-            return _under_program_with_threads(self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method, reference,
-                                               rows is not False)
+            return _with_threads(self, _under_program, self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method,
+                                 reference, rows is not False)
         except ObservablePartsError:
             pass
         return self._run_with_parts("sample_detectors", shots, chunk_size=chunk_size, dtype=dtype, bit_packed=bit_packed,
@@ -6533,7 +6538,7 @@ class Program:
             def make():
                 return self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
             _load_for(self, "detectors")
-            sampler = _under_program_with_threads(self, make)
+            sampler = _with_threads(self, _under_program, self, make)
             return sampler.chunks(sampler.chunk_size)
         except ObservablePartsError:
             pass

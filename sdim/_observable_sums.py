@@ -473,11 +473,15 @@ def run(program, method: str, args: tuple, options: dict):
     view._lock = program._lock
     view.__dict__.update(fields)
     view.__dict__["circuits"] = kept[1]
+    outermost = "_runs_for_another" not in fields
+    view.__dict__["_runs_for_another"] = True
     try:
         return getattr(Program, method)(view, *args, **options)
     finally:
         learned = dict(view.__dict__)
         learned["circuits"], learned["_added_up"] = circuits, kept
+        if outermost:
+            learned.pop("_runs_for_another", None)
         for key in [key for key in fields if key not in learned]:
             del fields[key]
         fields.update(learned)

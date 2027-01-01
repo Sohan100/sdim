@@ -35,7 +35,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import _sweep
+from . import _observable_sums, _sweep
 from .circuit import Circuit, CircuitInstruction, _OperationStore, operations_of
 from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, SWEEP, SWEEP_ID, _non_clifford_gate_error, parse_pauli_product
 
@@ -288,21 +288,29 @@ def _frame_program(circuit: Lowered):
     return _Reads(circuit.circuit)
 
 
-def run(program, method: str, args: tuple, kwargs: dict):
+def run(program, method: str, args: tuple, kwargs: dict, made: dict):
     """
     A sampling method of a Program whose circuits have parts.
 
     Afterwards the program holds the reference shot as it does without parts. The Pauli products are
     read by the detector samplers. The measurement samplers leave them out, since they move no record.
+    `made` keeps the circuits for a second try, see `_with_threads` of sdim.program.
 
     Raises:
         ValueError: For `simulate`, a start that is not a computational basis state, or
             reference="phase_space" with a circuit that reads a Pauli product.
     """
-    whole = _joined(program)
+    if not made or not _observable_sums._same(program.circuits, made["state"]):
+        made["state"] = _observable_sums._state(program.circuits)
+        made["whole"] = _joined(program)
+        made.pop("plain", None)
+    whole = made["whole"]
     if method not in ("sample_detectors", "iter_detectors") and has_parts(whole, (SWEEP_ID,)):
         raise _non_clifford_gate_error(SWEEP, f"Program.{method}")
-    plain = _on(program, lowered(whole, reads=False).circuit)
+    if "plain" not in made:
+        made["plain"] = lowered(whole, reads=False).circuit
+    plain = _on(program, made["plain"])
+    plain.__dict__["_runs_for_another"] = True
     reads = any(op.gate_id == OBSERVABLE_PART_ID and "pauli" in op.params for op in whole.operations)
     if not reads or method in ("sample_measurements", "iter_measurements"):
         out = getattr(plain, method)(*args, **kwargs)
