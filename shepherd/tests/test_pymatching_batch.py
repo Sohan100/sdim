@@ -15,6 +15,7 @@ cover both.
 from __future__ import annotations
 
 import contextlib
+import gc
 import os
 import pickle
 import sys
@@ -1360,6 +1361,36 @@ def test_native_build_gives_the_python_build(q, noise, monkeypatch):
             patch.setattr(_decoders, "_sdim_native", lambda: None)
             python = CompiledMatchingDecoder(**arrays)
         assert _derived(CompiledMatchingDecoder(**arrays)) == _derived(python)
+
+
+@pytest.mark.parametrize("edges", [4, 4096, 4097, 32769])
+def test_graph_columns_keep_their_buffers(edges):
+    """Retain views of small and large graph columns after the input and result tuples are gone."""
+    make = getattr(_decoders._sdim_native(), "graph_columns", None)
+    if make is None:
+        pytest.skip("sdim._native is not available")
+
+    def views():
+        u = np.arange(edges, dtype=np.int64)
+        columns = make(u, np.full_like(u, 2147483646), np.full_like(u, -1), np.zeros_like(u),
+                       np.ones(edges), np.zeros((edges, 1), np.int64), edges + 1, 1, False, 10.0)
+        assert not columns[0] and columns[4] == edges and columns[7] == 0
+        u.fill(-1)
+        return tuple(columns[i][:] for i in (1, 2, 3, 5, 6, 8))
+
+    data, indices, starts, ids, offsets, matchable = views()
+    gc.collect()
+    assert data.dtype == np.uint8 and matchable.dtype == np.bool_
+    assert all(a.dtype == np.int64 for a in (indices, starts, ids, offsets))
+    np.testing.assert_array_equal(data, np.ones(edges, np.uint8))
+    np.testing.assert_array_equal(indices, np.arange(edges))
+    np.testing.assert_array_equal(starts, np.arange(edges + 1))
+    assert ids.shape == (0,)
+    np.testing.assert_array_equal(offsets, np.zeros(edges + 1, np.int64))
+    np.testing.assert_array_equal(matchable, np.arange(edges + 1) < edges)
+    indices[-1] = 0
+    matchable[-1] = True
+    assert indices[-1] == 0 and matchable[-1] and starts[-1] == edges
 
 
 def test_numba_columns_refuse_what_the_check_matrix_refuses():
