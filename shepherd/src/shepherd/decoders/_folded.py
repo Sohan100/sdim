@@ -1171,7 +1171,7 @@ class FoldedMatching(_Folded):
             at, left, one = union_find._take_shots(more, ptr, det, val)
             key = np.repeat(more * size, np.diff(at)) + left
             keep = ~np.isin(key, events)
-            at = np.concatenate([[0], np.cumsum(keep)])[at]
+            at = np.concatenate([[0], np.cumsum(keep, dtype=np.int64)])[at]
             found, whole, _, tied, _ = self._parts(at, left[keep], one[keep], False)
             again = np.unique(np.concatenate([whole, *(row for _, _, row, *_ in tied)]))
             wanted[more[again]] = False
