@@ -4128,6 +4128,9 @@ _RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
 _SAMPLER_LOCKS = {"under_lock", "alone_under_lock", "CompiledDemSampler._next_rows", "MagicSampler._or_go_back"}
 
 
+_CAN_PAUSE = 0x20 | 0x80 | 0x100 | 0x200      # the code flags of generators and coroutines, as in `inspect`
+
+
 def _frames_of_threads() -> dict:
     """
     {ident: frames} of all threads, from the innermost frame out, as they all are at one moment.
@@ -4198,6 +4201,19 @@ def _threads_before_a_fork(me) -> tuple:
         return [], False
 
 
+def _loads_since(me, threads) -> bool:
+    """
+    Whether another thread has begun to load such a module since the look that found these frames and no such load.
+
+    A thread that still is in the same innermost frame has the same callers, unless the frame is of a generator or coroutine,
+    which another caller can have resumed. So mostly nothing else has to be read.
+    """
+    same = {id(thread[0]) for thread in threads if not thread[0].f_code.co_flags & _CAN_PAUSE}
+    if all([id(frame) in same for ident, frame in sys._current_frames().items() if ident != me]) and not _LOADING:
+        return False
+    return _threads_before_a_fork(me)[1]
+
+
 def _before_fork() -> None:
     me = get_ident()
     if me in _FORK_FOUND:       # the second run, see below
@@ -4211,7 +4227,7 @@ def _before_fork() -> None:
             if not loads or _monotonic() > until:
                 found = _reading_frames(_locks_of_threads, threads)
                 # A thread can have begun to load a module since the first look.
-                if _monotonic() > until or not _reading_frames(_threads_before_a_fork, me)[1]:
+                if _monotonic() > until or not _reading_frames(_loads_since, me, threads):
                     break
             _let_go_on(me)          # a module that loads can need a lock of its own
             _sleep(0.0002)
@@ -4219,6 +4235,10 @@ def _before_fork() -> None:
         _FORK_UNTIL[me] = 0.0
         raise
     _FORK_FOUND[me] = found
+
+
+# Most variables of a module or frame, in which `_fork_locks_of` finds nothing.
+_WITHOUT_LOCKS = {type(None), bool, int, float, str, dict, set, type, type(sys), type(len), type(_loads_since)}
 
 
 def _locks_of_threads(threads) -> list:
@@ -4247,6 +4267,8 @@ def _locks_of_threads(threads) -> list:
             except Exception:
                 continue
             for value in values:
+                if type(value) in _WITHOUT_LOCKS:
+                    continue
                 try:
                     _fork_locks_of(value, found, False, programs)
                 except Exception:
