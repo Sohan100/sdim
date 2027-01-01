@@ -559,7 +559,8 @@ def test_many_short_calls_take_the_whole_graph(q, sparse, monkeypatch):
     assert limit > 20
     for shots in (slice(None), slice(0, 1)):        # many events, and none
         np.testing.assert_array_equal(decode(short, rows[shots]), expected[shots])
-    assert short._short_calls == 0
+    assert short._short_calls == .125
+    short._short_calls = 0
     for call in range(limit + 5):
         i = 1 + call % (len(rows) - 2)
         shots = slice(i, i + 1 + call % 2)
@@ -569,8 +570,9 @@ def test_many_short_calls_take_the_whole_graph(q, sparse, monkeypatch):
             copied = pickle.loads(pickle.dumps(short))
             assert copied._short_calls == 0 and short._short_calls == 21
     np.testing.assert_array_equal(decode(short, rows), expected)
-    with pytest.raises(ValueError):
-        short.decode_shots(rows[:1, :-1])
+    for wrong in (rows[:1, :-1], rows[0], np.array(3)):
+        with pytest.raises(ValueError):
+            short.decode_shots(wrong)
     # Without the memory for the whole graph, the decoder goes on as before.
     monkeypatch.setattr(_folded, "_SHORT_CALLS", -n)
 
