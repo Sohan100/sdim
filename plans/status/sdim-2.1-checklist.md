@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 08:57 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 09:23 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -16,7 +16,7 @@ Effort, model and review. The owner's rules of Dec 30, the same for the planner,
 - Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged.
 - Archive sessions that are done or out of date, after their work is on a branch.
 
-154 planned tasks, 85 finished, 33 built with a check, review or merge open, 20 in work, 13 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` afedc046, since 06:38 UTC on Jan 1. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
+154 planned tasks, 85 finished, 33 built with a check, review or merge open, 21 in work, 12 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` afedc046, since 06:38 UTC on Jan 1. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
 
 ## Who does what now
 
@@ -31,7 +31,7 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Loss 6, reading and building small circuits, merged | `faster-circuit-reading` bc2a98ca |
 | Free | Noiseless, error model and peak memory cells again on afedc046. The 104 cells on 1a0c91ad gave 72 won, 7 level, 25 behind | `less-memory-at-start` |
 | Codex | Loss 10, matching on the repetition code d = 9 with 100 rounds, READY on afedc046, for the merge after the one that runs | `long-repetition-matching` c0d72cb8 |
-| Codex | The table of every fast way at each q, first line of part 5b, no change to the library, timed on the base after the running merge | new branch `speedups-at-every-q` |
+| Codex | The table of every fast way at each q, first line of part 5b, no change to the library, pilot done at ten q, timed on the base after the running merge | new branch `speedups-at-every-q` |
 | Planner | First measurements with the columns of RESET, done. Without them see loss 11 | `faster-first-measurements` |
 | Planner | Loss 7, strings and single gates, done | `faster-small-strings` |
 | Planner | Piece two of the large branch, extended error models on the CPU, done | `extended-model-upgrades` |
@@ -76,7 +76,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] Merged as 637af054 on Dec 31 at 22:16 UTC. `extended-model-upgrades` 8050c223, `faster-small-strings` d45d48aa, `faster-first-measurements` c158b134 and `collector-after-interrupts` 19dbf73a. With it the tests of the Intel Mac job in several processes and a fair baseline for the speed job on AMD machines
 - [x] Merged as afedc046 on Jan 1 at 06:38 UTC. `faster-first-text-shot` 002c7a2e, `faster-circuit-reading` bc2a98ca, `array-and-xdem-repairs` 4e72442e, `one-gpu-event-key` 73037a5e and `decoders-keep-loops` e369a843, plus two small repairs of lost time. With the extension 37,140 passed, without 24,383 passed, shepherd 2,967 and 1,888 passed, no new failure, no wrong access under the address sanitizer. `simulate(1)` of a noisy text, ms before and after, d = 3 .80 and .33, d = 11 1.98 and 1.44. Command line for one shot at d = 3 98.6 and 16.8. `collect` on surface d = 3 with 20,000 rounds, matching, 1.33 s with 546 MB and .26 s with 63 MB. First measurements at d = 5 .476 and .493, the largest loss
 - [~] The next merge runs since 06:41 UTC on Jan 1, done Jan 1 to 2. `gpu-sampling-upgrades` 8657cb24, `skip-unread-parts` 8ba35cba, `label-times-charge` 01a15296, `equal-rows-in-wide-batches` 5100d257, `qudit-matching-in-loops` 5fc7e5e3 and `same-lines-after-loading` 49f58cf8, all READY, and nothing else
-- [ ] The merge after that, Jan 2 to 4. `middle-matching-graph` 119245b0, which holds `first-qudit-edges` 3c5fb29b and `first-match-above-two` 17bde72f, then `composite-error-commands` 97572e1b with `read-composite-circuits` in it, then `windows-environment-repairs` b95ae312, then `long-repetition-matching` c0d72cb8, all READY, and last `measurement-columns-first-shot` when it is READY. The pushed tips join each other without a conflict today
+- [ ] The merge after that, Jan 2 to 4. `middle-matching-graph` 119245b0, which holds `first-qudit-edges` 3c5fb29b and `first-match-above-two` 17bde72f, then `composite-error-commands` 97572e1b with `read-composite-circuits` in it, then `windows-environment-repairs` b95ae312, then `long-repetition-matching` c0d72cb8 and `prime-pattern-lines` 2e3b83d6, all READY, and last `measurement-columns-first-shot` when it is READY. The pushed tips join each other without a conflict today
 
 ## 2. Biggest losses
 
@@ -125,12 +125,12 @@ The large branch goes in as three pieces, so that the five branches on top of it
 - [ ] Its conflicts with sampling and decoding in one loop, compared with `one-loop-rehearsal` 3eb11399
 - [ ] The names `sdim.shift`, `.dem` and `.xdem` stay out of the public interface until the owner decides
 - [x] Reviewed as one merge on `reviewed-small-upgrades` b767ea18, merged, both whole suites without a failure, `quicker-circuit-read`, `integer-modulus-products`, `retry-sparse-draws`, `refresh-record-arguments`, `store-version-tests`, `mac-signal-tests`, `test-interrupt-reports`, `test-gpu-finalizer-lines`
-- [ ] On top of the large branch, after its pieces, `first-shot-long-circuits`, `first-dem-tiles`, `frame-repeat-keys`, `xdem-bounded-collisions`, `packed-record-planning`, `xdem-device-interrupt`
+- [ ] On top of the large branch, after its pieces, `first-shot-long-circuits` as `long-frame-rounds` and `first-dem-tiles` as `defer-dem-tiles`, both by Codex as soon as the running merge is in, `frame-repeat-keys`, `xdem-bounded-collisions`, `packed-record-planning`, `xdem-device-interrupt`
 
 ## 5. Structural work (early to mid January)
 
 - [x] Decoders of repeated rounds connected to `Task`, `collect` and `run_batch`, on `decoders-keep-loops`, planner, since Dec 31. Don't build on 7ce33704. Union-find at every prime q, matching at q = 2. First 1,000 shots with 100,000 rounds, seconds before, now and Stim with PyMatching, surface d = 3 matching 25.6, 1.07 and 35.9, union-find 13.2 and .93, surface d = 5 matching did not fit in memory, 3.13 and 174. On f7c5567e 96 whole runs of `collect` at q = 2, 3 and 2147483647, none slower than before in either order, no wrong result in seven review rounds. Union-find at q > 2 with p at or below .00001 was up to 2.2 times slower, repaired in e369a843, READY. Repetition code d = 3 with 100,000 rounds at q = 2147483647, p = .00001, 100,000 shots, 4 workers, 10.5 s before and .76 now, 868 MiB and 60
-- [ ] Split `native/src/frame_forward.cpp` by number type on `faster-extension-build`, planner. It takes 8 to 12 minutes to compile alone and the whole build waits for it
+- [ ] Split `native/src/frame_forward.cpp` by number type on `faster-extension-build`, free, offered to Codex, before `single-frame-shot` changes the same file. It takes 8 to 12 minutes to compile alone and the whole build waits for it
 - [ ] Folded sampling with the error rates in C++
 - [ ] Decoders leave out detectors no observable can see (part 0, Codex)
 - [ ] Review of `gpu-decoding` bb114e25, then sampling and decoding in one call on the GPU
@@ -140,7 +140,7 @@ The large branch goes in as three pieces, so that the five branches on top of it
 The owner asked for it on Dec 31. Several of the newest speedups were built against Stim and only take q = 2. The table is free to take on afedc046, matching at q > 2 is in work, the rest of the code comes after loss 11 and the split of `program.py`, all of it before the full grid of part 7.
 
 - [ ] A table of every fast way at q = 2, 3, 5, 101, 65537, 2147483647 and at 4, 6, 36 and 2147483646, first and later calls
-- [ ] One noiseless shot and the default first shot of a text at q > 2. Since afedc046 `simulate(1)` and the tableau method have it at every prime q and the command line at prime q under 128, the default `sample_measurements(1)` and the shot by columns only at q = 2
+- [ ] One noiseless shot and the default first shot of a text at q > 2. Since afedc046 `simulate(1)` and the tableau method have it at every prime q and the command line at prime q under 128, the default `sample_measurements(1)` has it at every prime q on `measurement-columns-first-shot`. Left are the shot by columns at q > 2 and the default first shot at composite q, where the pilot found over 40 times the time at q = 4 and 6, Codex after that merge
 - [ ] First measurements at q > 2, the newest step of `faster-first-measurements` takes q = 2 only
 - [~] First decode and studies of repeated rounds with matching at q > 2. Union-find has both at every prime q. Codex, the studies on `qudit-matching-in-loops`, READY, the first decode on `first-match-above-two`, `first-qudit-edges` and `middle-matching-graph`, READY
 - [~] Composite q wherever a definition exists. `from_stim` and the commands have it on `composite-error-commands`, READY. `Program.sample_detectors(method="dem")` still refuses it, Codex after the split of `program.py`. Then the ways of the two lines above
