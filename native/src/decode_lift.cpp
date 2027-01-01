@@ -24,6 +24,7 @@
 #include "cpu.hpp"
 #include "decode_rows.hpp"
 #include "numpy_out.hpp"
+#include "unread_parts.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define SDIM_LIFT_X86 1
@@ -130,7 +131,57 @@ RowEvents row_events_kernel() {
     return row_events_scalar;
 }
 
-nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable) {
+using F64In1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+template <typename T>
+bool lift_aligned(const T* p) {
+    return reinterpret_cast<uintptr_t>(p) % alignof(T) == 0;
+}
+
+// A lift asks PyMatching about whole event sets. It can omit a pass only if every
+// event is in a component that cannot move an observable or raise a lift error.
+nb::object lift_unread(BoolIn1 matchable, I64In1 u, I64In1 v, F64In1 weight, I64In1 inv_u, I64In1 inv_v, I64In2 obs) {
+    const auto m = u.shape(0);
+    const auto n = static_cast<int64_t>(matchable.shape(0));
+    if (!m || n <= 0 || n >= (int64_t{1} << 31) || v.shape(0) != m || weight.shape(0) != m || inv_u.shape(0) != m ||
+        inv_v.shape(0) != m || obs.shape(0) != m || !obs.shape(1) || !lift_aligned(u.data()) ||
+        !lift_aligned(v.data()) || !lift_aligned(weight.data()) || !lift_aligned(inv_u.data()) ||
+        !lift_aligned(inv_v.data()) || !lift_aligned(obs.data()))
+        return nb::none();
+    constexpr double maximum = 0x1p24 - 1;
+    double low = maximum, high = 0;
+    sdim_native::UnreadPartsBuilder parts(n);
+    for (size_t i = 0; i < m; ++i) {
+        const int64_t x = u.data()[i], y = v.data()[i];
+        const double w = weight.data()[i];
+        if (x < 0 || x >= n || y < -1 || y >= n || x == y || !(0 < w && w <= maximum)) return nb::none();
+        low = std::min(low, w);
+        high = std::max(high, w);
+        bool keep = !inv_u.data()[i] || (y >= 0 && !inv_v.data()[i]);
+        for (size_t j = 0; j < obs.shape(1) && !keep; ++j) keep = obs.data()[i * obs.shape(1) + j] != 0;
+        parts.add(x, y, keep);
+    }
+    // Exclude any possible zero-weight tie introduced by integer scaling.
+    if (low * maximum <= high) return nb::none();
+    auto dropped = parts.finish();
+    if (dropped.skip.empty()) return nb::none();
+    return nb::bytes(dropped.skip.data(), dropped.skip.size());
+}
+
+const uint8_t* skip_bytes(nb::handle unread, size_t nodes) {
+    if (unread.is_none()) return nullptr;
+    if (!PyBytes_CheckExact(unread.ptr()) || static_cast<size_t>(PyBytes_GET_SIZE(unread.ptr())) != nodes)
+        outside("match lift: wrong component mask");
+    return reinterpret_cast<const uint8_t*>(PyBytes_AS_STRING(unread.ptr()));
+}
+
+bool unread_only(const uint8_t* skip, const int64_t* events, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        if (!skip[events[i]]) return false;
+    return true;
+}
+
+nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable, nb::object unread) {
     const int64_t rows = static_cast<int64_t>(residuals.shape(0));
     const int64_t nd = static_cast<int64_t>(residuals.shape(1));
     const int64_t na = static_cast<int64_t>(active.shape(0));
@@ -140,6 +191,7 @@ nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable) {
     const int64_t* act = active.data();
     const uint8_t* match = reinterpret_cast<const uint8_t*>(matchable.data());
 
+    const uint8_t* skip = skip_bytes(unread, matchable.shape(0));
     static const RowEvents row_events = row_events_kernel();
     // The events of each active row, counted first so that `events` has their exact size.
     int64_t total = 0, m = 0;
@@ -166,6 +218,8 @@ nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable) {
         // At most `total - e`, which only rows changed by another thread could pass.
         const int64_t fired = row_events(r + act[i] * nd, match, nodes, events.data.get() + e, total - e);
         if (fired > 0) {
+            // A mixed row must reach PyMatching unchanged, including for tie decisions.
+            if (skip && unread_only(skip, events.data.get() + e, static_cast<size_t>(fired))) continue;
             e += fired;
             kept[k] = act[i];
             ptr[++k] = e;
@@ -413,13 +467,14 @@ class LiftRows {
   public:
     LiftRows(nb::object decode, BoolIn1 matchable, int64_t detectors, int64_t observables, I64In1 adj_start,
              I64In1 adj_other, I64In1 adj_edge, I64In1 edge_u, I64In1 edge_v, I64In1 coef_u, I64In1 coef_v, I64In1 inv_u,
-             I64In1 inv_v, I64In2 obs, int64_t d)
+             I64In1 inv_v, I64In2 obs, int64_t d, nb::object unread)
         : decode_(std::move(decode)), matchable_(matchable.data(), matchable.data() + matchable.shape(0)),
           detectors_(detectors), observables_(observables),
           graph_{adj_start, adj_other, adj_edge, edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d} {
         if (detectors < static_cast<int64_t>(matchable_.size()) || observables < 1 || d < 2 ||
             !graph_.fits(detectors, observables))
             outside("LiftRows: arrays of the wrong shape");
+        if (const auto* skip = skip_bytes(unread, matchable_.size())) skip_.assign(skip, skip + matchable_.size());
     }
 
     nb::object decode(nb::handle detections, int64_t passes) {
@@ -497,6 +552,7 @@ class LiftRows {
                 if (t < nodes && matchable_[static_cast<size_t>(t)] != 0 && work.residual[static_cast<size_t>(t)] != 0)
                     work.events.push_back(t);
             if (work.events.empty()) return true;
+            if (!skip_.empty() && unread_only(skip_.data(), work.events.data(), work.events.size())) return true;
             if (pass > 0) {
                 std::sort(work.events.begin(), work.events.end());
                 work.events.erase(std::unique(work.events.begin(), work.events.end()), work.events.end());
@@ -535,7 +591,7 @@ class LiftRows {
     }
 
     nb::object decode_;
-    std::vector<uint8_t> matchable_;
+    std::vector<uint8_t> matchable_, skip_;
     int64_t detectors_, observables_;
     LiftGraph graph_;
     sdim_native::WorkPool<Work> pool_;
@@ -551,15 +607,18 @@ void bind_decode_lift(nb::module_& m) {
                                   {0, nullptr}};
     nb::class_<LiftRows>(m, "LiftRows", nb::type_slots(slots))
         .def(nb::init<nb::object, BoolIn1, int64_t, int64_t, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1,
-                      I64In1, I64In1, I64In2, int64_t>(),
+                      I64In1, I64In1, I64In2, int64_t, nb::object>(),
              "decode"_a, "matchable"_a.noconvert(), "num_detectors"_a, "num_observables"_a, "adj_start"_a.noconvert(),
              "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
              "coef_u"_a.noconvert(), "coef_v"_a.noconvert(), "inv_u"_a.noconvert(), "inv_v"_a.noconvert(),
-             "obs"_a.noconvert(), "d"_a)
+             "obs"_a.noconvert(), "d"_a, "unread"_a = nb::none())
         .def("__call__", &LiftRows::decode, "detections"_a.none(), "passes"_a,
              "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
+    m.def("match_lift_unread", &lift_unread, "matchable"_a.noconvert(), "edge_u"_a.noconvert(),
+          "edge_v"_a.noconvert(), "weight"_a.noconvert(), "inv_u"_a.noconvert(), "inv_v"_a.noconvert(),
+          "obs"_a.noconvert(), "The lift's optional mask of components that cannot affect predictions.");
     m.def("decode_distinct_events", &distinct_events, "residuals"_a.noconvert(), "active"_a.noconvert(),
-          "matchable"_a.noconvert(),
+          "matchable"_a.noconvert(), "unread"_a = nb::none(),
           "shepherd's _distinct_events, with the same results: (kept, ptr, events, rep).");
     m.def("decode_lift_pass", &lift_pass, "residuals"_a.noconvert(), "out"_a.noconvert(), "shots"_a.noconvert(),
           "pairs"_a.noconvert(), "starts"_a.noconvert(), "adj_start"_a.noconvert(), "adj_other"_a.noconvert(),

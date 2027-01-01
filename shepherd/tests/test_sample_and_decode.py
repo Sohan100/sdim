@@ -386,6 +386,51 @@ def test_matching_with_ties(matching, threads, monkeypatch):
     check(dem, decoder, 9000, 40, threads=threads)
 
 
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_unread_clusters_are_counted(q):
+    """All four paths end at a boundary. Their clusters still contribute to the counter."""
+    errors = [ErrorMechanism(0.05, [{k: 1} if k % 6 == 5 else {k: 1, k + 1: q - 1}]) for k in range(24)]
+    dem = DetectorErrorModel(q, 24, 1, errors)
+    decoder = compiled("union_find", dem, max_cluster_cells=1)
+    made = check(dem, decoder, 3099, 1007, threads=4)
+    assert 0 < made.sparse_path_shots < made.shots and not made.predictions.any()
+    selected = check(dem, decoder, 3099, 1007, postselect=np.array([23]), threads=4)
+    assert 0 < selected.discards < made.shots
+    assert 0 < selected.sparse_path_shots <= made.sparse_path_shots
+
+
+def test_matching_unread_events(matching):
+    """A square with ties beside a path that moves no observable. Python gets every fired detector."""
+    errors = []
+    for i in range(36):
+        x, y = divmod(i, 6)
+        if x < 5:
+            errors.append(ErrorMechanism(0.06, [{i: 1, i + 6: 1, **({44: 1} if (x, y) == (3, 2) else {})}]))
+        if y < 5:
+            errors.append(ErrorMechanism(0.06, [{i: 1, i + 1: 1, **({45: 1} if x == y else {})}]))
+        if y in (0, 5):
+            errors.append(ErrorMechanism(0.06, [{i: 1, 44: 1} if y == 0 else {i: 1}]))
+    errors.extend(ErrorMechanism(0.11, [{i: 1} if i == 43 else {i: 1, i + 1: 1}]) for i in range(36, 44))
+    dem = DetectorErrorModel(2, 44, 2, errors)
+    decoder = matching(dem)
+    original = decoder._matchable.copy()
+    start, shots = 31, 5003
+    det, obs = sampler_of(dem, start).sample(shots)
+    mask = np.arange(44) == 43
+    stream = sampler_of(dem)._events
+    _, dropped, _, left, offsets, detectors, values, logical = loop.sdim_native().sample_decode(
+        stream._rows, *decoder._loop_tables(shots), start, shots, 2, 44, 2, mask, None, 4, stream._isa)
+    assert dropped == np.count_nonzero(det[:, 43]) and 0 < dropped < shots
+    assert not det[left, 43].any() and det[left, 36:].any()
+    rows, cols = np.nonzero(det[left])
+    assert np.array_equal(offsets, np.r_[0, np.cumsum(np.count_nonzero(det[left], axis=1))])
+    assert np.array_equal(detectors, cols) and np.array_equal(values, det[left[rows], cols])
+    assert np.array_equal(logical, obs[left].ravel())
+    check(dem, decoder, shots, start, threads=4)
+    assert check(dem, decoder, shots, start, postselect=mask, threads=4).discards == dropped
+    assert np.array_equal(decoder._matchable, original)
+
+
 def test_matching_leaves_out_detectors_without_an_edge(matching):
     dem = chain(2, 40)
     wider = DetectorErrorModel(2, 45, 2, [ErrorMechanism(m.probability, [{(k if k < 40 else k + 5): v for k, v in g.items()} for g in

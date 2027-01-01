@@ -23,6 +23,7 @@
 #include "decode_rows.hpp"
 #include "match_kernel.hpp"
 #include "shot_decoder.hpp"
+#include "unread_parts.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -81,6 +82,7 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     for (int64_t e = 0; e < entries; ++e)
         if (bd[e] < 0 || bd[e] >= kFarthest) return out.release();
 
+    sdim_native::UnreadPartsBuilder parts(n);
     const int64_t cols = static_cast<int64_t>(wide.shape(1));
     auto m1 = [&](int64_t x) { return wide.data()[x * cols]; };
     out->arc_start.resize(static_cast<std::size_t>(n) + 1);
@@ -89,11 +91,15 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
         // Check all boundary distances before adding those of any pair.
         if (m1(x) < 0 || m1(x) > kInf || radius.data()[x] < 0) return out.release();
         out->arc_start[x] = static_cast<int64_t>(out->arcs.size());
-        for (int64_t a = as[x]; a < as[x + 1]; ++a)
+        for (int64_t a = as[x]; a < as[x + 1]; ++a) {
+            // Each internal edge occurs in both lists. A boundary is not a shared vertex.
+            if (ao[a] < 0 || x <= ao[a]) parts.add(x, ao[a] < 0 ? -1 : ao[a], masks.data()[ae[a]] != 0);
             if (ao[a] >= 0)
                 out->arcs.push_back({static_cast<int32_t>(ao[a]), static_cast<uint32_t>(2 * wint.data()[ae[a]]),
                                      masks.data()[ae[a]]});
+        }
     }
+    out->skip = parts.finish().skip;
     out->arc_start[n] = static_cast<int64_t>(out->arcs.size());
 
     std::vector<uint64_t> label(static_cast<std::size_t>(n), 0);
@@ -209,10 +215,12 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     out->nodes.assign(static_cast<std::size_t>(n), Node{2 * kInf, 0, 0, 0, 0, 0, false});
     std::vector<std::vector<int32_t>> buckets(static_cast<std::size_t>(most / least) + 2);
     const auto wheel = static_cast<int64_t>(buckets.size());
+    sdim_native::UnreadPartsBuilder parts(n);
     int64_t waiting = 0;
     for (int64_t e = 0; e < m; ++e) {
         uint64_t mask = 0;
         for (int64_t o = 0; o < no; ++o) mask |= static_cast<uint64_t>(edge_obs.data()[e * no + o] & 1) << o;
+        parts.add(u[e], v[e], mask != 0);
         const uint32_t dist = 2 * w[e];
         if (v[e] >= 0) {
             out->arcs[start[u[e] + 1]++] = {static_cast<int32_t>(v[e]), dist, mask};
@@ -231,6 +239,8 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
         buckets[(dist / (2 * least)) % wheel].push_back(static_cast<int32_t>(u[e]));
         ++waiting;
     }
+    // PyMatching omits edges above its weight limit. Such a boundary would be spurious.
+    if (top <= 0x1p24 - 1) out->skip = parts.finish().skip;
     start.pop_back();
     const int64_t width = 2 * least;
     std::vector<int32_t> now;
@@ -299,15 +309,25 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
     for (int64_t x = 0; x < 8 * words; ++x)
         if (bytes[x] > (x < tables.n ? 1 : 0))
             throw std::invalid_argument("decode_match: keep is not 0 or 1 at each node");
-    const uint64_t* kp = keep.data();
+    const uint64_t* const full = keep.data();
+    const uint64_t* kp = full;
     nb::gil_scoped_release release;
+    // Only the solver sees the reduced row. An exact weight includes every component.
+    std::vector<uint64_t> active;
+    if (!weigh && tables.skipping()) {
+        active.assign(full, full + words);
+        auto* selected = reinterpret_cast<uint8_t*>(active.data());
+        for (int64_t x = 0; x < tables.n; ++x) selected[x] &= static_cast<uint8_t>(tables.skip[x] == 0);
+        kp = active.data();
+    }
     Matcher matcher(tables);
     std::vector<int32_t> ev(static_cast<std::size_t>(std::min(8 * words, kMaxEvents)));
     int64_t left = 0;
     for (int64_t s = 0; s < shots; ++s) {
         const uint64_t* row = src.data() + s * static_cast<int64_t>(src.shape(1));
         // Bit 0 of the eight bytes of a word at the nodes that are read.
-        auto word_at = [&](int64_t at) { return (booleans ? sdim_native::nonzero_bytes(row[at]) : row[at]) & kp[at]; };
+        auto bits_at = [&](int64_t at) { return booleans ? sdim_native::nonzero_bytes(row[at]) : row[at]; };
+        auto word_at = [&](int64_t at) { return bits_at(at) & kp[at]; };
         int64_t k = 0;
         int64_t w = 0;
         auto take = [&](int64_t at) {
@@ -324,6 +344,13 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
                 for (int64_t b = 0; b < 8; ++b) take(w + b);
         }
         for (; w < words; ++w) take(w);
+        if (kp != full && tables.n > kMaxEvents && k <= kMaxEvents) {
+            // Like the sparse and few-shot calls, apply the row limit before projection.
+            int64_t total = 0;
+            for (int64_t at = 0; at < words && total <= kMaxEvents; ++at)
+                total += std::popcount(bits_at(at) & full[at]);
+            if (total > kMaxEvents) k = total;
+        }
         uint64_t mask = 0;
         int64_t weight = kTooLarge;
         if (tables.usable && k == 0) {
@@ -340,8 +367,11 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
         for (int64_t j = 0; j < width; ++j) {
             uint64_t acc = 0;
             const int64_t end = std::min<int64_t>(8, words - 8 * j);
-            for (int64_t b = 0; b < end; ++b)
-                acc |= ((word_at(8 * j + b) * kPackMul) >> 56) << (8 * b);
+            // A tie can depend on the other events. Pack all of them for PyMatching.
+            for (int64_t b = 0; b < end; ++b) {
+                const int64_t at = 8 * j + b;
+                acc |= (((bits_at(at) & full[at]) * kPackMul) >> 56) << (8 * b);
+            }
             to[j] = acc;
         }
         if (weigh) weights.data()[s] = weight;
@@ -357,7 +387,7 @@ using U8Out2 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 constexpr int64_t kNodesPerEdge = 10, kLinksPerEdge = 200;
 
 int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 events, U8Out2 packed,
-                            I64Out2 out, I64Out1 rest) {
+                            I64Out2 out, I64Out1 rest, bool predictions) {
     const auto shots = out.shape(0);
     const auto no = out.shape(1);
     const auto width = (static_cast<std::size_t>(tables.n) + 7) / 8;
@@ -378,11 +408,12 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
     std::vector<int32_t> ev(static_cast<std::size_t>(std::min(count, kMaxEvents)));
     int64_t left = 0;
     int64_t begin = 0;
+    const bool reduce = predictions && tables.skipping();
     for (std::size_t s = 0; s < shots; ++s) {
         const int64_t end = offsets.data()[s + 1];
         if (end < begin || end > count)
             throw std::invalid_argument("decode_match_sparse: invalid offsets");
-        const int64_t k = end - begin;
+        int64_t k = end - begin;
         int64_t previous = -1;
         for (int64_t i = begin; i < end; ++i) {
             const int64_t x = events.data()[i];
@@ -390,6 +421,13 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
                 throw std::invalid_argument("decode_match_sparse: invalid event list");
             previous = x;
             if (k <= kMaxEvents) ev[i - begin] = static_cast<int32_t>(x);
+        }
+        // Validate every event, including those outside the prediction.
+        if (reduce && k <= kMaxEvents) {
+            int64_t active = 0;
+            for (int64_t i = 0; i < k; ++i)
+                if (!tables.skip[ev[i]]) ev[active++] = ev[i];
+            k = active;
         }
         uint64_t mask = 0;
         int64_t weight = 0;
@@ -401,7 +439,7 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
             auto* row = packed.data() + left * width;
             std::fill_n(row, width, uint8_t{0});
             for (int64_t i = begin; i < end; ++i) {
-                const int64_t x = k <= kMaxEvents ? ev[i - begin] : events.data()[i];
+                const int64_t x = !reduce && k <= kMaxEvents ? ev[i - begin] : events.data()[i];
                 if (x < 0 || x >= tables.n) throw std::invalid_argument("decode_match_sparse: invalid event");
                 row[x >> 3] |= static_cast<uint8_t>(1u << (x & 7));
             }
@@ -484,7 +522,7 @@ class MatchRows {
             matcher->bound();
         }
         std::optional<Matcher> matcher;
-        std::vector<int32_t> events;
+        std::vector<int32_t> events, active;
         std::vector<int64_t> left;      // the shots for PyMatching
         std::vector<uint8_t> packed;    // and their bit-packed rows
     };
@@ -494,6 +532,7 @@ class MatchRows {
     void solve(const sdim_native::DetectorRows& rows, Work& work, int64_t* predicted) const {
         work.left.clear();
         work.packed.clear();
+        const bool reduce = T != nullptr && T->skipping();
         for (int64_t s = 0; s < rows.shots; ++s, predicted += observables_) {
             work.events.clear();
             rows.read(s, [&](const auto* row, bool boolean) {
@@ -503,12 +542,21 @@ class MatchRows {
             });
             uint64_t mask = 0;
             int64_t weight = 0;
-            const auto k = static_cast<int64_t>(work.events.size());
+            // Keep the complete list for ask(), even if a retained part has a tie.
+            // The full event count still chooses between the local solver and PyMatching.
+            const bool project = reduce && static_cast<int64_t>(work.events.size()) <= most_;
+            if (project) {
+                work.active.clear();
+                for (const int32_t t : work.events)
+                    if (!T->skip[t]) work.active.push_back(t);
+            }
+            const auto& events = project ? work.active : work.events;
+            const auto k = static_cast<int64_t>(events.size());
             bool solved = k == 0;
             if (!solved && T != nullptr && k <= most_ && tries()) {
                 const int64_t nodes = more_nodes_.load(std::memory_order_relaxed), links = more_links_.load(std::memory_order_relaxed);
                 work.matcher->allow(nodes, links);
-                solved = work.matcher->solve(static_cast<int32_t>(k), work.events.data(), mask, weight);
+                solved = work.matcher->solve(static_cast<int32_t>(k), events.data(), mask, weight);
                 if ((nodes | links) != 0) {
                     const auto [node_left, link_left] = work.matcher->allowed();
                     if (node_left < nodes) more_nodes_.store(node_left, std::memory_order_relaxed);
@@ -585,6 +633,13 @@ struct MatchShots {
         const auto n = static_cast<int64_t>(matchable.size());
         if (!tables->usable || tables->n != n || detectors < n || observables < 1 || observables > 64)
             throw std::invalid_argument("MatchShots: tables that cannot be used, or sizes that do not match");
+        // Only our native attempt uses this copy. Discards and shots left to
+        // PyMatching still see the entire row drawn by sample_decode.
+        if (tables->skipping()) {
+            for (std::size_t i = 0; i < matchable.size(); ++i) {
+                if (tables->skip[i]) matchable[i] = 0;
+            }
+        }
     }
 };
 
@@ -632,6 +687,8 @@ void bind_decode_match(nb::module_& m) {
     nb::class_<MatchShots>(m, "MatchShots")
         .def(nb::init<nb::object, U8In1, int64_t, int64_t>(), "tables"_a, "matchable"_a.noconvert(), "detectors"_a, "observables"_a);
     nb::class_<MatchTables>(m, "MatchTables")
+        .def_prop_ro("has_unread", [](const MatchTables& t) { return !t.skip.empty(); })
+        .def("_allow_unread", [](MatchTables& t) { t.allow_skip.store(true, std::memory_order_relaxed); })
         .def_ro("usable", &MatchTables::usable, "Whether decode_match tries any shot with these tables.")
         .def_rw("guarded", &MatchTables::guarded, "Whether shots that PyMatching may not return from are left. Set it before the first shot.")
         .def_ro("depth", &MatchTables::depth, "The longest distance from the boundary, in mean edge weights, inf without a way there.")
@@ -653,6 +710,7 @@ void bind_decode_match(nb::module_& m) {
           "Tables of decode_match whose lists are made around the events of a shot, for the first shots.");
     m.def("decode_match_sparse", &decode_match_sparse, "tables"_a, "offsets"_a.noconvert(),
           "events"_a.noconvert(), "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(),
+          "predictions"_a = false,
           "Solve sorted event lists and pack the unresolved shots for PyMatching.");
     m.def("decode_match", &decode_match, "tables"_a, "src"_a.noconvert(), "keep"_a.noconvert(),
           "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(), "weights"_a.noconvert(), "booleans"_a = false,

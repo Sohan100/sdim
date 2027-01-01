@@ -29,6 +29,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -149,6 +150,11 @@ struct MatchTables {
     int64_t n = 0;
     bool coboundary = true;
     bool usable = false;
+    // A bounded component with no observable shift can be omitted while certifying a prediction.
+    // The decoder first checks that a distant event cannot change the weights of the whole shot.
+    std::vector<uint8_t> skip;
+    std::atomic<bool> allow_skip{false};
+    bool skipping() const { return !skip.empty() && allow_skip.load(std::memory_order_relaxed); }
     // A longer list of level 1, 2 .. levels has up to size * 4^level nodes.
     int32_t levels = 3;
     int64_t size = 48;
