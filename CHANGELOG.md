@@ -5,23 +5,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Common Changelog](https://common-changelog.org/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Changed
-
-- The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
-- The first shot without noise of a circuit that was read from a Stim text runs in one call of the C++ extension. Reading a d = 11 surface code and `Program.sample_measurements(1)` take 0.8 ms together instead of 3.7. The rows stay the same.
-- `python -m sdim sample` for one shot of a Stim text without noise takes about 20 ms instead of 115, because it no longer imports NumPy.
-- The first tableau shot of a wide text with mostly random outcomes runs by columns of the tableau. For 500 qubits and 100 layers of H, CX and M it takes 13 ms with the reading instead of 50.
-- shepherd: `Task`, `collect` and `run_batch` no longer write out the rounds of a circuit with a long `REPEAT` for `union_find` at every prime q and `pymatching` at q = 2. The ids and the predictions stay the same.
-- shepherd: the `ler` experiment and `NoiseModel.apply` keep the rounds of a memory circuit as a loop, and the decoders of a study's point share one folded error model. So a study of many rounds no longer writes them out. The operations, ids and results files stay the same.
-- shepherd: matching at q = 2 on the graph of a few rounds decodes a tie there too and no longer builds the graph of all rounds for it.
-- A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
-- `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
-- The C++ extension takes the items of an array that does not start at a multiple of their size into memory of its own, and copies them back when it fills the array. It used to read and write them where they were, which C++ does not allow.
-- The first small packed batch of an extended error model in a process takes 12 to 30 % less time, since its check of NumPy's random stream has less to draw.
-- On Windows the C++ extension follows `SDIM_OUTPUT_POOL` also when `os.environ` sets it after the extension was loaded and before the first large output, as on Linux and macOS. It used to ignore the change.
-
 ## [1.0.0] - 2024-09-19
 
 ### Added
@@ -1426,6 +1409,34 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - shepherd: the `pymatching` decoder loads PyMatching, which brings networkx, scipy and matplotlib with it, only when a shot needs one of its graphs, with sdim's native module. A new process that reads the circuit of a distance-3 surface code from Stim text, builds its error model and decodes one shot takes 0.16 s instead of 0.49. A missing PyMatching is still an ImportError when the decoder is created
 - shepherd: a long call on a new `pymatching` decoder at q = 2 makes sdim's own matching tables without PyMatching's graph, which is made only for a shot that the tables leave to it. 1,000 shots at rotated distance 51 (51 rounds, p = 0.001) take 2.1 s with the set-up instead of 3.7. At distance 101 the process holds 3.2 GB after 500 shots instead of 10.2. The predictions are the same
 - `DetectorErrorModel.read_from_file` reads a large file in blocks with the C++ extension and keeps only the arrays of the model. A file of 138 MB takes 0.24 s instead of 1.05. Models and errors are the same
+- The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
+- The first shot without noise of a circuit that was read from a Stim text runs in one call of the C++ extension. Reading a d = 11 surface code and `Program.sample_measurements(1)` take 0.8 ms together instead of 3.7. The rows stay the same.
+- `python -m sdim sample` for one shot of a Stim text without noise takes about 20 ms instead of 115, because it no longer imports NumPy.
+- The first tableau shot of a wide text with mostly random outcomes runs by columns of the tableau. For 500 qubits and 100 layers of H, CX and M it takes 13 ms with the reading instead of 50.
+- shepherd: `Task`, `collect` and `run_batch` no longer write out the rounds of a circuit with a long `REPEAT` for `union_find` at every prime q and `pymatching` at q = 2. The ids and the predictions stay the same.
+- shepherd: the `ler` experiment and `NoiseModel.apply` keep the rounds of a memory circuit as a loop, and the decoders of a study's point share one folded error model. So a study of many rounds no longer writes them out. The operations, ids and results files stay the same.
+- shepherd: matching at q = 2 on the graph of a few rounds decodes a tie there too and no longer builds the graph of all rounds for it.
+- A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
+- `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
+- The C++ extension takes the items of an array that does not start at a multiple of their size into memory of its own, and copies them back when it fills the array. It used to read and write them where they were, which C++ does not allow.
+- The first small packed batch of an extended error model in a process takes 12 to 30 % less time, since its check of NumPy's random stream has less to draw.
+- On Windows the C++ extension follows `SDIM_OUTPUT_POOL` also when `os.environ` sets it after the extension was loaded and before the first large output, as on Linux and macOS. It used to ignore the change.
+- The private GPU samplers now also draw from extended error models and can leave out the columns of `RESET` from measurement records. A seed gives the same bytes as on the CPU. Circuit records at composite q stay on the CPU.
+- shepherd: `union_find` and `pymatching` leave out the detectors that no observable can see. The predictions stay the same.
+- shepherd: `union_find` reads the prediction of a cluster from its charge where the labels of the growth allow it, and doesn't solve for a correction there. This needs a model with one observable and the C++ extension. The predictions stay the same.
+- shepherd: a worker finds equal rows in wide batches of integers by their bytes, so such rows are also decoded once at large q without a sort by each detector.
+- shepherd: studies of repeated rounds with `pymatching` at q > 2 keep the rounds as a loop for the samples and for the matching graph, as they did at q = 2. In 1,560,000 shots with 2,048 rounds all predictions agreed with those on the whole graph. If a region outgrows the short graph, the decoder first tries one that is up to eight times as long.
+- shepherd: the first decode with `pymatching` at q > 2 answers shots whose events pair up in only one shortest way without loading PyMatching. After many such calls the decoder loads its graph.
+- shepherd: `pymatching` decodes batches of repetition codes over many rounds in the order of the shots when few rows are equal. On narrow graphs with equal weights it solves up to 64 events of a shot without the whole graph.
+- `from_stim`, `read_stim` and the commands `sample`, `detect`, `m2d`, `convert` and `analyze_errors` read Clifford circuits at a composite dimension such as 6, where they used to ask for a prime. `sample_dem` reads the models that `analyze_errors` writes there. A gate that needs a prime q raises an error that names its line.
+- `sample_dem`, `detect` and `analyze_errors` write to a file beside the output and put it in place at the end, so an error or Ctrl+C leaves the old file as it was. They write directly into files that have other links, belong to somebody else or can't be replaced.
+- Reading a long circuit whose rounds are written out reuses a round that has been checked for the equal ones after it, at every q. The first detector shot of a repetition code of distance 9 with 1,000 rounds takes 0.9 ms instead of 1.2 at q = 2.
+- The first batch of 513 or more detector samples of a circuit without loops no longer loads the module for circuits from a text. 1,024 shots of a surface code of distance 5 take 0.4 ms instead of 1.2 at q = 2 and instead of 1.1 at q = 3.
+- A single detector shot draws its frame on its own. The first shot of a surface code of distance 9 with 200 rounds takes 2.4 ms instead of 9.5 at q = 2147483647, and the later ones 0.5 ms instead of 5.2. At q = 3 they also take less time.
+- The first samples of a detector error model load less code, and small batches at q > 2 are written at the width that was asked for.
+- The first shots of a circuit with T gates come from the compiled circuit at every q. At q > 2 the first shot of a compiled sampler takes 0.17 ms instead of 0.5 to 0.6.
+- shepherd: `pymatching` at q > 2 decodes shots whose errors are all equally likely without a whole matching when their events pair up in only one way. 1,000 shots of a repetition code of distance 9 with 100 rounds take 2.5 ms instead of 8.6 at q = 3 and 3.3 instead of 9.1 at q = 2147483647.
+- The C++ extension builds in less time with several jobs, since the code for frames has a file for each number type.
 
 ### Fixed
 
@@ -1570,3 +1581,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Joined circuits count observables as Stim does. If two circuits from `from_stim` both have `OBSERVABLE_INCLUDE(0)`, the joined circuit has one observable 0 with the records of both. Before, each copy brought its own observable. **Results change** if you join or repeat such circuits: `sample_detectors` and the error models return fewer observable columns, and a column is the sum of the earlier ones mod q. Circuits that you don't join give the same output as before
 - `DetectorErrorModel("error(0.125) D0")` gave an empty model with the text as its dimension. It now raises a TypeError. A number as text, such as `"3"`, is read as before. `DetectorErrorModel.read_from_file` reads a model from a file
 - shepherd: `logical_operators` of a code could refuse a valid code or give wrong operators at very large q, since sums overflowed 64 bits. This could happen for q above about 3 * 10^7 with 10,000 qudits, and for q above about 1.7 * 10^9 with three. 2.0 has this fault too
+- shepherd: `decode_shots_with_lines` of a `pymatching` decoder for repeated rounds names the same lines after it has been pickled and loaded.
+- Pattern and erasure lines of a compact error model at composite q raise a ValueError that names the dimension, also for a model without Pauli mechanisms. Such a model used to skip this check.
+- On Windows `SDIM_NO_NATIVE` and `SDIM_NATIVE_ISA` count also when `os.environ` sets them after the extension was loaded. With NumPy before 2, `decode_shots_sparse` of a `pymatching` decoder for repeated rounds raised a TypeError there for a shot with a tie.
+- The first large `sample_detectors` of a circuit that was read from a text no longer loads `sdim.dem` while the program is locked. It loads only the module for threads, before it takes the lock. 5,000 shots of a surface code of distance 5 take 1.3 ms instead of 2.2 at q = 3.
