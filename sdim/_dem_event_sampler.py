@@ -90,7 +90,8 @@ class SmallCalls:
         if rows is None:
             return None
         first = self._next
-        made = rows.sample_new(first, shots, _BYTES if bit_packed else dtype, *self._columns, bit_packed, self._isa)
+        detectors, observables = self._columns
+        made = rows.sample_new(first, shots, _BYTES if bit_packed else dtype, detectors, observables, bit_packed, self._isa)
         if made is not None:
             self._next = first + shots
         return made
@@ -117,6 +118,13 @@ class FirstRows(SmallCalls):
                 + rules.BYTE_NS * shots * bytes_)
         if work >= rules.SERIAL_NS or end * max(1, rows.blocks) > rules.MAX_PAIRS:
             return None
+        # Native-width results can go straight to fresh arrays, including across tile boundaries.
+        if not bit_packed and dtype.itemsize == least and shots * max(1, nd, no) < _SMALL_BYTES:
+            sample = getattr(rows, "sample_residues", None)
+            made = sample(first, shots, dtype, nd, no, False, self._isa) if sample is not None else None
+            if made is not None:
+                self._next = stop
+                return made
         det, warm = _backend.output_empty_warm((shots, nd), dtype)
         obs = _backend.output_empty((shots, no), dtype)
         write = _backend.write_of(bytes_, shots * bytes_) if warm else _backend.WRITE_ALL
@@ -466,11 +474,16 @@ class EventDemSampler(CompiledDemSampler):
             _check_bit_packed(self._dimension)
         if postselect is not None or return_fired:
             return self._sample_more(shots, return_fired, postselect, bit_packed)
-        if 0 < shots <= _SMALL_SHOTS and shots * (self._num_detectors >> 3 if bit_packed else self._num_detectors
-                                                  * self._dtype.itemsize) < _SMALL_BYTES:
-            result = alone_under_lock(self._lock, self._events.sample_small, shots, self._dtype, bool(bit_packed))
-            if result is not None:
-                return result
+        if 0 < shots <= _SMALL_SHOTS:
+            width = self._num_detectors
+            if bit_packed:
+                width >>= 3
+            elif self._dtype is not _BYTES:
+                width *= self._dtype.itemsize
+            if shots * width < _SMALL_BYTES:
+                result = alone_under_lock(self._lock, self._events.sample_small, shots, self._dtype, bool(bit_packed))
+                if result is not None:
+                    return result
         events = self._events
         if type(events) is FirstRows:
             result = alone_under_lock(self._lock, FirstRows.sample_alone, events, shots, _BYTES if bit_packed else self._dtype,

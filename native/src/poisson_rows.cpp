@@ -510,12 +510,14 @@ public:
                     observables, item, static_cast<Write>(write), isa, static_cast<int64_t>(det.shape(0)));
     }
 
-    // The shots first .. first + n - 1 of one tile as new arrays (detectors, observables) of `dtype`, a NumPy type of
-    // integers, or with `packed` (q = 2) of bits in uint8. None if they are not of one tile, for arrays that the pool of
-    // buffers can take, and where `sample` or its caller would raise an error.
+    // New detector and observable arrays. Ordinarily the call stays in one tile and below the
+    // buffer pool's byte threshold. For unpacked, native-width results the caller can also ask for
+    // that many values across tiles, after checking the work of every tile.
+    template <bool residues>
     nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables, bool packed,
                           const std::string& isa_text) {
-        if (first < 0 || n < 1 || n > shots_ || first % shots_ + n > shots_) {
+        if (first < 0 || n < 1 || n > (residues ? kSmallBytes - 1 : shots_) ||
+            first > INT64_MAX - shots_ - n || (!residues && first % shots_ + n > shots_)) {
             return nb::none();
         }
         const Isa isa = checked_isa(isa_text);
@@ -527,16 +529,34 @@ public:
             Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64))) {
             return nb::none();
         }
-        const int64_t item = dtype.ptr() == np.u8 ? 1 : dtype.ptr() == np.i64 ? 8 : nb::cast<int64_t>(dtype.attr("itemsize"));
+        int64_t item = from_item;
+        if constexpr (residues) {
+            if (!item) item = 1;
+            if (packed || (dtype.ptr() != (item == 1 ? np.u8 : item == 2 ? np.u16 : np.u32) &&
+                           !(item == 4 && dtype.ptr() == np.i32)))
+                return nb::none();
+        } else {
+            if (dtype.ptr() == np.u8) item = 1;
+            else if (dtype.ptr() == np.i64 || dtype.ptr() == np.u64) item = 8;
+            else if (dtype.ptr() == np.u16) item = 2;
+            else if (dtype.ptr() == np.u32 || dtype.ptr() == np.i32) item = 4;
+            else {
+                // The public sampler checks this too. A matching item size alone does not
+                // make the destination an array of native integers.
+                const auto kind = nb::cast<std::string>(dtype.attr("kind"));
+                if ((kind != "i" && kind != "u") || !nb::cast<bool>(dtype.attr("isnative"))) return nb::none();
+                item = nb::cast<int64_t>(dtype.attr("itemsize"));
+            }
+        }
         if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item || (packed && item != 1)) {
             return nb::none();
         }
         const int64_t det_columns = packed ? (detectors + 7) >> 3 : detectors;
         const int64_t obs_columns = packed ? (observables + 7) >> 3 : observables;
-        if (n * std::max(det_columns, obs_columns) * item >= kSmallBytes) {
+        if (n * std::max(det_columns, obs_columns) * (residues ? 1 : item) >= kSmallBytes) {
             return nb::none();
         }
-        if (first / shots_ >= kMaxPairs / std::max<int64_t>(n_blocks_, 1)) {
+        if ((residues ? first + n - 1 : first) / shots_ >= kMaxPairs / std::max<int64_t>(n_blocks_, 1)) {
             return nb::none();
         }
         void *det_at = nullptr, *obs_at = nullptr;
@@ -1050,8 +1070,10 @@ void bind_poisson_rows(nb::module_& m) {
         .def("draw", &EventRows::draw, "first"_a, "n"_a, "out"_a.noconvert(), "isa"_a)
         .def("sample", &EventRows::sample, "first"_a, "from"_a, "to"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
              "detectors"_a, "observables"_a, "packed"_a, "write"_a, "isa"_a)
-        .def("sample_new", &EventRows::sample_new, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a, "packed"_a,
-             "isa"_a)
+        .def("sample_new", &EventRows::sample_new<false>, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a,
+             "packed"_a, "isa"_a)
+        .def("sample_residues", &EventRows::sample_new<true>, "first"_a, "n"_a, "dtype"_a, "detectors"_a,
+             "observables"_a, "packed"_a, "isa"_a)
         .def("sparse", &EventRows::sparse, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a, "way"_a, "isa"_a)
         .def_prop_ro("blocks", &EventRows::blocks)
         .def_prop_ro("events", &EventRows::events);

@@ -772,7 +772,62 @@ def test_threads_that_write_the_plan_together(q):
         assert not wrong
 
 
-@pytest.mark.parametrize("q", [2, 3, 257])
+@pytest.mark.parametrize("q", [2, 3, 257, 65537, 2147483646, 2147483647])
+def test_residues_and_larger_arrays_share_a_stream(q):
+    if _backend._native() is None:
+        pytest.skip("needs the native sampler")
+    dem = _every_shape(q, 1)
+    sizes = (1000, 1000, 8193, 513, 1024, 2048, 2049)
+    sampler = dem.compile_sampler(79, dtype="auto")
+    want = dem.compile_sampler(79, dtype=np.int64).sample(sum(sizes))
+    got = [sampler.sample(n) for n in sizes]
+    for pieces, reference in zip(zip(*got), want):
+        np.testing.assert_array_equal(np.concatenate(pieces), reference)
+
+
+@pytest.mark.parametrize("q", [2, 3, 6, 256, 257, 65537, 2147483646, 2147483647])
+def test_fresh_rows_over_many_tiles(q):
+    if _backend._native() is None:
+        pytest.skip("needs the native sampler")
+    dem = DetectorErrorModel(q, 24, 1, [ErrorMechanism(.25, [{0: 1, 24: 1}]), ErrorMechanism(.6, [{23: 1}])])
+    sizes = [1, 2048, 2049, 2730, 2731, 3]
+    sampler = dem.compile_sampler(81, dtype="auto")
+    want = dem.compile_sampler(81, dtype=np.int64).sample(sum(sizes))
+    rows = native_rows(dem, *_backend._native().seed_stream_key(81), DEM_STREAM)[3]
+    dtype, isa = np.dtype(np.min_scalar_type(q - 1)), _backend.native_isa()
+    for n in (2049, 2730):
+        made = rows.sample_residues(1, n, dtype, 24, 1, False, isa)
+        assert made is not None
+        for part, expected in zip(made, want):
+            np.testing.assert_array_equal(part, expected[1:1 + n])
+    assert rows.sample_residues(1, 2731, dtype, 24, 1, False, isa) is None
+    got = [sampler.sample(n) for n in sizes]
+    for parts, expected in zip(zip(*got), want):
+        np.testing.assert_array_equal(np.concatenate(parts), expected)
+
+
+@pytest.mark.parametrize("q, kind", [(2, np.uint8), (3, np.uint8), (257, np.uint16),
+                                     (65537, np.int32), (2147483647, np.uint32)])
+@pytest.mark.parametrize("columns", [(64, 1), (1, 64)])
+def test_fresh_array_limits(q, kind, columns):
+    if _backend._native() is None:
+        pytest.skip("needs the native sampler")
+    dem = DetectorErrorModel(q, *columns, [ErrorMechanism(.01, [{0: 1, 64: 1}])])
+    isa, dtype = _backend.native_isa(), np.dtype(kind)
+    shots, rows = native_rows(dem, *_backend._native().seed_stream_key(5), DEM_STREAM)[2:4]
+    assert shots == 1024
+    # A partial tile, then part of the next, just below 64 Ki values.
+    want = EventStream(dem, 5, plan=build_plan(dem)).sample(1026, np.int64)
+    made = rows.sample_residues(3, 1023, dtype, *columns, False, isa)
+    for x, y in zip(made, want):
+        assert x.dtype == dtype and x.flags.owndata and np.array_equal(x, y[3:])
+    assert rows.sample_residues(3, 1024, dtype, *columns, False, isa) is None
+    # Even a one-block stream can exhaust the signed range before its last pair.
+    for sample in (rows.sample_new, rows.sample_residues):
+        assert sample((1 << 63) - 1, 1, dtype, *columns, False, isa) is None
+
+
+@pytest.mark.parametrize("q", [2, 3, 257, 65537, 2147483646, 2147483647])
 def test_the_call_that_makes_its_arrays(q):
     if _backend._native() is None:
         pytest.skip("a call of the extension")
@@ -794,6 +849,23 @@ def test_the_call_that_makes_its_arrays(q):
             assert x.dtype == np.uint8 and np.array_equal(x, np.packbits(y[3:12], axis=1, bitorder="little"))
     else:
         assert bits is None
+    dtype = np.dtype(np.uint8 if q <= 256 else np.uint16 if q <= 65536 else np.uint32)
+    n = 65535 // max(columns)
+    both = EventStream(dem, 5, plan=build_plan(dem)).sample(shots + n, np.int64)
+    for first in (0, 1, shots - 1, shots):
+        made = rows.sample_residues(first, n, dtype, *columns, False, isa)
+        for x, y in zip(made, both):
+            assert x.dtype == dtype and np.array_equal(x, y[first:first + n])
+    for first in (-1, (1 << 63) - 1):
+        assert rows.sample_residues(first, shots, dtype, *columns, False, isa) is None
+    assert rows.sample_residues(0, n + 1, dtype, *columns, False, isa) is None
+    assert rows.sample_residues(0, n, dtype, *columns, True, isa) is None
+    assert rows.sample_residues(0, shots, np.dtype(np.int64), *columns, False, isa) is None
+    for invalid in (np.dtype(np.float32), np.dtype(np.uint32).newbyteorder("S")):
+        assert rows.sample_residues(0, 1, invalid, *columns, False, isa) is None
+        assert rows.sample_new(0, 1, invalid, *columns, False, isa) is None
+    if dtype.itemsize > 1:
+        assert rows.sample_residues(0, shots, dtype.newbyteorder("S"), *columns, False, isa) is None
     # Arrays that the pool of buffers can take are for the other call.
     n = 65536 // (8 * columns[0])
     assert rows.sample_new(0, n, np.dtype(np.int64), *columns, False, isa) is not None
