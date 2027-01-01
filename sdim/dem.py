@@ -8180,7 +8180,9 @@ def _kept_model(circuit: Circuit, store, merge: bool, unread) -> DetectorErrorMo
 def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel | None:
     """Walk alike rounds once and keep them for the first reader of the lines, or leave the circuit to _compile."""
     n, d = circuit.num_qudits, circuit.dimension
-    if type(n) is not int or type(d) is not int or _backend._native() is None:
+    # An unread text runs as its object, which needs no stores.
+    native = _backend._native() if unread is None else _backend._native_for_text()
+    if type(n) is not int or type(d) is not int or native is None:
         return None
     if not 2 <= d < 2 ** 31 or not _is_prime_dimension(d):
         return None

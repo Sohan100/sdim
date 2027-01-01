@@ -256,7 +256,7 @@ def test_matches_gate_loop_at_large_dimension(always_compile, d, mode):
 @pytest.mark.parametrize("on_object", [False, True])
 def test_memory_circuit_matches_gate_loop(d, on_object, monkeypatch):
     if not on_object:
-        monkeypatch.setattr("sdim._circuit_core.tableau_shot", lambda *_: None)
+        monkeypatch.setattr("sdim._object_shot.tableau_shot", lambda *_: None)
     # Large enough for the compiled loop without lowering its thresholds.
     circuit = memory_circuit(d, 25, 6)
     for mode in (dict(shots=1), dict(shots=20, raw_detector_output=True),

@@ -1750,7 +1750,7 @@ std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, i
         } else if (k.shape == CoreShape::product) {
             nb::list words = made_or_throw<nb::list>(PyList_New(0));
             for (size_t i = 0; i < count; ++i) words.append(w[i]);
-            params = nb::module_::import_("sdim._circuit_core").attr("_params_of")(k.gate, static_cast<int>(k.shape), words, "", 0.0, 0, "", d);
+            params = nb::module_::import_("sdim._circuit_object").attr("circuit_core")().attr("_params_of")(k.gate, static_cast<int>(k.shape), words, "", 0.0, 0, "", d);
         } else {
             params = made_or_throw<nb::dict>(PyDict_New());
             if (k.shape == CoreShape::three) params["qudits"] = nb::make_tuple(0, 1, 2);

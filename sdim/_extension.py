@@ -20,6 +20,8 @@ _MAX_TRIES = 16
 
 # The extension, None before it has been loaded, False when it is missing or all tries have failed.
 _module = None
+# The extension once `loaded` has given it to a call. From then on SDIM_NO_NATIVE changes nothing.
+_used = None
 _tries = _asked = 0
 # Why there is none.
 error = None
@@ -45,9 +47,19 @@ def absent() -> bool:
         return False
 
 
+def loaded():
+    """`load()` for a call that has little time: None if the extension isn't there yet or SDIM_NO_NATIVE has to be read."""
+    global _used
+    if _used is None and _module and not _module.variable_is_set("SDIM_NO_NATIVE"):
+        _used = _module
+    return _used
+
+
 def load():
     """`sdim._native`, False if it is not to be asked for again, or None if a later call can get it."""
     global _module, _tries, _asked, error
+    if _used is not None:
+        return _used
     if switched_off():
         error = "SDIM_NO_NATIVE is set"
         return False

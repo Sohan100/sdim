@@ -22,6 +22,7 @@
 #include "numpy_out.hpp"
 #include "scratch_lease.hpp"
 #include "signal_watch.hpp"
+#include "text_shot.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/pair.h>
@@ -1815,14 +1816,15 @@ SDIM_HOT nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed, 
 // than a small shot does.
 enum ShotName { kCircuits, kInitial, kNoise, kOperations, kColumns, kColumnsOdd, kInstructions, kQudits, kDimension, kItems, kShot,
                 kRecords, kPendingReference, kTableau, kResults, kLazyTableau, kReferenceRecords, kExpr, kFlatOperations, kChoice,
-                kRandbelow, kGetrandbits, kDict, kRng, kSetstate, kShotNames };
+                kRandbelow, kGetrandbits, kDict, kRng, kSetstate, kUnread, kClosed, kReaders, kDerived, kLeftOut, kShotArrays, kWantsForms,
+                kNoiselessRecords, kShotNames };
 using ShotNames = PyObject* const*;
 
 // One of the names from kFlatOperations on, also for the calls without `names`.
 SDIM_HOT PyObject* shot_name(ShotName which, ShotNames names) {
     if (names) return names[which];
     static const char* const text[] = {"flat_operations", "choice", "_randbelow", "getrandbits", "__dict__", "rng", "__setstate__"};
-    static PyObject* made[kShotNames - kFlatOperations] = {};
+    static PyObject* made[std::size(text)] = {};
     PyObject*& name = made[which - kFlatOperations];
     if (!name && !(name = PyUnicode_InternFromString(text[which - kFlatOperations]))) throw nb::python_error();
     return name;
@@ -1939,11 +1941,11 @@ SDIM_HOT bool plain_copies(nb::handle cls, nb::dict registry, nb::handle expecte
     return !found && attributes_are(expected) && !PyObject_HasAttr(cls.ptr(), shot_name(kSetstate, names));
 }
 
-// What program_state and program_shot compare with, sdim.program._ONE_CALL.
+// What program_state, program_shot and program_records compare with, sdim.program._ONE_CALL and _ONE_SIMULATE.
 struct KnownParts {
     PyObject* const* items;
     SDIM_HOT explicit KnownParts(PyObject* known) {
-        if (!PyTuple_CheckExact(known) || PyTuple_GET_SIZE(known) != 14) throw nb::value_error("the 14 things to compare with are needed");
+        if (!PyTuple_CheckExact(known) || PyTuple_GET_SIZE(known) != 15) throw nb::value_error("the 15 things to compare with are needed");
         items = &PyTuple_GET_ITEM(known, 0);
         if (!PyTuple_CheckExact(items[10]) || PyTuple_GET_SIZE(items[10]) != kShotNames) throw nb::value_error("the names are needed");
     }
@@ -2016,100 +2018,208 @@ SDIM_HOT PyObject* program_state(PyObject*, PyObject* const* args, Py_ssize_t co
     return state.release().ptr();
 }
 
+SDIM_HOT nb::object attribute_of(PyObject* of, PyObject* key) {
+    nb::object found = nb::steal(PyObject_GetAttr(of, key));
+    if (!found.is_valid()) throw nb::python_error();
+    return found;
+}
+
+// The text of a circuit that has only been read as an object, and has no noise, for a program that starts from n qudits of dimension
+// d. `fields` and `store` are what plain_circuit has found. Null core for any other circuit.
+SDIM_HOT UnreadText noiseless_text(const nb::object& fields, const nb::object& store, const KnownParts& known, I64 n, I64 d) {
+    const ShotNames names = known.names();
+    if (!fields.is_valid() || !store.is_valid() || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != known.items[14]) return {};
+    const nb::object unread = attribute_of(store.ptr(), names[kUnread]);
+    if (unread.is_none() || attribute_of(store.ptr(), names[kClosed]).ptr() != Py_False) return {};
+    I64 readers = 0, own_n = 0, own_d = 0;
+    if (!instruction_int64(attribute_of(store.ptr(), names[kReaders]).ptr(), readers) || readers) return {};
+    PyObject *const n_object = dict_entry(fields.ptr(), names[kQudits]), *const d_object = dict_entry(fields.ptr(), names[kDimension]);
+    if (!n_object || !d_object || !instruction_int64(n_object, own_n) || !instruction_int64(d_object, own_d) || own_n != n || own_d != d)
+        return {};
+    UnreadText text = unread_text(unread.ptr());
+    if (!text.core || text.core->qudits() != n || text.core->dimension() != d || !without_noise(*text.core)) return {};
+    return text;
+}
+
+// The program of program_shot and program_records, checked as far as the two have it in common: its one circuit, and the default
+// tableau that it starts from.
+struct OneProgram {
+    const KnownParts known;
+    const ShotNames names;
+    PyObject *circuit = nullptr, *noisy = nullptr;
+    nb::object n_object, d_object;
+    I64 n = 0, d = 0;
+
+    SDIM_HOT explicit OneProgram(PyObject* with) : known(with), names(known.names()) {}
+    SDIM_HOT bool read(PyObject* state) {
+        if (!PyDict_CheckExact(state)) return false;
+        PyObject *const listed = dict_entry(state, names[kCircuits]), *const start = dict_entry(state, names[kInitial]);
+        noisy = dict_entry(state, names[kNoise]);
+        if (!listed || !PyList_CheckExact(listed) || PyList_GET_SIZE(listed) != 1 || !start || (noisy != Py_True && noisy != Py_False)
+            || reinterpret_cast<PyObject*>(Py_TYPE(start)) != known.items[1])
+            return false;
+        circuit = PyList_GET_ITEM(listed, 0);
+        n_object = attribute_of(start, names[kQudits]);
+        d_object = attribute_of(start, names[kDimension]);
+        return instruction_int64(n_object.ptr(), n) && instruction_int64(d_object.ptr(), d) && n >= 1;
+    }
+    // The instruction set of sdim._backend.native_isa, which reads the variable at its first call and says what is wrong with it.
+    // False where that function has to be asked.
+    SDIM_HOT bool instructions(std::string& isa) const {
+        PyObject* const backend = known.items[5];
+        const nb::object chosen = attribute_of(backend, names[kInstructions]);
+        if (PyUnicode_CheckExact(chosen.ptr())) {
+            const char* const text = PyUnicode_AsUTF8(chosen.ptr());
+            if (!text) throw nb::python_error();
+            isa = text;
+            return true;
+        }
+        const char* const asked = std::getenv("SDIM_NATIVE_ISA");
+        if (!chosen.is_none() || (asked && *asked)) return false;
+        isa = isa_name(best_isa());
+        const nb::object found = nb::steal(PyUnicode_FromStringAndSize(isa.data(), static_cast<Py_ssize_t>(isa.size())));
+        if (!found.is_valid() || PyObject_SetAttr(backend, names[kInstructions], found.ptr()) < 0) throw nb::python_error();
+        return true;
+    }
+    // The getrandbits of the generator that random.choice draws from, or None unless all of it is Python's own. The tableau that
+    // the shot starts from must be one that is copied in the plain way.
+    SDIM_HOT nb::object generator() const {
+        const nb::tuple copies = nb::borrow<nb::tuple>(known.items[7]), draws = nb::borrow<nb::tuple>(known.items[8]);
+        if (nb::len(copies) != 3 || nb::len(draws) != 3 || !PyDict_Check(nb::handle(copies[1]).ptr())
+            || !PyTuple_CheckExact(nb::handle(draws[2]).ptr()))
+            throw nb::value_error("the arguments of the two checks are needed");
+        if (!plain_copies(copies[0], nb::borrow<nb::dict>(copies[1]), copies[2], names)) return nb::none();
+        return stock_getrandbits(draws[0], draws[1], nb::borrow<nb::tuple>(draws[2]), names);
+    }
+};
+
+// The two objects that a program keeps of a shot, a LazyTableau and a _FlatShotRecords. They are made before anything is drawn.
+struct KeptObjects {
+    nb::object lazy, kept;
+    SDIM_HOT explicit KeptObjects(const OneProgram& of) : lazy(new_object(of.known.items[2])), kept(new_object(of.known.items[3])) {
+        const ShotNames names = of.names;
+        set_attribute(lazy, names[kQudits], of.n_object.ptr());
+        set_attribute(lazy, names[kDimension], of.d_object.ptr());
+        set_attribute(lazy, names[kItems], Py_None);
+        set_attribute(lazy, names[kShot], Py_None);
+        set_attribute(kept, names[kQudits], of.n_object.ptr());
+    }
+    // As Program._keep_shot. The first is the only name that can be new, so only that one can need memory.
+    SDIM_HOT void keep(PyObject* state, ShotNames names, const nb::object& records) const {
+        set_attribute(lazy, names[kRecords], records.ptr());
+        set_attribute(kept, names[kRecords], records.ptr());
+        PyObject* const left[][2] = {{names[kLazyTableau], lazy.ptr()}, {names[kPendingReference], Py_None}, {names[kTableau], Py_None},
+                                     {names[kResults], Py_None}, {names[kReferenceRecords], kept.ptr()}};
+        for (const auto& [key, value] : left)
+            if (PyDict_SetItem(state, key, value) < 0) throw nb::python_error();
+    }
+};
+
 // program_shot(state, known): the outcomes of a shot of sdim.program.Program._flat_shot as an array of shape (1, count), for the
-// usual program in one call from Python. The circuit is in arrays (see plain_circuit) or a ready object, the tableau the default one and the
-// generator that of `random`. `state` is the program's __dict__, which keeps the shot. None, with nothing drawn or changed, where
-// a check says no.
+// usual program in one call from Python. The circuit is in arrays (see plain_circuit) or has only been read from a text, the
+// tableau the default one and the generator that of `random`. `state` is the program's __dict__, which keeps the shot. None, with
+// nothing drawn or changed, where a check says no.
 SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t count) {
     if (count != 2) throw nb::type_error("program_shot(state, known)");
-    if (!PyDict_CheckExact(args[0])) Py_RETURN_NONE;
-    const nb::handle state = args[0];
-    const KnownParts known(args[1]);
-    const ShotNames names = known.names();
-    PyObject *const start_class = known.items[1], *const runner = known.items[4], *const backend = known.items[5];
-    const auto attribute = [](PyObject* of, PyObject* key) {
-        nb::object found = nb::steal(PyObject_GetAttr(of, key));
-        if (!found.is_valid()) throw nb::python_error();
-        return found;
-    };
-    PyObject* const listed = dict_entry(state.ptr(), names[kCircuits]);
-    PyObject* const start = dict_entry(state.ptr(), names[kInitial]);
-    PyObject* const noisy = dict_entry(state.ptr(), names[kNoise]);
-    if (!listed || !PyList_CheckExact(listed) || PyList_GET_SIZE(listed) != 1 || !start || (noisy != Py_True && noisy != Py_False)
-        || reinterpret_cast<PyObject*>(Py_TYPE(start)) != start_class)
-        Py_RETURN_NONE;
-    nb::object fields, store;
-    PyObject* const circuit = PyList_GET_ITEM(listed, 0);
-    // A circuit without rows has only been read as an object, which has to be ready for the shot.
-    const bool plain = plain_circuit(circuit, known, fields, store);
-    if (!plain && (reinterpret_cast<PyObject*>(Py_TYPE(circuit)) != known.items[0] || !store.is_valid() || !store_class
-                   || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class || store_slot(store.ptr(), store_slots.rows)))
-        Py_RETURN_NONE;
-    const nb::object derived = nb::borrow(store_slot(store.ptr(), store_slots.derived));
-    if (plain && (!derived.is_valid() || !PyDict_CheckExact(derived.ptr()))) Py_RETURN_NONE;
-    // Whoever holds the lock of the store may be in the middle of an edit, and the usual way waits for the end of it.
-    I64 readers = 0;
-    PyObject* const counted = store_slot(store.ptr(), store_slots.readers);
-    if (!counted || !instruction_int64(counted, readers) || readers) Py_RETURN_NONE;
-    // A circuit with noise gates runs another way. Asked before the checks below, which take a tenth of a small shot. The
-    // reading of the operations looks at every row, so that a long circuit is not gone through twice here.
-    if (plain && noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
-    const nb::object n_object = attribute(start, names[kQudits]), d_object = attribute(start, names[kDimension]);
-    I64 n = 0, d = 0, least = 0;
-    if (!instruction_int64(n_object.ptr(), n) || !instruction_int64(d_object.ptr(), d) || n < 1
-        || !instruction_int64(attribute(runner, names[d == 2 ? kColumns : kColumnsOdd]).ptr(), least) || n < least)
-        Py_RETURN_NONE;
-    const nb::object core = plain ? nb::object() : d == 2 ? ready_columns(circuit, n) : nb::object();
-    if (!plain && !core.is_valid()) Py_RETURN_NONE;
-    if (!attributes_are(known.items[6])) Py_RETURN_NONE;
-    // The instruction set of sdim._backend.native_isa, which reads the variable at its first call and says what is wrong with it.
-    std::string isa;
-    const nb::object chosen = attribute(backend, names[kInstructions]);
-    if (PyUnicode_CheckExact(chosen.ptr())) {
-        const char* const text = PyUnicode_AsUTF8(chosen.ptr());
-        if (!text) throw nb::python_error();
-        isa = text;
+    OneProgram program(args[1]);
+    if (!program.read(args[0])) Py_RETURN_NONE;
+    const KnownParts& known = program.known;
+    const ShotNames names = program.names;
+    const I64 n = program.n, d = program.d;
+    nb::object fields, store, derived, needed = nb::borrow(known.items[9]);
+    UnreadText text;
+    bool first = false, in_arrays = plain_circuit(program.circuit, known, fields, store);
+    if (!in_arrays) {
+        text = noiseless_text(fields, store, known, n, d);
+        if (!text.core) Py_RETURN_NONE;
+        first = !dict_entry(text.known.ptr(), names[kLeftOut]);
+        if (!first && d != 2) {
+            // The second shot looks at whether the arrays are worth it (_keeps_shot_arrays of sdim._object_shot).
+            PyObject* const kept = dict_entry(text.known.ptr(), names[kShotArrays]);
+            if (!kept) Py_RETURN_NONE;
+            if (kept == Py_True) {
+                const nb::object own = attribute_of(text.read.ptr(), names[kDict]);
+                PyObject* const pair = PyDict_Check(own.ptr()) ? dict_entry(own.ptr(), names[kShotArrays]) : nullptr;
+                if (!pair || !PyTuple_CheckExact(pair) || PyTuple_GET_SIZE(pair) != 2) Py_RETURN_NONE;
+                store = nb::borrow(PyTuple_GET_ITEM(pair, 0));
+                needed = nb::borrow(PyTuple_GET_ITEM(pair, 1));
+                derived = attribute_of(store.ptr(), names[kDerived]);
+                in_arrays = true;
+            }
+        }
     } else {
-        const char* const asked = std::getenv("SDIM_NATIVE_ISA");
-        if (!chosen.is_none() || (asked && *asked)) Py_RETURN_NONE;
-        const std::string_view best = isa_name(best_isa());
-        const nb::object found = nb::steal(PyUnicode_FromStringAndSize(best.data(), static_cast<Py_ssize_t>(best.size())));
-        if (!found.is_valid() || PyObject_SetAttr(backend, names[kInstructions], found.ptr()) < 0) throw nb::python_error();
+        derived = nb::borrow(store_slot(store.ptr(), store_slots.derived));
+        // Whoever holds the lock of the store may be in the middle of an edit, and the usual way waits for the end of it.
+        I64 readers = 0;
+        if (!instruction_int64(store_slot(store.ptr(), store_slots.readers), readers) || readers) Py_RETURN_NONE;
     }
-    const nb::tuple copies = nb::borrow<nb::tuple>(known.items[7]), draws = nb::borrow<nb::tuple>(known.items[8]);
-    if (nb::len(copies) != 3 || nb::len(draws) != 3 || !PyDict_Check(nb::handle(copies[1]).ptr()) || !PyTuple_CheckExact(nb::handle(draws[2]).ptr()))
-        throw nb::value_error("the arguments of the two checks are needed");
-    if (!plain_copies(copies[0], nb::borrow<nb::dict>(copies[1]), copies[2], names)) Py_RETURN_NONE;
-    const nb::object bits = stock_getrandbits(draws[0], draws[1], nb::borrow<nb::tuple>(draws[2]), names);
+    const bool noise_on = program.noisy == Py_True;
+    if (in_arrays) {
+        I64 least = 0;
+        if (!derived.is_valid() || !PyDict_CheckExact(derived.ptr())) Py_RETURN_NONE;
+        // A circuit with noise gates runs another way. Asked before the checks below, which take a tenth of a small shot. The
+        // reading of the operations looks at every row, so that a long circuit is not gone through twice here.
+        if (noise_on && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
+        if (!instruction_int64(attribute_of(known.items[4], names[d == 2 ? kColumns : kColumnsOdd]).ptr(), least) || n < least) Py_RETURN_NONE;
+    }
+    std::string isa;
+    if (!attributes_are(known.items[6]) || !program.instructions(isa)) Py_RETURN_NONE;
+    const nb::object bits = program.generator();
     if (bits.is_none()) Py_RETURN_NONE;
-    // The two objects that the program keeps, a LazyTableau and a _FlatShotRecords, before anything is drawn.
-    const nb::object lazy = new_object(known.items[2]), kept = new_object(known.items[3]);
-    set_attribute(lazy, names[kQudits], n_object.ptr());
-    set_attribute(lazy, names[kDimension], d_object.ptr());
-    set_attribute(lazy, names[kItems], Py_None);
-    set_attribute(lazy, names[kShot], Py_None);
-    set_attribute(kept, names[kQudits], n_object.ptr());
+    const KeptObjects made(program);
     nb::object row, records;
-    if (plain) {
-        std::optional<FlatRecords> ran = store_shot(store, derived, n, d, known.items[9], noisy == Py_True, bits, isa, names);
+    if (in_arrays) {
+        std::optional<FlatRecords> ran = store_shot(store, derived, n, d, needed, noise_on, bits, isa, names);
         if (!ran) Py_RETURN_NONE;
         row = row_of(ran->values);
         records = nb::cast(std::move(*ran), nb::rv_policy::move);
     } else {
         Isa kind = best_isa();
-        if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) Py_RETURN_NONE;
-        records = columns_shot(core, kind, bits);
-        if (!records.is_valid()) Py_RETURN_NONE;
-        row = row_of(nb::cast<const CoreRecords&>(records).values);
+        if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
+        CoreRecords ran;
+        ran.core = text.core;
+        if (!text_shot(text.object, first, kind, bits.ptr(), ran)) Py_RETURN_NONE;
+        if (first) set_entry(text.known, names[kLeftOut], nb::int_(ran.left_out).ptr());
+        row = row_of(ran.values);
+        records = nb::cast(std::move(ran), nb::rv_policy::move);
     }
-    set_attribute(lazy, names[kRecords], records.ptr());
-    set_attribute(kept, names[kRecords], records.ptr());
-    // As Program._keep_shot. The first is the only name that can be new, so only that one can need memory.
-    PyObject* const left[][2] = {{names[kLazyTableau], lazy.ptr()}, {names[kPendingReference], Py_None}, {names[kTableau], Py_None},
-                                 {names[kResults], Py_None}, {names[kReferenceRecords], kept.ptr()}};
-    for (const auto& [key, value] : left)
-        if (PyDict_SetItem(state.ptr(), key, value) < 0) throw nb::python_error();
+    made.keep(args[0], names, records);
     return row.release().ptr();
+}
+
+// program_records(state, known): the records of the shot of sdim.program.Program._symbol_shot for a program of one circuit that has
+// only been read from a text and has no noise, which the program then keeps. The seed that was drawn where the object can't run it,
+// for the tableau to go on with. None, with nothing drawn or changed, where a check says no.
+SDIM_HOT PyObject* program_records(PyObject*, PyObject* const* args, Py_ssize_t count) {
+    if (count != 2) throw nb::type_error("program_records(state, known)");
+    OneProgram program(args[1]);
+    if (!program.read(args[0])) Py_RETURN_NONE;
+    const ShotNames names = program.names;
+    nb::object fields, store;
+    if (plain_circuit(program.circuit, program.known, fields, store)) Py_RETURN_NONE;
+    const UnreadText text = noiseless_text(fields, store, program.known, program.n, program.d);
+    std::string isa;
+    if (!text.core || !attributes_are(program.known.items[6]) || !program.instructions(isa)) Py_RETURN_NONE;
+    // After a few shots the object asks for the forms that serve the later ones (held_core of sdim._circuit_object).
+    PyObject* const asked[] = {text.object.ptr()};
+    const nb::object wanted = nb::steal(PyObject_VectorcallMethod(names[kWantsForms], asked, 1, nullptr));
+    if (!wanted.is_valid()) throw nb::python_error();
+    const int wants = PyObject_IsTrue(wanted.ptr());
+    if (wants < 0) throw nb::python_error();
+    if (wants || program.generator().is_none()) Py_RETURN_NONE;
+    const nb::object bits = attribute_of(nb::handle(nb::borrow<nb::tuple>(program.known.items[8])[0]).ptr(), names[kGetrandbits]);
+    const nb::object name = nb::steal(PyUnicode_FromStringAndSize(isa.data(), static_cast<Py_ssize_t>(isa.size())));
+    const nb::object width = nb::steal(PyLong_FromLong(64));
+    if (!name.is_valid() || !width.is_valid()) throw nb::python_error();
+    const KeptObjects made(program);
+    nb::object seed = nb::steal(PyObject_CallOneArg(bits.ptr(), width.ptr()));
+    if (!seed.is_valid()) throw nb::python_error();
+    PyObject* const shot[] = {text.object.ptr(), seed.ptr(), name.ptr()};
+    nb::object records = nb::steal(PyObject_VectorcallMethod(names[kNoiselessRecords], shot, 3, nullptr));
+    if (!records.is_valid()) throw nb::python_error();
+    if (records.is_none()) return seed.release().ptr();
+    made.keep(args[0], names, records);
+    return records.release().ptr();
 }
 
 // variable_is_set(name): whether the environment has a variable that is not empty, without what os.environ.get costs at its first use.
@@ -2128,6 +2238,7 @@ PyMethodDef program_methods[] = {
     {"program_state", (PyCFunction)(void (*)(void))guarded<program_state>, METH_FASTCALL, nullptr},
     {"variable_is_set", (PyCFunction)(void (*)(void))guarded<variable_is_set>, METH_FASTCALL, nullptr},
     {"program_shot", (PyCFunction)(void (*)(void))guarded<program_shot>, METH_FASTCALL, nullptr},
+    {"program_records", (PyCFunction)(void (*)(void))guarded<program_records>, METH_FASTCALL, nullptr},
     {nullptr, nullptr, 0, nullptr},
 };
 

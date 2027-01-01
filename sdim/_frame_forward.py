@@ -24,6 +24,8 @@ import numpy as np
 
 from . import _backend, _streams
 from ._arrays import same_array
+from . import _circuit_object
+from ._circuit_object import circuit_core as _circuit_core
 from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._locks import alone_under_lock, under_lock
@@ -1061,9 +1063,7 @@ class FixedFrame(PendingFrame):
         if self.initial is not None:
             return None
         if "_fixed_records" not in kept:
-            from ._circuit_core import composite_reference
-
-            kept["_fixed_records"] = composite_reference(self.plan.circuit())
+            kept["_fixed_records"] = _circuit_core().composite_reference(self.plan.circuit())
         return kept["_fixed_records"]
 
     def default_tableau(self):
@@ -1258,12 +1258,6 @@ def _small_calls():
     return calls
 
 
-@lru_cache(maxsize=1)
-def _circuit_core():
-    from . import _circuit_core as module
-    return module
-
-
 def takes_few(store) -> bool:
     """
     Whether few_detectors of _circuit_core is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
@@ -1293,11 +1287,15 @@ def _finish_object(state, made):
     return det, obs
 
 
+LOAD_CORE = object()
+
+
 def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = False):
     """
     The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, None for a call that
     `frame_sampler` has to look at, or False if that would refuse the circuits. The caller holds the lock of the program.
     With `more` there are more shots, up to `sdim.program._MORE_SHOTS`. They need a plan from an earlier call, see is_small.
+    It gives LOAD_CORE, with nothing done, for a circuit that needs sdim._circuit_core before it is loaded.
     It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
@@ -1316,6 +1314,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     circuits = program.circuits
     if len(circuits) != 1 or (circuit := circuits[0]).dimension != q:
         return None
+    if (_circuit_object._loaded_core is None and type(store := operations_of(circuit)) is _OperationStore
+            and (store.unread is not None or store.folded)):
+        return LOAD_CORE
     given, dtype = dtype, _sample_dtype(dtype, q)
     # The conversion can run code of the user that sets other circuits. That of a dtype object, as in the second call, can't.
     if (len(circuits := program.circuits) != 1 or circuits[0] is not circuit) and not isinstance(given, np.dtype):
@@ -1420,7 +1421,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         if made is None and detectors:
             frame = core.text_frame(circuits[0], n, shots)
     if frame is not None:
-        from ._core_reference import PendingShot
+        from ._object_shot import PendingShot
 
         core, frame = frame
         source = CoreShots(frame, _draw_seed(), shots)
@@ -1431,7 +1432,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     if made is not None:
         core, plan = made
         seed = _draw_seed()
-        from ._core_reference import PendingShot
+        from ._object_shot import PendingShot
 
         pending = PendingShot(core, program._reference_seed())
     else:

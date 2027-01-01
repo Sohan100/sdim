@@ -24,6 +24,7 @@ import sdim._backend
 import sdim._dem_chain_sampler
 import sdim._dem_event_sampler
 import sdim._gc
+import sdim._locks
 import sdim._magic_decisions
 import sdim._magic_engine
 import sdim._magic_loop
@@ -1503,3 +1504,159 @@ for turn in range(turns):
 @pytest.mark.skipif(not hasattr(os, "fork") or sdim._backend._native() is None, reason="needs os.fork and sdim._native")
 def test_a_fork_while_a_thread_makes_the_lookup_of_short_paulis():
     subprocess.run([sys.executable, "-c", _FORK_IN_PAULI_LOOKUP], check=True, timeout=300)
+
+
+_FORK_IN_A_LOAD = """
+import os, signal, sys, threading, time, warnings
+import numpy as np
+from sdim import Circuit, Program
+from sdim.stim_io import from_stim
+
+warnings.simplefilter("ignore")
+circuit = Circuit(2, 3)
+circuit.add_gate("N1", 0, prob=0.1, noise_channel="d")
+circuit.add_gate("M", 0)
+circuit.add_gate("DETECTOR", expr="rec[-1]")
+loading = threading.Event()
+
+class Slow:         # the first module of the load takes a while, and other threads run meanwhile
+    def find_spec(self, name, path=None, target=None):
+        if name in ("secrets", "sdim._circuit_core", "sdim._jit", "sdim._composite_shot") and not loading.is_set():
+            loading.set()
+            time.sleep(0.2)
+
+noisy = "H 0\\nDEPOLARIZE1(0.1) 0 1\\nREPEAT 3 {\\nMR 1\\n}\\nM 0 1\\n"
+composite = Circuit(2, 6)
+composite.add_gate("H", 0)
+composite.add_gate("M", 0)
+
+def program(circuit=circuit):
+    return Program(circuit).sample_detectors(2)
+
+def shot(text, simulate, q=2):
+    p = Program(from_stim(text, q) if text else composite)
+    return p.simulate(1) if simulate else p.sample_measurements(1, method="tableau")
+
+call = {"program": program, "tableau": lambda: shot(noisy, False), "simulate": lambda: shot(noisy, True),
+        "composite": lambda: shot("", True), "detectors": lambda: program(from_stim(noisy + "DETECTOR rec[-1]\\n"))}[sys.argv[1]]
+sys.meta_path.insert(0, Slow())
+thread = threading.Thread(target=call)
+thread.start()
+while thread.is_alive() and not loading.wait(0.01):
+    pass
+if loading.is_set():
+    child = os.fork()
+    if not child:
+        signal.alarm(20)
+        call()
+        os._exit(0)
+    assert os.waitpid(child, 0)[1] == 0, "the child hangs"
+thread.join()
+print("forked" if loading.is_set() else "loaded before")
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.parametrize("call", ["program", "tableau", "simulate", "composite", "detectors"])
+def test_a_fork_waits_for_the_modules_that_a_call_loads(call):
+    if sdim._backend._native() is None and call != "composite":
+        pytest.skip("numba loads and compiles in these calls, and a fork doesn't wait for that")
+    done = subprocess.run([sys.executable, "-c", _FORK_IN_A_LOAD, call], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.strip() in ("forked", "loaded before"), done.stderr[-2000:]
+    if sdim._backend._native() is not None and call != "program":
+        assert done.stdout.strip() == "forked"
+
+
+_NOTHING_LOADS_UNDER_A_LOCK = """
+import sys, threading
+import numpy as np
+from sdim import Circuit, Program, _locks
+from sdim.stim_io import from_stim
+
+noise = "DEPOLARIZE1(0.1) 0 1\\n"
+text = "H 0\\nCX 0 1\\n" + noise * (sys.argv[2] == "noise") + "REPEAT 3 {\\nMR 1\\n}\\nM 0 1\\nDETECTOR rec[-1]\\n"
+built = Circuit(2, 6)
+for name, *qudits in [("H", 0), ("CNOT", 0, 1), ("M", 0), ("M", 1)]:
+    built.add_gate(name, *qudits)
+if sys.argv[2] == "noise":
+    built.add_gate("N1", 0, prob=.1, noise_channel="d")
+    built.add_gate("M", 0)
+program = Program(built if sys.argv[1] == "6" else from_stim(text, int(sys.argv[1])))
+found = []
+
+class Look:
+    def find_spec(self, name, path=None, target=None):
+        frame, held = sys._getframe(), False
+        while frame is not None:
+            held |= frame.f_code.co_name in ("under_lock", "alone_under_lock", "held")
+            frame = frame.f_back
+        if name.startswith(("sdim", "numpy")) and (held or threading.get_ident() not in _locks.LOADING):
+            found.append(name)
+
+sys.meta_path.insert(0, Look())
+eval("program." + sys.argv[3])
+assert not found, found
+"""
+
+
+@pytest.mark.skipif(sdim._backend._native() is None, reason="without the extension Numba loads modules of its own as it compiles")
+@pytest.mark.parametrize("noise", ["noise", "quiet"])
+@pytest.mark.parametrize("q", ["2", "3", "6"])
+def test_a_first_call_loads_no_module_under_a_lock(q, noise):
+    calls = ["simulate(1)", "simulate(3)", "simulate(3, force_tableau=True)", "sample_measurements(1)", "sample_measurements(3, method='tableau')",
+             "sample_detectors(1)", "sample_detectors(5000)"]
+    if noise == "quiet":        # with noise Numba runs, which loads modules of its own as it compiles
+        calls.append("simulate(1, record_tableau=True)")
+    running = [subprocess.Popen([sys.executable, "-c", _NOTHING_LOADS_UNDER_A_LOCK, q, noise, call], stderr=subprocess.PIPE, text=True)
+               for call in calls]
+    for call, process in zip(calls, running):
+        error = process.communicate(timeout=120)[1]
+        assert process.returncode == 0, (call, error[-1000:])
+
+
+def test_a_fork_and_a_load_wait_for_each_other_and_not_forever(monkeypatch):
+    inside, leave, seen = threading.Event(), threading.Event(), []
+
+    def load():
+        inside.set()
+        leave.wait(20)
+        seen.append("loaded")
+
+    def before_a_fork():
+        sdim.circuit._before_fork()
+        sdim.circuit._after_fork_in_parent()
+
+    thread = threading.Thread(target=sdim._locks.load_first, args=(load,))
+    thread.start()
+    assert inside.wait(20) and sdim._locks.LOADING == [thread.ident]
+    timer = threading.Timer(0.1, leave.set)
+    timer.start()
+    before_a_fork()             # the thread is between two imports of its load
+    assert seen == ["loaded"]
+    thread.join()
+    timer.join()
+
+    sdim._locks.FORKING.append(-1)           # another thread forks: the load comes after it
+    thread = threading.Thread(target=sdim._locks.load_first, args=(lambda: seen.append(list(sdim._locks.FORKING)),))
+    thread.start()
+    time.sleep(0.05)
+    assert len(seen) == 1
+    sdim._locks.FORKING.clear()
+    thread.join()
+    assert seen[1:] == [[]] and not sdim._locks.LOADING
+
+    leave.clear()               # a load that doesn't end
+    monkeypatch.setattr(sdim.circuit, "_LOAD_SECONDS", 0.2)
+    thread = threading.Thread(target=sdim._locks.load_first, args=(load,))
+    thread.start()
+    before = time.monotonic()
+    before_a_fork()
+    assert 0.1 < time.monotonic() - before < 10 and sdim._locks.LOADING == [thread.ident]
+    leave.set()
+    thread.join()
+
+    with pytest.raises(KeyError):       # a load that fails, inside a load of the same thread
+        sdim._locks.load_first(lambda: sdim._locks.load_first(lambda: {}["x"]))
+    assert not sdim._locks.LOADING
+    sdim._locks.load_first(before_a_fork)       # a fork doesn't wait for its own load
+    assert not sdim._locks.LOADING and not sdim._locks.FORKING

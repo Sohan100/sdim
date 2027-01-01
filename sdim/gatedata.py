@@ -744,9 +744,10 @@ def _copy_default_table(gate_data: GateData) -> None:
         gate_data.num_gates = len(_DEFAULT_GATES)
 
 
-def _first_copy_table(*args):
+def _first_copy_table(gate_data, gate_type, templates, aliases, count):
     """
-    _copy_table until the extension has been looked up: puts sdim._native.gate_table_copy, which does what
+    The first table is the one that _record_default_table made at import, which nobody else has. For
+    later tables this puts sdim._native.gate_table_copy, which does what
     the Python code above does (the four fields of each gate in the same order), or _no_copy_table in
     _copy_table, and runs it.  From Python 3.12 the C++ version also watches the dicts of the table it fills,
     so that sdim.Circuit.add_gate reuses the lookups of a call across such tables while none has changed (see
@@ -759,7 +760,13 @@ def _first_copy_table(*args):
     if native is None:
         return False
     _copy_table = getattr(native, "gate_table_copy", _no_copy_table)
-    return _copy_table(*args)
+    # A single pop gives the table to at most one caller, also when two threads make their first one.
+    first = _first_table.pop(gate_type, None)
+    if first is not None and first[2] is templates and first[3][0] is aliases and first[3] == first[4]:
+        gate_data.gateMap, gate_data.aliasMap = first[:2]
+        gate_data.num_gates = count
+        return True
+    return _copy_table(gate_data, gate_type, templates, aliases, count)
 
 
 def _no_copy_table(*args) -> bool:
@@ -770,18 +777,31 @@ _copy_table = _first_copy_table
 # _DEFAULT_GATES as (name, arg_count, gate_id, defaults), the fields of each Gate in their order: a
 # tuple, set once (the C++ version keeps its lookups for one).
 _DEFAULT_TEMPLATES: tuple = ()
+# By their type of gate, until the first table takes them: the gateMap and aliasMap that the templates were read from, the templates, and
+# the dicts of the default table that can be edited with those of the two maps that they have to be equal to.
+_first_table: dict = {}
 
 
 def _record_default_table() -> None:
     global _DEFAULT_TEMPLATES
     reference = GateData()
-    _DEFAULT_GATES[:] = [(gate.name, gate.arg_count, gate.defaults) for gate in reference.gateMap.values()]
+    _DEFAULT_GATES[:] = [(gate.name, gate.arg_count, None if gate.defaults is None else dict(gate.defaults))
+                         for gate in reference.gateMap.values()]
     _DEFAULT_TEMPLATES = tuple((name, arg_count, gate_id, defaults)
                                for gate_id, (name, arg_count, defaults) in enumerate(_DEFAULT_GATES))
     _DEFAULT_ALIASES.update(reference.aliasMap)
+    edited, recorded = [_DEFAULT_ALIASES], [reference.aliasMap]
+    for (*_, defaults), gate in zip(_DEFAULT_TEMPLATES, reference.gateMap.values()):
+        if defaults is not None:
+            edited.append(defaults)
+            recorded.append(gate.defaults)
+    _first_table[Gate] = reference.gateMap, reference.aliasMap, _DEFAULT_TEMPLATES, edited, recorded
 
 
 _record_default_table()
+# What this module defines, for sdim.stim_io, which can be imported after somebody has replaced a part.
+_OWN_PARTS = ((GateData, Gate, _first_table, _DEFAULT_GATES, False, False, _copy_default_table),
+              (GateData.__init__, _GET_GATE_ID, _GET_GATE_NAME))
 
 
 def __getattr__(name):
