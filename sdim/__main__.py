@@ -215,13 +215,17 @@ def _row_writer(out, fmt: str, label: str, q: int, columns: int):
             yield writer.write
 
 
-def _open_out(path):
-    if path is None:
-        return sys.stdout.buffer, False
-    try:
-        return open(path, "wb"), True
-    except OSError as error:
-        raise _Exit(_USAGE, f"cannot write {path}: {error}") from None
+@contextlib.contextmanager
+def _binary_outputs(path, obs_path=None):
+    """Stage both regular files, then close both streams before replacing either file."""
+    from ._shots import _output
+
+    with contextlib.ExitStack() as stack:
+        target = stack.enter_context(_output(path)) if path is not None else None
+        other = stack.enter_context(_output(obs_path)) if obs_path is not None else None
+        out = sys.stdout.buffer if target is None else stack.enter_context(open(target, "wb"))
+        obs = stack.enter_context(open(other, "wb")) if other is not None else None
+        yield out, obs
 
 
 def _detect(args) -> None:
@@ -233,36 +237,28 @@ def _detect(args) -> None:
     obs_fmt = args.obs_out_format or fmt
     _check_format(fmt, q)
     if args.obs_out is not None:
+        from ._shots import _same_file
+
         _check_format(obs_fmt, q)
+        if _same_file(args.out, args.obs_out):
+            raise _Exit(_USAGE, "--out and --obs_out need two files")
     if "ptb64" in (fmt, obs_fmt if args.obs_out is not None else fmt) and args.shots % 64:
         raise _Exit(_USAGE, f"ptb64 holds groups of 64 shots, and {args.shots} shots are not a multiple of 64")
     if args.append_observables or args.obs_out_format or "hits" in (fmt, obs_fmt) or "ptb64" in (fmt, obs_fmt):
         _detect_files(args, circuit, fmt, obs_fmt, q)
         return
-    batches = _batches(circuit, args)
-    det, obs = next(batches)            # before a file is opened, for the errors
-    kept = [obs] if args.obs_out is not None else None
-    out, close = _open_out(args.out)
-    try:
-        with contextlib.closing(batches), _row_writer(out, fmt, "D", q, det.shape[1]) as write:
+    with contextlib.closing(_batches(circuit, args)) as batches, contextlib.ExitStack() as outputs:
+        det, obs = next(batches)            # before a file is opened, for the errors
+        out, obs_out = outputs.enter_context(_binary_outputs(args.out, args.obs_out))
+        write = outputs.enter_context(_row_writer(out, fmt, "D", q, det.shape[1]))
+        write_obs = None
+        if obs_out is not None:
+            write_obs = outputs.enter_context(_row_writer(obs_out, fmt, "L", q, obs.shape[1]))
+        while det is not None:
             write(np.asarray(det))
-            for det, obs in batches:
-                write(np.asarray(det))
-                if kept is None:
-                    continue
-                kept.append(obs)
-    finally:
-        if close:
-            out.close()
-    if args.obs_out is not None:
-        out, close = _open_out(args.obs_out)
-        try:
-            with _row_writer(out, fmt, "L", q, obs.shape[1]) as write:
-                for obs in kept:
-                    write(np.asarray(obs))
-        finally:
-            if close:
-                out.close()
+            if write_obs is not None:
+                write_obs(np.asarray(obs))
+            det, obs = next(batches, (None, None))
 
 
 def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
@@ -270,18 +266,15 @@ def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
     detect with the options that came with sample_dem and m2d, through the shot writers and in blocks. Their
     files at q > 2 have the header and the end line of docs/shot-files.md.
     """
-    from ._shots import ShotWriter, _output, _same_file
+    from ._shots import ShotWriter, _output
 
-    if _same_file(args.out, args.obs_out):
-        raise _Exit(_USAGE, "--out and --obs_out need two files")
     if "txt" in (fmt, obs_fmt):
         raise _Exit(_USAGE, "txt does not go with --append_observables, --obs_out_format, hits or ptb64")
-    batches = _batches(circuit, args)
-    det, obs = next(batches)            # before a file is opened, for the errors
-    nd, no = det.shape[1], obs.shape[1]
-    obs_out = contextlib.nullcontext() if args.obs_out is None else _output(args.obs_out)
-    with _output(sys.stdout.buffer if args.out is None else args.out) as target, obs_out as obs_target, \
-            contextlib.closing(batches):
+    with contextlib.closing(_batches(circuit, args)) as batches, contextlib.ExitStack() as outputs:
+        det, obs = next(batches)            # before a file is opened, for the errors
+        nd, no = det.shape[1], obs.shape[1]
+        target = outputs.enter_context(_output(sys.stdout.buffer if args.out is None else args.out))
+        obs_target = None if args.obs_out is None else outputs.enter_context(_output(args.obs_out))
         writer = observables = None
         try:
             writer = ShotWriter(target, fmt, num_detectors=nd, num_observables=no if args.append_observables else 0, dimension=q)
@@ -357,12 +350,8 @@ def _analyze(args) -> None:
                                              include_expectations=not args.no_expectations)
     except ValueError as error:
         raise _refusal(error) from None
-    out, close = _open_out(args.out)
-    try:
+    with _binary_outputs(args.out) as (out, _):
         out.write(text.encode() if text.endswith("\n") else (text + "\n").encode())
-    finally:
-        if close:
-            out.close()
 
 
 def _seed(text: str) -> int:

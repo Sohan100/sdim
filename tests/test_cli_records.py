@@ -264,3 +264,82 @@ def test_non_clifford_composite_circuits_do_not_replace_files(tmp_path, capsys, 
     assert main([verb, "--in", str(path), "--dimension", "6", "--out", str(out), *options]) in (2, 3)
     assert "prime" in capsys.readouterr().err
     assert out.read_text() == "keep"
+
+
+@pytest.mark.parametrize("q", (2, 6, 2**31 - 2))
+def test_detect_needs_two_writable_outputs(tmp_path, capsys, q):
+    path, out = tmp_path / "c.stim", tmp_path / "det"
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    out.write_bytes(b"saved")
+    alias = tmp_path / "alias"
+    alias.hardlink_to(out)
+    args = ["detect", "--in", str(path), "--dimension", str(q), "--shots", "5", "--out", str(out)]
+    for other in (out, alias, tmp_path / "missing" / "obs"):
+        assert main([*args, "--obs_out", str(other)]) == 1
+        error = capsys.readouterr().err
+        assert ("two files" if other.exists() else "missing") in error
+        assert out.read_bytes() == alias.read_bytes() == b"saved"
+        assert not list(tmp_path.glob(".sdim-*.tmp"))
+
+
+@pytest.mark.parametrize("verb", ("detect", "analyze_errors"))
+def test_write_failure_preserves_prior_contents(tmp_path, monkeypatch, capsys, verb):
+    from sdim import __main__ as cli
+
+    path, out, obs = tmp_path / "c.stim", tmp_path / "out", tmp_path / "obs"
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    out.write_bytes(b"saved")
+    obs.write_bytes(b"old obs")
+    args = [verb, "--in", str(path), "--dimension", "6", "--out", str(out)]
+    if verb == "detect":
+        batches = cli._batches
+
+        def interrupted(circuit, args):
+            yield from batches(circuit, args)
+            raise OSError("interrupted")
+
+        monkeypatch.setattr(cli, "_batches", interrupted)
+        args.extend(["--obs_out", str(obs), "--shots", "10"])
+    else:
+        def interrupted_file(file, mode="r", *args, **kwargs):
+            if mode != "wb":
+                return open(file, mode, *args, **kwargs)
+            with open(file, mode) as stream:
+                stream.write(b"partial")
+            raise OSError("interrupted")
+
+        monkeypatch.setattr(cli, "open", interrupted_file, raising=False)
+    assert main(args) == 1
+    assert "interrupted" in capsys.readouterr().err
+    assert out.read_bytes() == b"saved"
+    assert obs.read_bytes() == b"old obs"
+    assert not list(tmp_path.glob(".sdim-*.tmp"))
+
+
+def test_both_streams_close_before_either_file_is_replaced(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+
+    from sdim import __main__ as cli
+
+    path, out, obs = tmp_path / "c.stim", tmp_path / "det", tmp_path / "obs"
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    out.write_bytes(b"saved")
+    obs.write_bytes(b"old obs")
+    opened = []
+
+    @contextmanager
+    def close_error(file, mode="r", *args, **kwargs):
+        with open(file, mode, *args, **kwargs) as stream:
+            if mode == "wb":
+                opened.append(stream)
+            yield stream
+        if opened and stream is opened[0]:
+            raise OSError("detector close failed")
+
+    monkeypatch.setattr(cli, "open", close_error, raising=False)
+    assert main(["detect", "--in", str(path), "--dimension", "6", "--out", str(out),
+                 "--obs_out", str(obs), "--shots", "10"]) == 1
+    assert "detector close failed" in capsys.readouterr().err
+    assert out.read_bytes() == b"saved"
+    assert obs.read_bytes() == b"old obs"
+    assert not list(tmp_path.glob(".sdim-*.tmp"))
