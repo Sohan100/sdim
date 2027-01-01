@@ -749,7 +749,10 @@ class TableauRunner:
         position = 0
         total = self._codes.shape[0]
         try:
-            while position < total:
+            # The jump back must run the finally block on an interrupt on Python 3.13.
+            while True:
+                if position >= total:
+                    break
                 position, reason, n_out = whole_tuple(_run_bits(*state, program, position, out, _BIT_CODES))
                 if n_out:
                     yield out[:n_out], None
@@ -972,8 +975,6 @@ class LazyTableau:
         """
         if not plain_copies():
             return None
-        if _fresh_keys() is None:
-            return None
         lazy = object.__new__(cls)
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
@@ -985,7 +986,7 @@ class LazyTableau:
     @classmethod
     def after(cls, initial):
         """A LazyTableau for the default tableau after a shot that the caller puts in `shot`, or None."""
-        if not plain_copies() or _fresh_keys() is None:
+        if not plain_copies():
             return None
         lazy = object.__new__(cls)
         lazy.num_qudits, lazy.dimension = initial.num_qudits, initial.dimension
@@ -1007,7 +1008,7 @@ class LazyTableau:
         tableau = object.__new__(ExtendedTableau)
         if self.items is None:
             arrays.update(num_qudits=n, dimension=self.dimension)
-            tableau.__dict__.update({key: arrays[key] for key in _fresh_keys()})
+            tableau.__dict__.update({key: arrays[key] for key in _FRESH_KEYS})
         else:
             tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
         # The shot's run and its reduction checked these arrays (see TableauRunner.accepts).
@@ -1015,20 +1016,9 @@ class LazyTableau:
         return tableau
 
 
-_FRESH_KEYS = None
-
-
-def _fresh_keys():
-    """The keys of a default ExtendedTableau in insertion order, if sizes and arrays suffice."""
-    global _FRESH_KEYS
-    kept = _FRESH_KEYS
-    if kept is None:
-        keys = tuple(ExtendedTableau(0, 2).__getstate__())
-        # The keys, and whether each one other than the two sizes is an array; published whole.
-        kept = _FRESH_KEYS = (keys, all(key in ("num_qudits", "dimension") or key in _TABLEAU_ARRAYS
-                                        for key in keys))
-    keys, fits = kept
-    return keys if fits else None
+# The keys of a default ExtendedTableau in the order it makes them (tests/test_tableau_shot.py holds them against one).
+_FRESH_KEYS = ("num_qudits", "dimension", "phase_vector", "z_block", "x_block", "destab_phase_vector", "destab_z_block",
+               "destab_x_block")
 
 
 def _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program, has_noise=None):

@@ -301,9 +301,13 @@ def test_copy_copy_shares_one_list(arrays, seed):
             c.operations
         else:
             loops = _loops(c)
+            before = c.__dict__["operations"]
+            pending = circuit._copy_with_operations(c, [])
+            assert _loops(c) == loops and c.__dict__["operations"] is before
+            assert pending.operations == []
         other = copy.copy(c)
-        if not read_first:
-            assert _loops(c) == loops and other.__dict__["operations"] is c.__dict__["operations"]
+        assert type(c.__dict__["operations"]) is list
+        assert other.__dict__["operations"] is c.__dict__["operations"]
         for _ in range(5):
             one = rng.choice([c, other])
             kind = rng.randrange(6)
@@ -402,11 +406,15 @@ def test_reading_calls_leave_the_loops():
     other = from_stim(text)
     if not _loops(c):
         pytest.skip("the reader without sdim._native writes the loops out")
-    for call in (copy.copy, copy.deepcopy, pickle.dumps, to_stim, lambda x: x == other, Circuit.without_noise,
+    for call in (lambda x: circuit._copy_with_operations(x, []), copy.deepcopy, pickle.dumps, to_stim,
+                 lambda x: x == other, Circuit.without_noise,
                  lambda x: x.num_sweep_bits, lambda x: scale_noise(x, 1e-3)):
         call(c)
         assert _loops(c)
     assert _loops(other)
+    shallow = copy.copy(c)
+    assert not _open(c) and shallow.__dict__["operations"] is c.__dict__["operations"]
+    assert len(c.operations) == 200000 and _loops(other)
 
 
 def test_threads_pickle_while_one_appends():
@@ -438,6 +446,7 @@ def test_threads_pickle_while_one_appends():
 def test_ctrl_c_leaves_the_circuit_whole():
     c = from_stim("REPEAT 30000 {\nH 0\nM 0\nX_ERROR(0.01) 0\nDETECTOR rec[-1]\n}")
     want, stopped = to_stim(c), 0
+    shallow = from_stim(want)
 
     def stop(number, frame):
         raise KeyboardInterrupt
@@ -448,7 +457,7 @@ def test_ctrl_c_leaves_the_circuit_whole():
             for call in (pickle.dumps, copy.copy, copy.deepcopy, Circuit.without_noise):
                 try:
                     signal.setitimer(signal.ITIMER_REAL, 0.00005 * (i + 1))
-                    call(c)
+                    call(shallow if call is copy.copy else c)
                     signal.setitimer(signal.ITIMER_REAL, 0)
                 except KeyboardInterrupt:
                     stopped += 1
@@ -456,6 +465,7 @@ def test_ctrl_c_leaves_the_circuit_whole():
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
     assert stopped and _open(c) and to_stim(c) == want
+    assert shallow == c
 
 
 @pytest.mark.parametrize("version", ["2_0_0", "2_0_1", "2_0_2"])
@@ -663,8 +673,16 @@ def test_a_call_leaves_the_circuit_it_reads_as_it_is(monkeypatch, name, count, q
     CALLS[name](_nested(q, 2))
     source.__dict__["operations"].folded_store()        # packs the calls that wait
     before = held(source)
+    assert before[1:4] == (True, False, True)
+    if name == "copy":
+        replacement = []
+        private = circuit._copy_with_operations(source, replacement)
+        assert private.operations is replacement and held(source) == before
     result = CALLS[name](source)
-    assert held(source) == before and before[1:4] == (True, False, True)
+    if name == "copy":
+        assert not _open(source) and result.__dict__["operations"] is source.__dict__["operations"]
+    else:
+        assert held(source) == before
     assert len(listed.operations) == count
     expected = CALLS[name](listed)
     if name in ("scale_noise", "without_noise"):

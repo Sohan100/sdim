@@ -84,7 +84,8 @@ if(NOT nanobind_FOUND)
   return()
 endif()
 
-set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp src/compile.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp
+# The linker keeps the first copy of a function that several files have, so the search of the first call comes early.
+set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp src/compile.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp
     src/frame_events.cpp src/frame_events_q.cpp src/frame_packed.cpp src/dem_build.cpp src/dem_core.cpp
     src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/circuit_store.cpp src/dem_fused.cpp src/dem_sampler.cpp
     src/frame_fused.cpp
@@ -107,6 +108,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/output_pool.cpp
     src/pauli_digits.cpp
     src/clifford_string.cpp
+    src/matmul_mod.cpp
     src/pauli_bits.cpp
     src/pauli_string.cpp
     src/pauli_run.cpp
@@ -157,6 +159,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/circuit_core_calls.cpp
     src/chp_core.cpp
     src/core_of_store.cpp
+    src/core_string.cpp
     src/noisy_shot.cpp
     src/kept_rows.cpp
     src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp
@@ -167,7 +170,8 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/poisson_sparse.cpp src/poisson_marks.cpp src/sample_decode.cpp
     src/worker_wait.cpp
     src/correlated_match.cpp
-    src/flip_simulator.cpp src/poisson_fired.cpp)
+    src/flip_simulator.cpp src/poisson_fired.cpp
+    src/gpu_out.cpp)
 
 # No source uses C++ modules. Without this CMake 4 and GCC 15 also build the module `std`, with the options of the
 # extension, and array_args.hpp doesn't compile there.
@@ -231,7 +235,7 @@ target_link_libraries(_native PRIVATE Threads::Threads)
 # -U option names it, and nanobind passes one for each name in its cmake/darwin-ld-cpython.sym. The
 # CPython functions below are called by the sources but missing from that list; any other is an
 # "Undefined symbols" link error on macOS alone. tests/test_native.py checks the list.
-set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetGlobals
+set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetDefaults PyFunction_GetGlobals
     PyFunction_Type PyMethod_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
 if(APPLE)
   foreach(sdim_sym IN LISTS SDIM_DARWIN_UNDEFINED)
@@ -250,6 +254,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
+# The code of a first call in one place, so that a process holds less of the extension in memory.
+include("${CMAKE_CURRENT_LIST_DIR}/load_order.cmake")
 # No -march: the extension targets the baseline of its architecture, and the kernels choose
 # their instruction set at run time (see src/cpu.cpp).
 

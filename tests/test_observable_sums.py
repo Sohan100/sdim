@@ -88,6 +88,33 @@ def test_a_program_merges_the_observables_of_its_circuits():
             assert shape.sample_detectors(3)[1].shape[1] == len(columns(joined))
 
 
+def test_two_unread_texts_with_the_same_index_are_added_up():
+    circuits = [build("A"), build("A")]
+    first, last = _observable_sums.added_up(circuits)
+    assert first is not circuits[0] and last is not circuits[1]
+    assert columns_of([first, last]) == [[0, 1]]
+
+
+@pytest.mark.parametrize("q", QS)
+def test_an_unread_replacement_shares_an_observable_on_the_first_call(q):
+    program = Program(build("A", q))
+    program.append_circuit(build("B", q))
+    program.circuits[1] = build("A", q)
+    for _ in range(2):
+        assert program.sample_detectors(3)[1].shape == (3, 1)
+
+
+@pytest.mark.parametrize("q", QS)
+def test_a_converter_combines_the_records_of_two_unread_texts(q):
+    from sdim._m2d import compile_m2d_converter
+
+    program = Program(build("A", q))
+    program.circuits.append(build("A", q))
+    converter = compile_m2d_converter(program, skip_reference_sample=True)
+    _, observables = converter.convert(np.array([[1, 0], [0, 1], [1, 1]]))
+    assert observables.tolist() == [[1], [1], [2 % q]]
+
+
 def test_circuits_without_a_common_index_are_left_alone():
     circuits = [build("S"), build("A"), build("S")]
     assert _observable_sums.added_up(circuits) is circuits

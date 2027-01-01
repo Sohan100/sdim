@@ -20,7 +20,7 @@ import numpy as np
 from . import _ancilla
 from .circuit import (_LOOP_GATE, _MAX_ROWS, _OWN_LISTS, _OWN_VALUES, _ROW, _ROW_TYPE, _SHARED_ROUNDS, _AGAIN,
                       Circuit, CircuitInstruction, _OperationStore, _Shared)
-from .program import _circuit_lock
+from .program import _under_circuit
 
 
 # The attribute of an instruction of a walk that acts on the ancilla of its circuit (see sdim._ancilla): the index of
@@ -203,18 +203,21 @@ def _new_circuit(num_qudits: int, dimension: int, gate_data) -> Circuit:
 
 def _copy_circuit(circuit: Circuit) -> Circuit:
     """A circuit with the same instructions and loops and nothing in common with `circuit`."""
-    with _circuit_lock(circuit):
-        source = circuit.__dict__.get("operations")
-        made = _new_circuit(circuit.num_qudits, circuit.dimension, circuit.gate_data)
-        if type(source) is _OperationStore and not source.closed and not (source.nodes and source.exposed()):
-            view = source.folded_store()
-            _private_params(view)
-            _append_store(made.__dict__["operations"], view, made.__dict__, circuit.num_qudits, None)
-        else:
-            _fill(made, _walk(circuit))
-        index = _mark_of(circuit)
-        if index is not None:
-            made.__dict__.update(_ancilla=index, _ancilla_uses=(circuit._ancilla_uses[0], None))
+    return _under_circuit(circuit, _copy_locked, circuit)
+
+
+def _copy_locked(circuit):
+    source = circuit.__dict__.get("operations")
+    made = _new_circuit(circuit.num_qudits, circuit.dimension, circuit.gate_data)
+    if type(source) is _OperationStore and not source.closed and not (source.nodes and source.exposed()):
+        view = source.folded_store()
+        _private_params(view)
+        _append_store(made.__dict__["operations"], view, made.__dict__, circuit.num_qudits, None)
+    else:
+        _fill(made, _walk(circuit))
+    index = _mark_of(circuit)
+    if index is not None:
+        made.__dict__.update(_ancilla=index, _ancilla_uses=(circuit._ancilla_uses[0], None))
     return made
 
 
@@ -414,17 +417,20 @@ def _mark_of(circuit: Circuit):
 
 def _walk(circuit: Circuit, mark: bool = True):
     # All that a later change in place can reach is copied here, before the first item is asked for.
-    with _circuit_lock(circuit):
-        walker = _Walk(circuit, _mark_of(circuit) if mark else None)
-        source = circuit.__dict__.get("operations")
-        if type(source) is _OperationStore and not source.closed:
-            view = source.folded_store()
-            _private_params(view)
-            if not (source.nodes and source.exposed()):
-                return walker.rows(view, 0, len(view.rows) >> 5)
-            # The instructions that are shared can change at any time, so their items are made now.
-            return iter([*walker.nodes(tuple(view.nodes)), *walker.rows(view, view.covered, len(view.rows) >> 5)])
-        return iter([walker.marked(_copy_instruction(op)) for op in _ancilla.list_of(circuit)])
+    return _under_circuit(circuit, _walk_locked, circuit, mark)
+
+
+def _walk_locked(circuit, mark):
+    walker = _Walk(circuit, _mark_of(circuit) if mark else None)
+    source = circuit.__dict__.get("operations")
+    if type(source) is _OperationStore and not source.closed:
+        view = source.folded_store()
+        _private_params(view)
+        if not (source.nodes and source.exposed()):
+            return walker.rows(view, 0, len(view.rows) >> 5)
+        # The instructions that are shared can change at any time, so their items are made now.
+        return iter([*walker.nodes(tuple(view.nodes)), *walker.rows(view, view.covered, len(view.rows) >> 5)])
+    return iter([walker.marked(_copy_instruction(op)) for op in _ancilla.list_of(circuit)])
 
 
 def walk(circuit: Circuit):
@@ -436,8 +442,9 @@ def walk(circuit: Circuit):
 
     Reading `circuit.operations` ends the loops of the circuit: it is that list from then on. It also ends
     them for a circuit that shares the instructions (`copy()`, `+`), except the loops of `c * n` and
-    `c += b`, so `copy()` does not keep the loops of Stim text or of appended blocks. `repr`, `==`, `copy()`,
-    `copy.copy`, `+`, `*`, `without_noise`, `to_stim` and `write_circuit` leave them. Sampling, error models,
+    `c += b`, so `copy()` does not keep the loops of Stim text or of appended blocks. `copy.copy` reads
+    the list immediately so both circuits can edit it. `repr`, `==`, `copy()`, `+`, `*`, `without_noise`,
+    `to_stim` and `write_circuit` leave the loops intact. Sampling, error models,
     `pickle` and `copy.deepcopy` leave them for a circuit of many operations and read the list of a small one;
     without the extension sampling and error models read the list of every circuit. To keep the loops, take
     `CircuitRepeatBlock(1, circuit)` first: the block holds a copy that shares nothing, and `body_copy()`
@@ -598,27 +605,32 @@ def append(circuit: Circuit, item) -> None:
                              f"{circuit.dimension}")
         if item.tag:
             raise ValueError("a circuit has no place for the tag of a loop yet")
-        with _circuit_lock(circuit):
-            theirs = _mark_of(body)
-            uses = 0 if theirs is None else item.repeat_count * body._ancilla_uses[0]
-            held = _noted(circuit)          # a block that uses the qudit gives new marks
-            item, wide, marks = _join_ancilla(circuit, item, body.num_qudits, theirs, uses)
-            _append_block(circuit, item, wide, marks, held)
-        return
+        return _under_circuit(circuit, _append_loop, circuit, item, body)
     theirs = item.__dict__.get(_MARK)
-    with _circuit_lock(circuit):
-        width = 1 + max((x for x in (item.qudit_index, item.target_index) if x is not None), default=0)
-        item = _copy_instruction(item)
-        item.__dict__.pop(_MARK, None)
-        held = _noted(circuit)
-        item, wide, marks = _join_ancilla(circuit, item, width, theirs, int(theirs is not None))
-        if held and not marks:
-            held = not _ancilla.uses((item,), circuit._ancilla, wide, circuit.dimension)
-        store = circuit.__dict__.get("operations")
-        if type(store) is _OperationStore and _put(store, item, circuit.__dict__, wide):
-            _set_marks(circuit, marks, held)
-        else:
-            _extend_list(circuit, [item], wide, marks)
+    _under_circuit(circuit, _append_instruction, circuit, item, theirs)
+
+
+def _append_loop(circuit, item, body):
+    theirs = _mark_of(body)
+    uses = 0 if theirs is None else item.repeat_count * body._ancilla_uses[0]
+    held = _noted(circuit)          # a block that uses the qudit gives new marks
+    item, wide, marks = _join_ancilla(circuit, item, body.num_qudits, theirs, uses)
+    _append_block(circuit, item, wide, marks, held)
+
+
+def _append_instruction(circuit, item, theirs):
+    width = 1 + max((x for x in (item.qudit_index, item.target_index) if x is not None), default=0)
+    item = _copy_instruction(item)
+    item.__dict__.pop(_MARK, None)
+    held = _noted(circuit)
+    item, wide, marks = _join_ancilla(circuit, item, width, theirs, int(theirs is not None))
+    if held and not marks:
+        held = not _ancilla.uses((item,), circuit._ancilla, wide, circuit.dimension)
+    store = circuit.__dict__.get("operations")
+    if type(store) is _OperationStore and _put(store, item, circuit.__dict__, wide):
+        _set_marks(circuit, marks, held)
+    else:
+        _extend_list(circuit, [item], wide, marks)
 
 
 def _set_marks(circuit: Circuit, marks: dict, held: bool) -> None:

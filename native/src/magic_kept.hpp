@@ -20,6 +20,7 @@
 #include <mutex>
 #include <vector>
 
+#include "fork_lock.hpp"
 #include "team.hpp"
 
 // The shots of a block (sdim.dem._SAMPLE_CHUNK).
@@ -491,6 +492,29 @@ struct OddMap {
     }
 };
 
+// The rows of blocks that a small call has drawn for the next ones. The lanes take eight blocks in about the time of four.
+struct DrawnAhead {
+    static constexpr int64_t kBlocks = 8, kMost = 4;    // that are drawn together, and of the calls that do so
+    std::vector<uint64_t> states;   // of the blocks that are here
+    std::vector<uint8_t> rows;      // of kBlocks blocks, the detectors of all of them first
+    uint64_t next[4] = {};          // the state of the block after the last call
+    int item = 0, nd = 0;           // the layout of the rows
+};
+
+// Single-mechanism bins can index all effects of a shot by its coefficients.
+// Keep these response tables separate from the general plan and its caches.
+template <int Coins>
+struct MagicResponses {
+    struct Effect {
+        uint64_t base, flip[Coins];
+        int draws;
+    };
+    Effect effect[64];
+    int mask[2], shift[2];
+    uint8_t skip[2][256];
+};
+using SmallMagicRows = MagicResponses<1>;
+
 struct KeptPlan {
     template <int Words>
     static constexpr int kStride = 4 * Words;
@@ -500,6 +524,7 @@ struct KeptPlan {
     double candidates = 0;  // of a block, on average
     sdim_native::Pace pace;  // of a block
     LaneBin bins[kKeptBins];
+    std::unique_ptr<const SmallMagicRows> small;
     std::vector<uint8_t> meta8;
     std::vector<uint32_t> offsets;
     std::vector<uint64_t> info;  // the same of a mechanism in one word: offset << 32 | coin << 16 | class << 8 | mask
@@ -522,8 +547,9 @@ struct KeptPlan {
     sdim_magic::Image fixed;   // those of them that no axis touches
 
     // The caches that no walk uses now.
-    mutable std::mutex lock;
+    mutable sdim_native::ForkLock lock;
     mutable std::vector<std::unique_ptr<TurnCache>> caches;
+    mutable DrawnAhead ahead;   // a call takes it out while it draws
 };
 
 // Takes a cache of the plan for a walk, and gives it back.
@@ -532,7 +558,7 @@ struct TurnLease {
     std::unique_ptr<TurnCache> cache;
 
     explicit TurnLease(const KeptPlan& plan) : p(plan) {
-        const std::lock_guard<std::mutex> guard(p.lock);
+        const std::lock_guard<sdim_native::ForkLock> guard(p.lock);
         if (p.caches.empty()) {
             p.caches.reserve(p.caches.capacity() + 1);
             cache = std::make_unique<TurnCache>();
@@ -544,7 +570,7 @@ struct TurnLease {
     TurnLease(const TurnLease&) = delete;
     TurnLease& operator=(const TurnLease&) = delete;
     ~TurnLease() {
-        const std::lock_guard<std::mutex> guard(p.lock);
+        const std::lock_guard<sdim_native::ForkLock> guard(p.lock);
         p.caches.push_back(std::move(cache));
     }
 };
@@ -1029,7 +1055,7 @@ template <int Words, typename Out>
 SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states,
                                       int64_t n_blocks, const Out& out) {
     constexpr int kStride = KeptPlan::kStride<Words>;
-    struct alignas(64) State {
+    struct alignas(sdim_walk::kScalarStackAlignment) State {
         uint64_t acc[kStride];  // the words of the entries of the shot's faults, added and collected
         uint64_t mixed;        // not 0 when two faults of the shot share a chain
         uint64_t key, high;

@@ -275,7 +275,7 @@ The detector samplers and the error model read these lines. Measurement samplers
 ## Threads, forks and iterators
 Threads sharing a `Program` take turns running it and reading its results or tableau. Each read sees the last completed state, not necessarily the reading thread's own shot. Calls to `Circuit.add_gate` and `add_gates` on a program's circuits can run between simulations, not midway through a run. Programs using the same circuit also take turns. For parallel simulations use separate circuits and programs. Python and NumPy still use their process-wide random streams: thread scheduling determines draw order, so serialize calls and seeding for reproducibility.
 
-A process can fork while other threads run sdim calls. In the child those calls do not finish and their locks are released: their circuits and programs can be used and keep what the calls did so far, and a tableau or results that a call had not set yet are the program's initial ones.
+A process can fork while other threads run sdim calls. In the child those calls do not finish and their locks are released: their circuits, programs and samplers can be used and keep what the calls did so far, and a tableau or results that a call had not set yet are the program's initial ones.
 
 An iterator does not hold a lock between chunks. Use one consumer per iterator. For a non-basis initial state, chunks run on the program's tableau, so leave the circuits and initial state unchanged until the iterator finishes. Synchronize direct edits to lists, instructions, params, results and tableau arrays yourself; the locks do not protect objects after a read returns them.
 

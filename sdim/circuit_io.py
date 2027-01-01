@@ -1,7 +1,8 @@
 from . import _backend, _streams, gatedata
 from . import circuit as circuit_module
 from .circuit import Circuit, _OperationStore, _block_instructions, _instructions_of, _open_store
-from ._gc import _gc_paused
+from ._gc import collect_what_is_due as _collect_what_is_due, while_paused as _while_paused
+from ._locks import under_lock as _under_lock
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import _LazyPattern
 from .pauli_channel import format_pauli_key as _format_pauli_key
@@ -404,8 +405,9 @@ def read_circuit(filename):
             not arithmetic on the records, or a gate line is not a valid gate (Circuit.add_gate
             rejects it).
     """
-    with _gc_paused():     # many small objects and no reference cycles
-        return _read_circuit(filename)
+    circuit = _while_paused(_read_circuit, filename)    # many small objects and no reference cycles
+    _collect_what_is_due()
+    return circuit
 
 
 _ADD_GATE = Circuit.add_gate
@@ -526,13 +528,12 @@ def _read_native(native, data: bytes, filename) -> Circuit:
 
     def store_in_full(gate_data) -> _OperationStore:
         """The store of the circuit whose gate table is `gate_data`, which its instructions have too."""
-        with _gc_paused():
-            fresh = GateData(dimension)
-            if gate_data == fresh:
-                return in_full(gate_data).__dict__["operations"]
-            # Somebody has changed the table since. The text is read as it was read then.
-            store = in_full(fresh).__dict__["operations"]
-            return store._with_table(fresh, gate_data)
+        fresh = GateData(dimension)
+        if gate_data == fresh:
+            return in_full(gate_data).__dict__["operations"]
+        # Somebody has changed the table since. The text is read as it was read then.
+        store = in_full(fresh).__dict__["operations"]
+        return store._with_table(fresh, gate_data)
 
     if ((len(data) >= _SMALL_TEXT or _streams.EVENTS) and Circuit.add_gate is _ADD_GATE
             and circuit_module._make_instructions is circuit_module._new_instructions):
@@ -542,7 +543,7 @@ def _read_native(native, data: bytes, filename) -> Circuit:
         if found is not None:
             # The engines run the object. The arrays for all other code are read when it asks for them.
             circuit = Circuit(found[0].num_qudits, dimension)
-            circuit.__dict__["operations"] = _OperationStore.of_text(partial(store_in_full, circuit.gate_data), (*found, {}))
+            circuit.__dict__["operations"] = _OperationStore.of_text(partial(_while_paused, store_in_full, circuit.gate_data), (*found, {}))
             return circuit
     return in_full()
 
@@ -855,6 +856,26 @@ def _own_value(value, made: dict):
     return found[1]
 
 
+def _copied_dicts(held: list):
+    """{id: copy} of the dicts of `held`, and a second dict like the one of `_own_value` if they hold more than plain values."""
+    copies = dict(zip(map(id, held), map(dict.copy, held)))
+    inner = []
+    for value in chain.from_iterable(map(dict.values, copies.values())):
+        if type(value) in _PLAIN_TYPES:
+            continue
+        inner.append(value)
+    if not inner:
+        return copies
+    made: dict = {}
+    if (_DICT_TYPE.issuperset(map(type, inner))
+            and _PLAIN_TYPES.issuperset(map(type, chain.from_iterable(map(dict.values, inner))))):
+        made = dict(zip(map(id, inner), zip(inner, map(dict.copy, inner))))
+    else:
+        for value in inner:
+            _own_value(value, made)
+    return copies, made
+
+
 class Snapshot:
     """
     A circuit as it is when this is made, whatever happens later to the circuit, its instructions or their
@@ -904,22 +925,10 @@ class Snapshot:
             listed = native.store_frame_params(held, len(held))
             if listed is not None:
                 return listed
-        made: dict = {}
         if not _DICT_TYPE.issuperset(map(type, held)):
+            made: dict = {}
             return {id(value): _own_value(value, made) for value in held}
-        with _gc_paused():
-            copies = dict(zip(map(id, held), map(dict.copy, held)))
-            inner = [value for value in chain.from_iterable(map(dict.values, copies.values()))
-                     if type(value) not in _PLAIN_TYPES]
-            if not inner:
-                return copies
-            if (_DICT_TYPE.issuperset(map(type, inner))
-                    and _PLAIN_TYPES.issuperset(map(type, chain.from_iterable(map(dict.values, inner))))):
-                made = dict(zip(map(id, inner), zip(inner, map(dict.copy, inner))))
-            else:
-                for value in inner:
-                    _own_value(value, made)
-        return copies, made
+        return _while_paused(_copied_dicts, held)
 
     def circuit(self) -> Circuit:
         """
@@ -933,15 +942,17 @@ class Snapshot:
             made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)
             if type(parts) is _OperationStore:
                 # The store gives its list of instructions to one circuit, so its lock lets one thread make that.
-                with parts.lock:
-                    if self._circuit is None:
-                        made.__dict__["operations"] = parts
-                        self._circuit = made
+                _under_lock(parts.lock, self._give_once, made, parts)
             else:
                 made.operations = self._instructions(*parts)
                 self._circuit = made
             self._parts = None
         return self._circuit
+
+    def _give_once(self, made, parts):
+        if self._circuit is None:
+            made.__dict__["operations"] = parts
+            self._circuit = made
 
     @staticmethod
     def _instructions(operations, fields, arrays, params, held, copies) -> list:

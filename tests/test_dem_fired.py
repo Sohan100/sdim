@@ -425,6 +425,10 @@ def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
     sampler = dem.compile_sampler(seed=1)
     det, obs, fired = sampler.sample(1, return_fired=True)
     sampler.apply_fired(fired)
+    fresh = dem.compile_sampler(seed=1)
+    start = time.perf_counter()
+    fresh.apply_fired(fired)        # the first call of a sampler makes the arrays that the later ones read
+    first = time.perf_counter() - start
     best = math.inf
     for _ in range(5):
         start = time.perf_counter()
@@ -432,7 +436,7 @@ def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
         best = min(best, time.perf_counter() - start)
     assert np.array_equal(det, again_det) and np.array_equal(obs, again_obs)
     if JIT:     # the time of compiled kernels
-        assert best < 1e-3, f"a one-shot replay took {best * 1e3:.2f} ms"
+        assert best < first / 20, f"a one-shot replay took {best * 1e3:.2f} ms, the first call {first * 1e3:.2f} ms"
 
 
 # --------------------------------------------------------------------------

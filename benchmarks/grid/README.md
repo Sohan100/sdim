@@ -63,8 +63,12 @@ A cell is slow at 1.3 times its baseline ratio in both orders, and again when it
 second time. A job of `canary.yml` runs it, and nothing waits for it. A planted slowdown of
 1.5 times in the frame sampler turned both frame cells slow and no other.
 
-The baseline was written on a Xeon, with sdim held to AVX2. Ratios shift with the CPU, so write
-it again from a run on CI's runners (`--update`) before the check blocks anything.
+The baseline has the ratios of every CPU model that CI's runners had in December 2026, with sdim
+held to AVX2. They repeat within a few percent on one model, but the cells with large output differ
+by up to three times between models of one maker. A model that isn't in the file is held to the
+highest ratio of its maker. `--update` writes the ratios of the CPU it runs on and keeps the others.
+Three Intel models (8370C, 8573C and 6973P-C) have only runs from before the faster samples of
+many detectors, so their two `frame_sample` ratios are up to twice what they would be now.
 
 ## Adding a tool
 

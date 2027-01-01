@@ -24,7 +24,8 @@ bool core_shot(const CircuitCore& core, bool resets, Isa isa, std::uint64_t seed
 // core_of_store.cpp: the calls of a store (sdim.circuit._OperationStore) as an object that the engines run, with the loops that it has.
 // kind_of(gate, head, value) gives (channel, p, factor, inverse, slot) of a gate with params, or None, and for a gate whose operands
 // are in its params (shape, words, tag) too. Null for a circuit that an object can't hold. An engine refuses the gates it doesn't know. The caller holds the GIL.
-std::shared_ptr<CircuitCore> core_of_store(nanobind::handle store, std::int64_t n, std::int64_t q, nanobind::handle kind_of);
+// With `labels` a detector or observable can have a label next to its text, whose params kind_of then puts into a slot.
+std::shared_ptr<CircuitCore> core_of_store(nanobind::handle store, std::int64_t n, std::int64_t q, nanobind::handle kind_of, bool labels);
 // chp_core.cpp: the object of the text of a .chp file.
 nanobind::object core_of_chp(nanobind::str text, std::int64_t skip, std::int64_t declared, std::int64_t q, nanobind::handle kind_of);
 // circuit_core_calls.cpp: the object of Python for a circuit, None for null.

@@ -169,7 +169,6 @@ next call starts at a new block whatever the number of shots was.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 import math
 import operator
 import threading
@@ -186,6 +185,7 @@ from ._model_store import ModelStore as _ModelStore
 from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
 from ._arrays import same_array
+from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from ._signals import whole_tuple
 
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
@@ -1533,7 +1533,7 @@ class _FaultCountDraws:
 # The stratified estimator
 
 
-@dataclass
+@_as_dataclass()
 class FaultCountEstimate:
     """
     A logical error rate estimated stratum by stratum of the fault count K.
@@ -1599,6 +1599,34 @@ class FaultCountEstimate:
     zero_failure_bound: float
     discards: np.ndarray | None = None
     kept_probability: float = 1.0
+
+    def __init__(self, kmin: int, probabilities: np.ndarray, shots: np.ndarray, failures: np.ndarray,
+                 rates: np.ndarray, rate_errors: np.ndarray, estimate: float, standard_error: float, tail: float,
+                 below: float, unsampled: float, zero_failure_bound: float, discards: np.ndarray | None = None,
+                 kept_probability: float = 1.0):
+        self.kmin = kmin
+        self.probabilities = probabilities
+        self.shots = shots
+        self.failures = failures
+        self.rates = rates
+        self.rate_errors = rate_errors
+        self.estimate = estimate
+        self.standard_error = standard_error
+        self.tail = tail
+        self.below = below
+        self.unsampled = unsampled
+        self.zero_failure_bound = zero_failure_bound
+        self.discards = discards
+        self.kept_probability = kept_probability
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("FaultCountEstimate", (
+        "kmin", "probabilities", "shots", "failures", "rates", "rate_errors", "estimate", "standard_error", "tail",
+        "below", "unsampled", "zero_failure_bound", "discards", "kept_probability"), generated=True)
+    __eq__ = _dataclass_eq("FaultCountEstimate", (
+        "kmin", "probabilities", "shots", "failures", "rates", "rate_errors", "estimate", "standard_error", "tail",
+        "below", "unsampled", "zero_failure_bound", "discards", "kept_probability"))
 
     @property
     def upper_bound(self) -> float:

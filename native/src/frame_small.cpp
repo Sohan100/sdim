@@ -77,6 +77,8 @@ public:
         return nb::make_tuple(det, obs);
     }
 
+    uint64_t next_seed() const { return seed(); }
+
     // For the garbage collector: the functions refer to their module, and that keeps this object.
     static int traverse(PyObject* self, visitproc visit, void* arg) {
         Py_VISIT(Py_TYPE(self));
@@ -92,7 +94,7 @@ public:
     }
 
 private:
-    // What `with store` does (sdim.circuit._OperationStore): its lock, and one more reader.
+    // What sdim.circuit._OperationStore.held does: its lock, and one more reader.
     class Reader {
     public:
         Reader(const SmallCalls& names, nb::handle store) : names_(names), store_(store) {
@@ -209,11 +211,12 @@ void bind_frame_small(nb::module_& m) {
     static PyType_Slot slots[] = {{Py_tp_traverse, reinterpret_cast<void*>(&SmallCalls::traverse)},
                                   {Py_tp_clear, reinterpret_cast<void*>(&SmallCalls::clear)},
                                   {0, nullptr}};
-    m.def("kept_count", &KeptCounts::count);
+    m.def("kept_count", [](double mean, uint64_t u) { return KeptCounts::count(mean, u, false); });
     nb::class_<SmallCalls>(m, "SmallCalls", nb::type_slots(slots))
         .def(nb::init<const std::string&, nb::object, nb::object, int64_t, int64_t, int64_t, nb::object, nb::object>())
         .def("first", &SmallCalls::first)
-        .def("again", &SmallCalls::again);
+        .def("again", &SmallCalls::again)
+        .def("_seed", &SmallCalls::next_seed);
 }
 
 }  // namespace sdim_native

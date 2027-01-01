@@ -162,8 +162,8 @@ def test_many_rounds_stay_folded():
 
 
 @pytest.mark.parametrize("text", [
-    "M !0", "CX rec[-1] 0", "H 0 0 x", "CX 0", "CX 1 1", "M(0.1) 0", "DETECTOR rec[-1]", "REPEAT 0 {\nH 0\n}", "REPEAT 2 {\nH 0", "}",
-    "H 0 }", "MPP X0*X1", "S[T] 0", "X_ERROR(0.9) 0", "X_ERROR 0", "H(1) 0", "h 0", "H 16777216", "H 0 # \u2028", "NOPE 1",
+    "M !0", "CX rec[-1] 0", "H 0 0 x", "CX 0", "CX 1 1", "M(0.9) 0", "DETECTOR rec[-1]", "REPEAT 0 {\nH 0\n}", "REPEAT 2 {\nH 0", "}",
+    "H 0 }", "MPP X0*X0", "MPP(0.7) X0", "S[T] 0", "X_ERROR(0.9) 0", "X_ERROR 0", "H(1) 0", "h 0", "H 16777216", "H 0 # \u2028", "NOPE 1",
     "REPEAT 2 {\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n}",
 ])
 def test_other_text_is_left_to_the_present_reader(text):

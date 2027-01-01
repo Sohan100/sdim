@@ -120,7 +120,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import _ancilla, _backend, _extension, _tags, circuit as circuit_module, gatedata, pauli_channel as _pauli_channel
-from ._gc import _gc_paused
+from ._gc import while_paused as _while_paused
 from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr
 from ._observables import has_parts, lowered
 from .pauli_channel import _LazyPattern
@@ -1202,9 +1202,8 @@ def _read_arrays(native, text: str, dimension: int, most: tuple, make, want_info
         # The first append sets up the store's C++ side.
         circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
     tables, ids = _read_tables()
-    with _gc_paused():
-        return native.read_stim(text, dimension, tables, ids, *most, make, circuit_module._reuse_or_canonical,
-                                gatedata.parse_pauli_product, want_info)
+    return _while_paused(native.read_stim, text, dimension, tables, ids, *most, make, circuit_module._reuse_or_canonical,
+                         gatedata.parse_pauli_product, want_info)
 
 
 def _store_of_text(native, core, text: str, dimension: int, most: tuple, gate_data):
@@ -1214,8 +1213,7 @@ def _store_of_text(native, core, text: str, dimension: int, most: tuple, gate_da
         return Circuit(num_qudits, dimension, None, gate_data)
 
     if circuit_module._append_known is not circuit_module._first_append_known:
-        with _gc_paused():
-            circuit = native.read_core_arrays(core, *_read_tables(), make, circuit_module._reuse_or_canonical, gatedata.parse_pauli_product)
+        circuit = _while_paused(native.read_core_arrays, core, *_read_tables(), make, circuit_module._reuse_or_canonical, gatedata.parse_pauli_product)
         if circuit is not None:
             return circuit.__dict__["operations"]
     read = _read_arrays(native, text, dimension, most, make, False)
@@ -1249,6 +1247,8 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
                 # The engines run the object. The arrays for all other code are read when it asks for them.
                 circuit.__dict__["operations"] = circuit_module._OperationStore.of_text(
                     partial(_store_of_text, native, core, text, dimension, most, gate_data), (core, [], {}))
+                if core.ancilla_uses:
+                    _ancilla.mark(circuit, core.num_qudits - 1, core.ancilla_uses)
                 return circuit, None
 
     def make(num_qudits):
@@ -1740,13 +1740,11 @@ def _with_heralds(text: str, ancilla: int, tags: list | None = None) -> str:
 def _without_magic(circuit: Circuit) -> Circuit:
     """The circuit without its non-Clifford gates, for reading the detector expressions."""
     from . import gatedata
-    import copy
 
     # Gates that only sdim.magic runs add no records, so leaving them out keeps every record index.
     magic_only = getattr(gatedata, "_MAGIC_ONLY_GATE_IDS", gatedata.NON_CLIFFORD_GATE_IDS)
-    out = copy.copy(circuit)
-    out.operations = [op for op in _instructions_of(circuit) if op.gate_id not in magic_only]
-    return out
+    kept = [op for op in _instructions_of(circuit) if op.gate_id not in magic_only]
+    return circuit_module._copy_with_operations(circuit, kept)
 
 
 def _noise1(params: dict, q: int) -> str:

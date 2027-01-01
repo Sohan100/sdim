@@ -1,12 +1,15 @@
 // Qubit Pauli strings as rows of bits, x and z, 64 qubits to a word and zeros after the last: the native twins of
 // the operations of sdim/_pauli_string.py at q = 2.
 
+#include "held_array.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace nb = nanobind;
 
@@ -73,6 +76,45 @@ void unpack(Words row, LabelsOut out) {
     for (std::size_t k = 0; k < n; ++k) to[k] = static_cast<I64>((from[k >> 6] >> (k & 63)) & 1);
 }
 
+constexpr U64 kLows = 0x0101010101010101ULL;
+
+// x + 2 z of each qubit in a byte, as the kernels for one string take them.
+void states(HeldArray<const U64> x, HeldArray<const U64> z, HeldArray<std::uint8_t> out) {
+    const std::size_t n = out.shape(0);
+    need(x.shape(0) == (n + 63) / 64 && z.shape(0) == x.shape(0));
+    // Bit k of a byte as byte k, 0 or 1.
+    const auto spread = [](U64 byte) { return (((byte * kLows & 0x8040201008040201ULL) + 0x7F7F7F7F7F7F7F7FULL) >> 7) & kLows; };
+    for (std::size_t k = 0; k < n; k += 8) {
+        const std::size_t word = k / 64, shift = k % 64;
+        const U64 eight = spread(x.data()[word] >> shift & 255) | spread(z.data()[word] >> shift & 255) << 1;
+        std::uint8_t bytes[8];
+        for (int i = 0; i < 8; ++i) bytes[i] = static_cast<std::uint8_t>(eight >> (8 * i));
+        std::memcpy(out.data() + k, bytes, n - k < 8 ? n - k : 8);
+    }
+}
+
+// The way back, with x in the first row of `out` and z in the second. Returns the number of Y.
+I64 of_states(HeldArray<const std::uint8_t> state, HeldArray<U64, 2> out) {
+    const std::size_t n = state.shape(0), words = out.shape(1);
+    need(out.shape(0) == 2 && words == (n + 63) / 64);
+    U64 *x = out.data(), *z = x + words;
+    I64 both = 0;
+    for (std::size_t w = 0; w < words; ++w) {
+        x[w] = z[w] = 0;
+        for (std::size_t k = 64 * w; k < n && k < 64 * w + 64; k += 8) {
+            std::uint8_t bytes[8] = {};
+            std::memcpy(bytes, state.data() + k, n - k < 8 ? n - k : 8);
+            U64 eight = 0;
+            for (int i = 0; i < 8; ++i) eight |= static_cast<U64>(bytes[i]) << (8 * i);
+            const auto gather = [](U64 lows) { return ((lows & kLows) * 0x0102040810204080ULL) >> 56; };
+            x[w] |= gather(eight) << (k % 64);
+            z[w] |= gather(eight >> 1) << (k % 64);
+        }
+        both += std::popcount(x[w] & z[w]);
+    }
+    return both;
+}
+
 }  // namespace
 
 void bind_pauli_bits(nb::module_& m) {
@@ -80,6 +122,8 @@ void bind_pauli_bits(nb::module_& m) {
     m.def("pauli_bits_commutator", &commutator, "x1"_a.noconvert(), "z1"_a.noconvert(), "x2"_a.noconvert(),
           "z2"_a.noconvert());
     m.def("pauli_bits_pack", &pack, "x"_a.noconvert(), "z"_a.noconvert(), "out"_a.noconvert());
+    m.def("pauli_bits_states", &states);
+    m.def("pauli_bits_of_states", &of_states);
     m.def("pauli_bits_unpack", &unpack, "row"_a.noconvert(), "out"_a.noconvert());
 }
 

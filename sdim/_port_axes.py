@@ -14,6 +14,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._matmul_mod import matmul
+
 
 class ForwardAxes:
     """
@@ -139,9 +141,9 @@ class ForwardAxes:
         mod, (sx, sz, c), n = self.modulus, self.images, self.size
         x, z = (np.array([row[i] for row in rows], dtype=np.int64).reshape(len(rows), n) % mod for i in (0, 1))
         # [S u, S e] = [u, e], with e the X of a wire and then the Z of it.
-        form = (_product(z, sx, mod) - _product(x, sz, mod)) % mod
+        form = (matmul(z, sx, mod) - matmul(x, sz, mod)) % mod
         labels = np.concatenate((-form[:, n:] % mod, form[:, :n]), axis=1)
-        phases = (np.array([row[2] for row in rows], dtype=np.int64) - _product(labels, c[:, None], mod)[:, 0]) % mod
+        phases = (np.array([row[2] for row in rows], dtype=np.int64) - matmul(labels, c[:, None], mod)[:, 0]) % mod
         found = [self.bits(u[:n], u[n:], int(phase)) for u, phase in zip(labels, phases)]
         return (np.array([np.concatenate(row[:2]) for row in found], dtype=np.int64).reshape(len(rows), 2 * n),
                 np.array([row[2] for row in found], dtype=np.int64))
@@ -232,12 +234,6 @@ def decision_operators(sweep, first: int, classes: list) -> DecisionOperators:
         z[n:n + forward.num_records] = forward.reads[:, first + k]
         records.append((np.zeros(size, dtype=np.int64), z, 0))
     return DecisionOperators(np.array(random, dtype=np.int64), *forward.pull_back(records), *forward.pull_back(forward.axes))
-
-
-def _product(a, b, mod: int) -> np.ndarray:
-    """a @ b mod `mod`, for entries in [0, mod) below 2^31 and fewer than 2^16 terms per sum."""
-    high = (a >> 16) @ b % mod if mod > 1 << 16 else 0
-    return (high * (1 << 16) + (a & 0xFFFF) @ b) % mod
 
 
 def _solve(a: np.ndarray, b: np.ndarray, q: int) -> np.ndarray | None:

@@ -18,6 +18,7 @@ import os as _os
 import re
 import sys
 import threading
+from _thread import RLock
 
 import numba
 import numpy as np
@@ -30,6 +31,7 @@ from numba.core.dispatcher import Dispatcher
 from numba.core.typing.templates import Signature
 
 from . import _jit_words  # Register overloads before compiling any sampler.
+from ._locks import under_lock
 from ._signals import raised_by_signal_handler
 
 try:
@@ -179,6 +181,23 @@ def _numba_release():
 
 _TESTED = _numba_release() in _TESTED_NUMBA
 
+
+def _under_compiler_lock(work, *args):
+    """Hold numba's own RLock around our call, preserving the events of its compiler lock."""
+    lock = getattr(global_compiler_lock, "_lock", None)
+    if not _TESTED or type(lock) is not RLock:
+        # A compiler lock whose internals we don't know must use numba's own protocol.
+        with global_compiler_lock:
+            return work(*args)
+    from numba.core import event
+    event.start_event("numba:compiler_lock")
+    try:
+        result = under_lock(lock, work, *args)
+    finally:
+        event.end_event("numba:compiler_lock")
+    return result
+
+
 # Whether this numba is one of those and has the two steps of `FunctionCache.load_overload` that
 # `_QuickLoadCache` calls apart.  Without them every kernel loads the usual way.
 _QUICK_LOAD = (_TESTED and _rtsys is not None and hasattr(_rtsys, "initialize")
@@ -238,12 +257,14 @@ if _LAZY_LINK:
                 return
             # One thread parses.  `_linking_bitcode` clears only once the engine lists the symbols,
             # since `get_pointer_to_function` asks the engine's list from then on.
-            with global_compiler_lock:
-                if self._linking_bitcode is not None:
-                    # numba's own llvmlite.binding, as in JITCodeLibrary._unserialize.
-                    self._shared_module = _codegen.ll.parse_bitcode(self._linking_bitcode)
-                    self._codegen._engine._load_defined_symbols(self._shared_module)
-                    self._linking_bitcode = None
+            _under_compiler_lock(self._parse_locked)
+
+        def _parse_locked(self):
+            if self._linking_bitcode is not None:
+                # numba's own llvmlite.binding, as in JITCodeLibrary._unserialize.
+                self._shared_module = _codegen.ll.parse_bitcode(self._linking_bitcode)
+                self._codegen._engine._load_defined_symbols(self._shared_module)
+                self._linking_bitcode = None
 
         def _get_module_for_linking(self):
             self._parse_linking_bitcode()
@@ -429,12 +450,16 @@ class _QuickLoadCache(FunctionCache):
             return super()._load_overload(sig, target_context)
         # The JIT codegen is one object for the whole process.  It makes `_LazyLinkLibrary`s only
         # while this kernel loads, under the lock that every numba compile and load holds.
-        with global_compiler_lock:
+        return _under_compiler_lock(self._load_lazy, codegen, sig, target_context)
+
+    def _load_lazy(self, codegen, sig, target_context):
+        try:
             codegen._library_class = _LazyLinkLibrary
-            try:
-                return super()._load_overload(sig, target_context)
-            finally:
+            result = super()._load_overload(sig, target_context)
+        finally:
+            if "_library_class" in codegen.__dict__:    # unless interrupted before the assignment
                 del codegen._library_class
+        return result
 
 
 def _kernel(func=None, **options):

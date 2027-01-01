@@ -201,7 +201,6 @@ dicts.
 
 from __future__ import annotations
 
-import copy
 import functools
 import itertools
 import json
@@ -216,19 +215,20 @@ from typing import NamedTuple
 import numpy as np
 
 from ._arrays import same_array
-from ._locks import IN_A_CALL
+from ._gc import while_paused as _while_paused
+from ._locks import FORKING as _FORKING, IN_A_CALL, let_fork as _let_fork
 from ._signals import interrupt_behind, whole_tuple
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
 from . import _backend, _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .gatedata import OBSERVABLE_PART, SWEEP, ObservablePartsError, SweepError, _non_clifford_gate_error, signed_t_weight, t_phase_order
-from .circuit import Circuit, CircuitInstruction, operations_of
+from .circuit import Circuit, CircuitInstruction, _copy_with_operations, operations_of
 from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
                   _BlockStream, _LOG_KEEP_CACHE, _cached_log_keep, _log_keep, _canonical_line, _class_rows, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
-                  _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
+                  _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _pairwise_sum, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _sample_threads, _scale_lines,
                   _segments, _store_resolver, is_store)
@@ -284,6 +284,7 @@ _PIECE_BYTES = 1 << 19
 # Up to this many shots `MagicSampler._draw` draws the block of its last rows together with the whole blocks.
 _TOGETHER_SHOTS = 1 << 14
 _MAX_DIMENSION = 2 ** 31 - 1
+_U1, _I8 = np.dtype(np.uint8), np.dtype(np.int64)       # NumPy has one object of each
 
 
 class MagicCircuitError(ValueError):
@@ -583,14 +584,32 @@ _STORE_REFUSED = np.zeros(256, dtype=bool)
 _STORE_REFUSED[36:] = True
 _DECOMPOSED_NAMES = {_CS: "CS", _CS_INV: "CS_INV", _CCZ: "CCZ", _CH: "CH", _TPP: "TPP", _TPP_INV: "TPP_INV",
                      _SPP: "SPP", _SPP_INV: "SPP_INV"}
-#: The ops of the decomposed gates as `_store_expander` gives them, by (gate, d) or (gate, d, Pauli).
+#: The ops of the decomposed gates as `_expand_gate` gives them, by (gate, d) or (gate, d, Pauli).
 _EXPANSIONS: dict = {}
 _MAX_EXPANSIONS = 4096
+_STORE_KEPT: dict = {}      # by dimension, the arguments of magic_store that depend on nothing else
 
 
-def _store_expander(d: int, gate_id):
+def _expanded_ops(d: int, gate_id, name, qudits, params) -> tuple:
+    """The ops of `_expand_gate`."""
+    parts = decompose(name, qudits, params, d)
+    rotations = sum(op[0] == "T" for op in parts)
+    out = []
+    for op in parts:
+        if op[0] == "T":
+            weight = int(op[2])
+            place = 1 + sum(row[4] != 0 for row in out)
+            out.append((_T, op[1], -1, -1, weight,
+                        f"{_rotation_name(weight, d)} ({name}, rotation {place}/{rotations})"))
+        else:
+            scalar = op[3]["a"] % d if op[0] == "MUL" else -1
+            out.append((gate_id(op[0]), op[1], -1 if op[2] is None else op[2], scalar, 0, None))
+    return tuple(out)
+
+
+def _expand_gate(d: int, gate_data, gate, qudit, target, params):
     """
-    The `expand(gate, qudit, target, params)` of the C++ reader of stores (magic_store).
+    The `expand(gate, qudit, target, params)` of the C++ reader of stores (magic_store), with the first two arguments given.
 
     For FEEDBACK it is (record, x, z) with the record as written. For a gate that `decompose` splits it is
     (ops, qudits) with ops a tuple of (gate id, qudit, target or -1, scalar or -1, weight of a T gate or 0,
@@ -598,59 +617,42 @@ def _store_expander(d: int, gate_id):
     which stand for the entries of `qudits`. Otherwise `qudits` is None. The result is None where `_parse` would
     raise or read a parameter of another type.
     """
-    from .gatedata import feedback_label
-
-    def ops_of(name, qudits, params):
-        parts = decompose(name, qudits, params, d)
-        rotations = sum(op[0] == "T" for op in parts)
-        out = []
-        for op in parts:
-            if op[0] == "T":
-                weight = int(op[2])
-                place = 1 + sum(row[4] != 0 for row in out)
-                out.append((_T, op[1], -1, -1, weight,
-                            f"{_rotation_name(weight, d)} ({name}, rotation {place}/{rotations})"))
-            else:
-                scalar = op[3]["a"] % d if op[0] == "MUL" else -1
-                out.append((gate_id(op[0]), op[1], -1 if op[2] is None else op[2], scalar, 0, None))
-        return tuple(out)
-
-    def expand(gate, qudit, target, params):
-        if gate == _FEEDBACK:
-            record, pauli = params.get("rec"), params.get("pauli")
-            if type(record) is not int or type(pauli) is not str or not -2 ** 62 < record < 2 ** 62:
-                return None
-            try:
-                return record, *feedback_label(pauli, d)
-            except KeyError:
-                return None
-        qudits = pauli = None
-        # The undo of a fidelity writes a rotation as one TPP with its weight (see _magic_gates.tpp).
-        weight = params.get("_weight", 1)
-        if type(weight) is not int:
+    if gate == _FEEDBACK:
+        record, pauli = params.get("rec"), params.get("pauli")
+        if type(record) is not int or type(pauli) is not str or not -2 ** 62 < record < 2 ** 62:
             return None
-        if gate == _CCZ:
-            qudits = tuple(params["qudits"])
-        elif gate in _TWO_QUDIT_MAGIC:
-            qudits = qudit, target
-        else:
-            pauli = params.get("pauli")
-            if type(pauli) is not str:
-                return None
-        if qudits is not None and (len(set(qudits)) != len(qudits) or any(type(q) is not int for q in qudits)):
+        from .gatedata import feedback_label
+        try:
+            return record, *feedback_label(pauli, d)
+        except KeyError:
             return None
-        key = gate, d, pauli, weight
-        ops = _EXPANSIONS.get(key)
-        if ops is None:
-            try:
-                ops = ops_of(_DECOMPOSED_NAMES[gate], () if qudits is None else tuple(range(len(qudits))), params)
-            except (ValueError, IndexError, KeyError, TypeError):
-                return None
-            if len(_EXPANSIONS) >= _MAX_EXPANSIONS:
-                _EXPANSIONS.clear()
-            _EXPANSIONS[key] = ops
-        return ops, qudits
-    return expand
+    qudits = pauli = None
+    # The undo of a fidelity writes a rotation as one TPP with its weight (see _magic_gates.tpp).
+    weight = params.get("_weight", 1)
+    if type(weight) is not int:
+        return None
+    if gate == _CCZ:
+        qudits = tuple(params["qudits"])
+    elif gate in _TWO_QUDIT_MAGIC:
+        qudits = qudit, target
+    else:
+        pauli = params.get("pauli")
+        if type(pauli) is not str:
+            return None
+    if qudits is not None and (len(set(qudits)) != len(qudits) or any(type(q) is not int for q in qudits)):
+        return None
+    key = gate, d, pauli, weight
+    ops = _EXPANSIONS.get(key)
+    if ops is None:
+        try:
+            ops = _expanded_ops(d, gate_data.get_gate_id, _DECOMPOSED_NAMES[gate],
+                                () if qudits is None else tuple(range(len(qudits))), params)
+        except (ValueError, IndexError, KeyError, TypeError):
+            return None
+        if len(_EXPANSIONS) >= _MAX_EXPANSIONS:
+            _EXPANSIONS.clear()
+        _EXPANSIONS[key] = ops
+    return ops, qudits
 
 
 def _parse_store(circuit: Circuit, d: int, n_qudits: int):
@@ -719,9 +721,13 @@ def _store_arguments(circuit: Circuit, d: int, n_qudits: int, whole: bool = Fals
     gates = circuit if whole else _store_gates(circuit)
     if gates is None:
         return None
-    return (gates, n_qudits, circuit.dimension, d, _store_resolver(d), _STORE_REFUSED, _N1,
-            *(1.0 - 1 / d ** k for k in (1, 2, 4)), _class_rows(d), _store_expander(d, circuit.gate_data.get_gate_id),
-            (_rotation_name(1, d), _rotation_name(-1, d)))
+    kept = _STORE_KEPT.get(d)
+    if kept is None:
+        if len(_STORE_KEPT) >= _MAX_EXPANSIONS:
+            _STORE_KEPT.clear()
+        kept = _STORE_KEPT[d] = (*(1.0 - 1 / d ** k for k in (1, 2, 4)), _class_rows(d)), (_rotation_name(1, d), _rotation_name(-1, d))
+    return (gates, n_qudits, circuit.dimension, d, _store_resolver(d), _STORE_REFUSED, _N1, *kept[0],
+            functools.partial(_expand_gate, d, circuit.gate_data), kept[1])
 
 
 def _written(found: tuple, d: int, n_qudits: int) -> tuple:
@@ -898,8 +904,7 @@ class _Sweep:
                 kept.append(instr)
                 kept_instr.append(index)
 
-        stripped = copy.copy(circuit)
-        stripped.operations = kept
+        stripped = _copy_with_operations(circuit, kept)
         # _build_ir also draws one noise sample, which is not used.
         try:
             ir_array, _, detector_info = Program._build_ir([stripped], 1, rng=unread_draws())
@@ -2121,8 +2126,7 @@ def analyze(circuit: Circuit, *, compress: bool = True, drop_gates: bool = False
         TypeError: If `circuit` is not a `Circuit`.
     """
     circuit = one_added_up(circuit)
-    with _gc_paused():
-        return _analyze(circuit, compress, drop=bool(drop_gates))
+    return _while_paused(functools.partial(_analyze, circuit, compress, drop=bool(drop_gates)))
 
 
 def _gauge_rows(sweep: _Sweep, events, ptr, tgt, val, rep, gauge_end: int, compress: bool, n_real: int) -> tuple:
@@ -2608,8 +2612,7 @@ def _read_noise_rows(circuit: Circuit, sweep: _Sweep) -> tuple:
     for instr, _ in gates:
         if instr.params is not checked or instr.gate_id != checked_gate:
             if not _plain_noise_gate(instr):
-                only = copy.copy(circuit)
-                only.operations = [gate for gate, _ in gates]
+                only = _copy_with_operations(circuit, [gate for gate, _ in gates])
                 Program._build_ir([only], 1, rng=unread_draws())
                 break
             checked, checked_gate = instr.params, instr.gate_id
@@ -3035,10 +3038,14 @@ class _FaultTable:
                                  f"and mechanism {m}{name} is one. A general Pauli channel is not a subgroup, so it "
                                  "has no basis of lines. Pass approximate=True for first-order lines, at most one "
                                  "per row of the table.")
-        with _gc_paused():
+
+        def build():
             mechanisms, origin, rotating = self._line_mechanisms(n_real)
             dem = DetectorErrorModel(int(an.dimension), an.num_detectors, an.num_observables, mechanisms,
                                      list(an.detector_labels), list(an.observable_labels))
+            return dem, origin, rotating
+
+        dem, origin, rotating = _while_paused(build)
         lines = dem.to_generator_lines(approximate=bool(approximate))
         lines.line_mechanism = [origin[i] for i in lines.line_mechanism]
         lines.approximate = lines.approximate or rotating
@@ -3848,12 +3855,16 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_g
 
 def _model(circuit: Circuit, merge: bool, compress: bool, drop_gates: bool, compiled: _CompiledCircuit | None) -> MagicModel:
     """`model` of a circuit that `_native_compile` has tried."""
-    with _gc_paused():
-        made, written, clash = (None, None if drop_gates else (), False) if compiled is None else compiled.parts()
-        if made is not None:
-            return made
-        analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))
-        return _build_model(analysis, faults, merge)
+    return _while_paused(_model_paused, circuit, merge, compress, drop_gates, compiled)
+
+
+def _model_paused(circuit: Circuit, merge: bool, compress: bool, drop_gates: bool, compiled: _CompiledCircuit | None) -> MagicModel:
+    """The body of `_model`."""
+    made, written, clash = (None, None if drop_gates else (), False) if compiled is None else compiled.parts()
+    if made is not None:
+        return made
+    analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))
+    return _build_model(analysis, faults, merge)
 
 
 # ------------------------------------------------------------------------------ the exported model
@@ -4294,8 +4305,7 @@ class MagicDetectorErrorModel(_FaultTable):
             ValueError: If a source has a line break or a space at either end, or a label has a
                 lone surrogate pair: they would not read back unchanged.
         """
-        with _gc_paused():
-            return self._text()
+        return _while_paused(self._text)
 
     def _text(self) -> str:
         """The body of `__str__`."""
@@ -4459,8 +4469,7 @@ class MagicDetectorErrorModel(_FaultTable):
                 line names an unknown table or does not have one row per coordinate. Also as
                 the constructor raises.
         """
-        with _gc_paused():
-            return cls._parse(text)
+        return _while_paused(cls._parse, text)
 
     @classmethod
     def _parse(cls, text: str) -> "MagicDetectorErrorModel":
@@ -5360,11 +5369,12 @@ class MagicSampler:
         mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
         early_needed = counts and mask is not None and len(mask) > 0
         fired = return_fired or return_coins or early_needed
-        a = self._arrays
-        packed = (bit_packed and not fired and mask is None and not append_observables and shots >= _SAMPLE_CHUNK
-                  and (self._wide_walk(shots, True, threads) if _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is None
-                       # With `threads` only the plan writes packed rows. Once made it stays.
-                       else threads is None or self._has_mechanisms and self._lane_plan(shots) is not None))
+        packed = False
+        if bit_packed and not fired and mask is None and not append_observables and shots >= _SAMPLE_CHUNK:
+            a = self._arrays        # which end the calls from the compiled circuit, so the others don't read them
+            packed = (self._wide_walk(shots, True, threads) if _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is None
+                      # With `threads` only the plan writes packed rows. Once made it stays.
+                      else threads is None or self._has_mechanisms and self._lane_plan(shots) is not None)
         kept = None if fired or mask is None else self._draw_kept(shots, mask, threads)
         result = self._draw(shots, fired, threads, packed) if kept is None else kept
         coins = None
@@ -5527,6 +5537,8 @@ class MagicSampler:
         """
         lock = self._lock
         outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
+        if _FORKING and not outer:
+            _let_fork()
         try:
             if not outer:
                 lock.acquire()          # in the `try`, for a signal handler that raises right after it
@@ -5704,12 +5716,13 @@ class MagicSampler:
 
         It draws the calls that `magic_walk` would, as long as nobody has read the arrays of the model.
         """
-        item = {"|u1": 1, "<i8": 8}.get(self._dtype.str, 0)
+        dtype = self._dtype
+        item = 1 if dtype is _U1 else 8 if dtype is _I8 else {"|u1": 1, "<i8": 8}.get(dtype.str, 0)
         compiled = self._compiled
-        blocks = -(-shots // _SAMPLE_CHUNK)
+        saves = self._lane_saves(shots)
         if (self._dimension != 2 and not self._axis_free or not self._num_detectors or not item
-                or (threads or _sample_threads(blocks, shots, compiled.sizes[3])) > 1
-                or self._lane_saved + self._lane_saves(shots) >= self._lane_least + _LANE_ARRAYS and self._lane_plan(shots) is not None
+                or threads != 1 and _sample_threads(-(-shots // _SAMPLE_CHUNK), shots, compiled.sizes[3], threads) > 1
+                or self._lane_saved + saves >= self._lane_least + _LANE_ARRAYS and self._lane_plan(shots) is not None
                 or "_arrays" in self.__dict__ or _native_walk() is None):
             self._first = False
             return None
@@ -5719,12 +5732,14 @@ class MagicSampler:
             rest_det, rest_obs, used = self._rest
             rest = rest_det, rest_obs
         n = (shots + used - 1) // _SAMPLE_CHUNK if used else -(-shots // _SAMPLE_CHUNK)
-        found = compiled.held.call(self._stream.states(block, n), shots, rest, used, item, _backend.native_isa())
+        start, gamma = self._stream._key
+        found = compiled.held.call((start + (4 * block + 1) * gamma) % (1 << 64), gamma, n, shots, rest, used, item,
+                                   _backend.native_isa())
         if found is None:
             self._first = False
             return None
         if self._lanes is None:
-            self._lane_saved += self._lane_saves(shots)
+            self._lane_saved += saves
         return self._given(*found, shots, n, used)
 
     def _lane_call(self, shots: int, threads):
@@ -5744,7 +5759,9 @@ class MagicSampler:
             if n * _SAMPLE_CHUNK * ns > _TEAM_NS[1]:
                 return None  # `draw_lanes` takes long calls apart
             team = team_size(n, ns, threads)
-        det, obs, last = native.magic_lane_call(self._lanes, self._stream.states(block, n), shots, rest, used,
+        # With the states of the next blocks a small call draws them too, for the calls after it.
+        states = self._stream.states(block, n + 8 if n <= 4 else n)
+        det, obs, last = native.magic_lane_call(self._lanes, states, shots, rest, used,
                                                 self._num_detectors, self._lane_item, _backend.native_isa(), team)
         return self._given(det, obs, last, shots, n, used)
 
@@ -6161,27 +6178,28 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
                         f"not {type(source).__name__}")
     source = one_added_up(source)
     _sample_dtype(dtype, source.dimension)
+    # Without a pause of the garbage collector, since the C++ code makes few Python objects.
+    compiled = _native_compile(source, True, merge)
+    if compiled is not None and compiled.held.complete:
+        return MagicSampler(compiled, seed, dtype)
     if not _state:
-        with _gc_paused():
-            compiled = _native_compile(source, True, merge)
-        return MagicSampler(compiled if compiled is not None and compiled.held.complete else
-                            _model(source, merge, True, False, compiled), seed, dtype)
-    made = None
-    if _state:
-        # When two T gates do not commute even after every merge, `model` refuses the circuit for sure.
-        from . import _magic_engine
-        with _gc_paused():
-            made, written, clash = _native_model(source, True, merge)
+        return MagicSampler(_model(source, merge, True, False, compiled), seed, dtype)
+    # `_state` is private: circuits whose T gates do not commute go to the state engine.
+    from . import _magic_engine
+    if compiled is not None:
+        def look():
+            _, written, clash = compiled.parts()
+            # When two T gates do not commute even after every merge, `model` refuses the circuit for sure.
             sweep = _Sweep(source, written=written) if clash else None
-            quiet = _magic_engine.clashing(sweep) if clash else None
+            return sweep, _magic_engine.clashing(sweep) if clash else None
+
+        sweep, quiet = _while_paused(look)
         if quiet is not None:
             return _magic_engine.StateSampler(source, seed, dtype, strict=True, _sweep=sweep, _quiet=quiet)
     try:
-        return MagicSampler(model(source, merge=merge) if made is None else made, seed, dtype)
+        return MagicSampler(_model(source, merge, True, False, compiled), seed, dtype)
     except MagicCircuitError as error:
-        # `_state` is private: circuits whose T gates do not commute then go to the state engine.
-        from . import _magic_engine
-        if not _state or error.code not in _magic_engine.CODES:
+        if error.code not in _magic_engine.CODES:
             raise
     return _magic_engine.StateSampler(source, seed, dtype, strict=True)
 
@@ -6408,8 +6426,7 @@ class ExactCorrector:
         """
         if self._reading is not None:
             return self._reading
-        with _gc_paused():
-            self._reading = self._build_reading_map()
+        self._reading = _while_paused(self._build_reading_map)
         return self._reading
 
     def _build_reading_map(self) -> tuple:
@@ -6456,30 +6473,33 @@ class ExactCorrector:
         """
         if self._rest is not None:
             return self._rest
-        with _gc_paused():
-            model, d, lines = self._model, self.dimension, self.lines
-            rptr, rrow, rcoef = (a.tolist() for a in self._reading_map())
-            gptr = np.asarray(model.generator_ptr, dtype=np.int64)
-            of_line = np.asarray(lines.line_mechanism, dtype=np.int64)
-            of_row = np.repeat(np.arange(len(gptr) - 1, dtype=np.int64), np.diff(gptr))
-            ptr, targets, values = [0], [], []
-            for i, mechanism in enumerate(lines.mechanisms):
-                rest = dict(mechanism.generators[0])
-                for r, c in zip(rrow[rptr[i]:rptr[i + 1]], rcoef[rptr[i]:rptr[i + 1]]):
-                    for t, y in model.f(r).items():
-                        rest[t] = (rest.get(t, 0) - c * y) % d
-                kept = sorted((t, y) for t, y in rest.items() if y)
-                targets.extend(t for t, _ in kept)
-                values.extend(y for _, y in kept)
-                ptr.append(len(targets))
-            sure = np.full(len(of_line), -1, dtype=np.int64)
-            if d == 2:
-                one = np.diff(gptr)[of_line] == 1
-                one &= self._row_rotates[np.minimum(gptr[of_line], max(len(of_row) - 1, 0))].astype(bool)
-                sure[one] = gptr[of_line[one]]
-            self._rest = (np.array(ptr, dtype=np.int64), np.array(targets, dtype=np.int64),
-                          np.array(values, dtype=np.int64), of_line, of_row, sure)
+        self._rest = _while_paused(self._build_rest_map)
         return self._rest
+
+    def _build_rest_map(self) -> tuple:
+        """The body of `_rest_map`."""
+        model, d, lines = self._model, self.dimension, self.lines
+        rptr, rrow, rcoef = (a.tolist() for a in self._reading_map())
+        gptr = np.asarray(model.generator_ptr, dtype=np.int64)
+        of_line = np.asarray(lines.line_mechanism, dtype=np.int64)
+        of_row = np.repeat(np.arange(len(gptr) - 1, dtype=np.int64), np.diff(gptr))
+        ptr, targets, values = [0], [], []
+        for i, mechanism in enumerate(lines.mechanisms):
+            rest = dict(mechanism.generators[0])
+            for r, c in zip(rrow[rptr[i]:rptr[i + 1]], rcoef[rptr[i]:rptr[i + 1]]):
+                for t, y in model.f(r).items():
+                    rest[t] = (rest.get(t, 0) - c * y) % d
+            kept = sorted((t, y) for t, y in rest.items() if y)
+            targets.extend(t for t, _ in kept)
+            values.extend(y for _, y in kept)
+            ptr.append(len(targets))
+        sure = np.full(len(of_line), -1, dtype=np.int64)
+        if d == 2:
+            one = np.diff(gptr)[of_line] == 1
+            one &= self._row_rotates[np.minimum(gptr[of_line], max(len(of_row) - 1, 0))].astype(bool)
+            sure[one] = gptr[of_line[one]]
+        return (np.array(ptr, dtype=np.int64), np.array(targets, dtype=np.int64),
+                np.array(values, dtype=np.int64), of_line, of_row, sure)
 
     def read_lines(self, shot_ptr, line, power) -> Hypothesis:
         """

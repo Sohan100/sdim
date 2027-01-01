@@ -407,6 +407,63 @@ def _flat(dem):
             if tables else None, tables)
 
 
+def test_native_plan_checks_the_actual_class_table_size():
+    native = _native()
+    if native is None:
+        return
+    block, limit, span, ordinary, per_word = build._plan_rules(2, 1024)
+    tables = build._Tables(2)
+
+    def make(probabilities, budget):
+        mechanisms = [ErrorMechanism(p, [{0: 1}, {1: 1}]) for p in probabilities]
+        return native.poisson_plan(mechanisms, ErrorMechanism, 2, 8, 1024, block, limit, span, budget, per_word,
+                                   build._rate_words, build._slow_counts, tables.index, tables.parts, False)
+
+    # Both cases have four classes in one block. The requested budget times
+    # four has low limb 4, so a regression to single-limb arithmetic is cheap.
+    huge = (1 << 62) + 1
+    tiny = [2.0 ** e for e in (-126, -125, -124, -123)]
+    expected = make(tiny, ordinary)
+    assert int(expected[0][0, build.B_MANY]) >> 32 == 60
+    for got, want in zip(make(tiny, huge), expected, strict=True):
+        np.testing.assert_array_equal(got, want)
+    with pytest.raises(ValueError, match="too many class cells"):
+        make([0.125, 0.01, 0.001, 0.25], huge)
+    # Each class fits on its own. The four shares add up to 5,033,164,800.
+    with pytest.raises(ValueError, match="too many class cells"):
+        make([1.25 * 2.0 ** e for e in (-100, -99, -98, -97)], huge)
+
+
+def test_native_plan_counts_words_without_overflow():
+    native = _native()
+    if native is None:
+        return
+    # The five independent generators take one word, as do the two free ones.
+    mechanism = ErrorMechanism(0.125, [{i: 1} for i in (0, 1, 2, 3, 4, 0, 2)])
+    block, limit, span, cells, _ = build._plan_rules(2, 1024)
+    args = ([mechanism], ErrorMechanism, 2, 8, 1024, block, limit, span, cells, (1 << 63) - 1,
+            build._rate_words, build._slow_counts)
+    tables = build._Tables(2)
+    made = native.poisson_plan(*args, tables.index, tables.parts, False)
+    assert made[0][:, build.B_VALUES].tolist() == [1]
+    assert native.fired_plan(*args)[0].tolist() == [1]
+
+
+def test_native_plan_refuses_invalid_rule_divisors_and_shifts():
+    native = _native()
+    if native is None:
+        return
+    tables = build._Tables(2)
+    for index, value in ((0, 0), (2, -1), (2, 129), (3, 0), (4, 0)):
+        limits = list(build._plan_rules(2, 1024))
+        limits[index] = value
+        args = ([ErrorMechanism(0.0, [{0: 1}])], ErrorMechanism, 2, 8, 1024, *limits,
+                build._rate_words, build._slow_counts)
+        with pytest.raises(ValueError, match="rules of a plan"):
+            native.poisson_plan(*args, tables.index, tables.parts, False)
+        assert native.fired_plan(*args) is None
+
+
 def test_the_native_builder_checks_flat_arrays():
     if _native() is None:
         return

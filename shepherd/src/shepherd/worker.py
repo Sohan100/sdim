@@ -21,6 +21,7 @@ import numpy as np
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
 
 from shepherd import decoder_cache
+from shepherd.decoder import _loop_table_builder
 from shepherd.stats import AnonTaskStats
 from shepherd.task import compile_task_sampler, decoder_model, is_magic_model
 
@@ -513,7 +514,7 @@ def _fault_count_chunk(compiled: _Compiled, k: int, shots: int) -> tuple[int, in
 def _counted_in_one_loop(compiled: _Compiled, shots: int) -> AnonTaskStats | None:
     """The totals of a batch, without `seconds`, from the loop that samples and decodes, or None if it does not take the task."""
     # "none" has tables too, but reads no rows, and drawing dense ones for it is up to three times faster than the loop.
-    if (shots < _LOOP_SHOTS or compiled.corrector is not None or not hasattr(type(compiled.decoder), "_loop_tables")
+    if (shots < _LOOP_SHOTS or compiled.corrector is not None or _loop_table_builder(compiled.decoder) is None
             or not callable(getattr(compiled.decoder, "decode_shots_sparse", None))):
         return None
     from shepherd.decoders._sample_decode import count_errors
@@ -552,7 +553,7 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
 
 def _shots_apart(compiled: _Compiled, shots: int) -> int:
     """How many of the next `shots` shots to sample and then decode: all, or some if the loop may take the others after them."""
-    if shots <= _APART_SHOTS or not hasattr(type(compiled.decoder), "_loop_tables"):
+    if shots <= _APART_SHOTS or _loop_table_builder(compiled.decoder) is None:
         return shots
     return min(shots, max(_APART_SHOTS, _APART_VALUES // max(1, compiled.sampler.num_detectors)))
 

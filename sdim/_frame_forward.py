@@ -17,7 +17,7 @@ import re
 import threading
 from functools import lru_cache, partial
 from itertools import groupby
-from math import lcm
+from math import gcd
 from typing import NamedTuple
 
 import numpy as np
@@ -26,8 +26,8 @@ from . import _backend, _streams
 from ._arrays import same_array
 from . import _frame_draws as rules
 from . import _poisson_plan as events
-from ._locks import alone_under_lock
-from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
+from ._locks import alone_under_lock, under_lock
+from ._poisson_rates import RATE_BITS, _choice_lists, neg_log_ratio, subgroup_rate
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
 from ._signals import raised_by_signal_handler
@@ -100,9 +100,12 @@ class Kind(NamedTuple):
     weights: tuple = ()
 
 
-def _first_rate(s) -> int | None:
-    """The rate of first events of total probability s, None for s of 1 or more."""
-    return neg_log_ratio(s.denominator - s.numerator, s.denominator) if s < 1 else None
+def _first_rate(n: int, d: int) -> int | None:
+    """The rate of first events of probability n / d, None for a probability of 1 or more."""
+    if n >= d:
+        return None
+    common = gcd(n, d)
+    return neg_log_ratio((d - n) // common, d // common)
 
 
 @lru_cache(maxsize=4096)
@@ -164,7 +167,7 @@ def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
         # Many gates have equal tables. The contents are the key, so a table changed in place is another one.
         items = tuple(table.items())
         try:
-            return _known_table(items, tuple(map(_types, items)), two, q)
+            return _known_table(items, _table_types(items), two, q)
         except TypeError:       # an entry without a hash
             pass
     return _new_table(params, two, q)
@@ -173,44 +176,68 @@ def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
 def _types(item: tuple) -> tuple:
     """The types in an entry of a table. 1, 1.0 and True are equal, but a table may hold only some of them."""
     key, value = item
+    if type(key) is not tuple and issubclass(type(key), tuple):
+        # A subclass can even change how its coordinates are read. Never reuse such a table.
+        raise TypeError("uncached tuple subclass")
     return type(key), tuple(map(type, key)) if type(key) is tuple else None, type(value)
 
 
+def _table_types(items: tuple) -> tuple | None:
+    """None when an entry equal to another such entry must have the same types throughout."""
+    # A stored table has tuple keys of plain ints or strings and plain float values. Ints and
+    # strings never compare equal, so its contents already distinguish every coordinate type.
+    for key, value in items:
+        if type(value) is not float or type(key) is not tuple:
+            return tuple(map(_types, items))
+        for entry in key:
+            if type(entry) is not int and type(entry) is not str:
+                return tuple(map(_types, items))
+    return None
+
+
 @lru_cache(maxsize=1024)
-def _known_table(items: tuple, types: tuple, two: bool, q: int) -> Kind | None:
+def _known_table(items: tuple, types: tuple | None, two: bool, q: int) -> Kind | None:
     return _new_table({"pauli_probs": dict(items)}, two, q)
 
 
 def _new_table(params: dict, two: bool, q: int) -> Kind | None:
-    from fractions import Fraction
     from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
-    total = Fraction(1)
+    identity = None
     if params.get("pauli_probs") is not None:
         table = pauli_table_sampler(params["pauli_probs"], q, 1 + two)
         if table.mixed:
             raise MixedTableError("The forward frame sampler")      # left to the other sampler, which takes it
         stars = bool(table.uniform)
         rows = [tuple(row) + (0,) * (0 if two else 2) for row in table.exponents.tolist()]
-        weights = [Fraction(float(p)) for p in table.probabilities]
+        ratios = [float(p).as_integer_ratio() for p in table.probabilities]
     else:
         from .program import _prob_dist_cdf
         _prob_dist_cdf(params["prob_dist"], q)      # checks the distribution
         rows = [(i // q ** 3, i // q ** 2 % q, i // q % q, i % q) for i in range(1, q ** 4)]
-        weights = [Fraction(float(p)) for p in params["prob_dist"]]
-        total = sum(weights)
-        weights = weights[1:]
-    kept = [(row, w) for row, w in zip(rows, weights, strict=True) if w]
+        ratios = [float(p).as_integer_ratio() for p in params["prob_dist"]]
+        if ratios:
+            identity, ratios = ratios[0], ratios[1:]
+    kept = [(row, n, d) for row, (n, d) in zip(rows, ratios, strict=True) if n]
     if not kept:
         return None
-    rate = _first_rate(sum(w for _, w in kept) / total)
+    # Each reduced binary64 denominator is a power of two. The largest is their LCM, so these are
+    # exactly the same integer choice weights as for fractions, including for subnormals.
+    scale = max(d for _, _, d in kept)
+    weights = tuple(n * (scale // d) for _, n, d in kept)
+    fired, total = sum(weights), scale
+    if identity is not None:
+        # prob_dist is normalized by the total of all entries. The discarded identity contributes
+        # to that total only, never to the scale of the retained weights.
+        n, d = identity
+        fired *= d
+        total = fired + n * scale
+    rate = _first_rate(fired, total)
     if rate == 0:
         return None
-    scale = lcm(*(w.denominator for _, w in kept))
-    words = 1 + (max(sum(map(bool, row)) for row, _ in kept) if stars and q > 2 else 0)
-    return Kind(rules.FIRST + words, rate, 0, False, stars and q > 2, tuple(row for row, _ in kept),
-                tuple(int(w * scale) for _, w in kept))
+    words = 1 + (max(sum(map(bool, row)) for row, _, _ in kept) if stars and q > 2 else 0)
+    return Kind(rules.FIRST + words, rate, 0, False, stars and q > 2, tuple(row for row, _, _ in kept), weights)
 
 
 def kind_of(params: dict, two: bool, q: int) -> Kind | None:
@@ -230,10 +257,12 @@ def kind_of(params: dict, two: bool, q: int) -> Kind | None:
 
 @lru_cache(maxsize=256)
 def _choice_cells(weights: tuple) -> tuple:
-    from ._poisson_tables import choice_table
-
-    table = choice_table(list(weights))
-    return table.bits, np.stack((table.threshold, table.alias.astype(np.uint64)), axis=1).reshape(-1)
+    bits, threshold, alias = _choice_lists(weights)
+    # The frame reader takes pairs of uint64s. Fill a single array in its final layout.
+    cells = np.empty(2 * len(threshold), dtype=np.uint64)
+    cells[::2] = threshold
+    cells[1::2] = alias
+    return bits, cells
 
 
 @lru_cache(maxsize=1024)
@@ -392,7 +421,7 @@ class ForwardPlan:
         elif name == "n_blocks":
             value = self.native.block_count()
         elif name == "_lock":
-            value = threading.Lock()
+            value = threading.RLock()
         else:
             raise AttributeError(f"'ForwardPlan' object has no attribute {name!r}")
         return self.__dict__.setdefault(name, value)        # one lock, also if two threads ask for it at once
@@ -410,7 +439,7 @@ class ForwardPlan:
                     self._own = tuple([(column, constant) for which, column, constant in self.constants if which == observable]
                                       for observable in (0, 1))
                     self._rows = {}     # of _constant_rows
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         if kinds is None:
             self.per_word, self.fill_width = _digits(q)
             self.expected = native.prepare(self.per_word, self.fill_width, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
@@ -507,19 +536,29 @@ class ForwardPlan:
             sets (str | None): "places" or "bits" makes the table again with that kind of sets even if it is slower, for
                 tests. No other thread may use the plan then. The numba twin has no "bits".
         """
-        with self._lock:
-            if self._table is None or sets:
-                gates = len(self.arrays[0]) // 3 if self.native is None else self.native.gate_count()
-                most = min((1 << 31) - 1, _TABLE_SIZE + 32 * gates)
-                if sets:
-                    limits = 1 << 60, 1 << 32 if sets == "places" else 0, 1 << 60 if sets == "bits" else 0
-                else:
-                    limits = gates // _GATES_PER_FILL, _MEAN_PLACES if self.native is None else -1, _ROW_WORDS
-                if self.native is None:
-                    self._table = self.kernel_arrays().make_table(self, most, *limits[:2])
-                else:
-                    self._table = self.native.make_table(most, *limits)
+        if self._table is not None and not sets:
             return self._table
+        # A signal handler can ask for the same table during its first build.
+        # Walk the gates then. Publishing a second table could replace one
+        # already in use by the shots of the nested call.
+        lock = self._lock
+        if lock._is_owned():
+            return False
+        return under_lock(lock, self._make_table, sets)
+
+    def _make_table(self, sets):
+        if self._table is None or sets:
+            gates = len(self.arrays[0]) // 3 if self.native is None else self.native.gate_count()
+            most = min((1 << 31) - 1, _TABLE_SIZE + 32 * gates)
+            if sets:
+                limits = 1 << 60, 1 << 32 if sets == "places" else 0, 1 << 60 if sets == "bits" else 0
+            else:
+                limits = gates // _GATES_PER_FILL, _MEAN_PLACES if self.native is None else -1, _ROW_WORDS
+            if self.native is None:
+                self._table = self.kernel_arrays().make_table(self, most, *limits[:2])
+            else:
+                self._table = self.native.make_table(most, *limits)
+        return self._table
 
     def kernel_arrays(self):
         """The arrays of the numba twin."""
@@ -1167,19 +1206,18 @@ class CoreShots(ForwardShots):
         self.plan.fill(*self.key, first, count, *outs, packed, _circuit_core()._share_shots, self.isa)
 
 
-def _draw_seed() -> int:
+def _draw_seed(calls=None) -> int:
     """_random.draw_seed, without the arrays that randint makes."""
-    native = _backend._native()
-    # Looked at first: np.random.anything loads numpy.random (see draw_seed). numpy.random is an attribute of numpy
-    # only once it has loaded in full, while sys.modules has it from the start of its load: a signal handler that
-    # samples then would ask numpy's __getattr__ for it, which asks itself again.
-    if native is not None and "random" in vars(np):
-        bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
-        if bit_generator is not None:
-            generator = bit_generator()
-            with generator.lock:
-                return native.next_uint64(generator.capsule)
+    # SmallCalls takes NumPy's lock, draws and releases it in one native call.
+    # Don't ask NumPy for its generator while numpy.random itself is loading (see _small_generator).
+    if "random" in vars(np):
+        seed = _next_seed or getattr(_small_calls() if calls is None else calls, "_seed", None)
+        if seed is not None:
+            return seed()
     return draw_seed()
+
+
+_DEFAULT_DRAW_SEED = _draw_seed
 
 
 @lru_cache(maxsize=64)
@@ -1189,6 +1227,7 @@ def _small_facts(q: int) -> tuple:
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
+_next_seed = None                      # their `_seed`, kept since finding it costs a third of the draw
 
 
 def _small_generator():
@@ -1206,7 +1245,7 @@ _bit_generator = (None if "random" in vars(np) and not hasattr(np.random, "get_b
 
 def _small_calls():
     """The SmallCalls of the extension (native/src/frame_small.cpp), or None without it."""
-    global _made_calls
+    global _made_calls, _next_seed
     native = _backend._native()
     known, calls = _made_calls
     if known is not native:
@@ -1215,10 +1254,11 @@ def _small_calls():
         else:
             calls = native.SmallCalls(_backend.native_isa(), _plain_rate, _slow_count, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
                                       rules.MAX_BLOCK_EVENTS, _bit_generator, _backend.output_empty)
-        _made_calls = native, calls
+        _made_calls, _next_seed = (native, calls), getattr(calls, "_seed", None)
     return calls
 
 
+@lru_cache(maxsize=1)
 def _circuit_core():
     from . import _circuit_core as module
     return module
@@ -1245,6 +1285,14 @@ def is_small(shots: int, values: int, dtype, bit_packed: bool, work: float) -> b
     return shots * ((values + 7) // 8 if bit_packed else values * dtype.itemsize) <= _SMALL_BYTES and work < 2 * _THREAD_NS
 
 
+def _finish_object(state, made):
+    det, obs, state["_pending_reference"] = made
+    state["_reference_records"] = state["_measurement_results"] = None
+    state.pop("_lazy_tableau", None)
+    state["_stabilizer_tableau"] = None
+    return det, obs
+
+
 def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = False):
     """
     The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, None for a call that
@@ -1253,6 +1301,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
+    bit_packed = bool(bit_packed)
     calls = _small_calls()
     state = program.__dict__
     if calls is None or type(state.get("initial_tableau")) not in (PendingIdentity, PendingWeyl):
@@ -1267,13 +1316,22 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     circuits = program.circuits
     if len(circuits) != 1 or (circuit := circuits[0]).dimension != q:
         return None
-    dtype = _sample_dtype(dtype, q)
+    given, dtype = dtype, _sample_dtype(dtype, q)
+    # The conversion can run code of the user that sets other circuits. That of a dtype object, as in the second call, can't.
+    if (len(circuits := program.circuits) != 1 or circuits[0] is not circuit) and not isinstance(given, np.dtype):
+        return few_detectors(program, shots, dtype, bit_packed, more)
     if bit_packed:
         _check_bit_packed(q)
     store = operations_of(circuit)
     kept = kept_by(program, "_forward_plan")
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
+        # An unchanged, previously compiled text needs only one view of the
+        # object. Declining leaves both seeds untouched for the usual path.
+        if (kept is None and (text := store.unread) is not None and text[1][2].get("frames") and _runs_objects()
+                and (made := _circuit_core().repeat_text(circuit, store, shots, n, q, dtype, bit_packed,
+                                                         more, program._reference_seed, calls))):
+            return _finish_object(state, made)
         # Calls go from the pending ones to the rows, so in this order none is missed.
         pending = 0 if store.unread is not None else len(store.pending)
         again = kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == _store_key(store, n, q, False)[1:]
@@ -1289,16 +1347,14 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
             return None
         if plan is None and store.unread is None:       # a .chp file has no observable of several lines
             refuse(circuits, "The frame event stream")
-        if (plan is None and not again and _runs_objects()
+        # A store written out in full has no loop or unread text for
+        # in_blocks. Avoid loading the object engine on that first draw.
+        if (plan is None and not again and (store.unread is not None or store.folded) and _runs_objects()
                 and _circuit_core().in_blocks(circuit, shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])):
             return None             # frame_sampler asks the same
         if (plan is None and not again and (shots < _TABLE_SHOTS[q > 2] or store.unread is not None) and takes_few(store)
                 and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed, program._reference_seed))):
-            det, obs, state["_pending_reference"] = made
-            state["_reference_records"] = state["_measurement_results"] = None
-            state.pop("_lazy_tableau", None)
-            state["_stabilizer_tableau"] = None
-            return det, obs
+            return _finish_object(state, made)
         if plan is None and not again and not more and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 store._packed()
@@ -1317,10 +1373,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
         if type(plan) is _Refused:
             return False
         if plan is None:
-            from .program import _circuit_lock
+            from .program import _under_circuit
 
-            with _circuit_lock(circuit):
-                plan = _kept_plan(program, circuits, n, q, False, found)
+            plan = _under_circuit(circuit, _kept_plan, program, circuits, n, q, False, found)
         if plan is None:
             return False
         if plan.native is None:
@@ -1453,13 +1508,19 @@ def is_long(circuits: list) -> bool:
     return total > _LONG
 
 
+@lru_cache(maxsize=1)
+def _object_runner():
+    from .tableau import tableau_runner
+    return tableau_runner
+
+
 def _runs_objects() -> bool:
     """Whether the reference shot may run on the object of a circuit."""
     if _backend._native() is None:
         return False
-    from .tableau import tableau_runner
-
-    return bool(tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED)
+    # Resolve the module once. Its native and JIT flags are live settings.
+    runner = _object_runner()
+    return bool(runner._NATIVE_RUN and runner.JIT_ENABLED)
 
 
 def _zero_records(circuits: list, plan: ForwardPlan, initial) -> tuple:

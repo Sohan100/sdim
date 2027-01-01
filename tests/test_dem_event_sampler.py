@@ -180,6 +180,7 @@ def test_threads_do_not_change_the_rows(q, monkeypatch):
     want = _expected(dem, 6, 50_000)
     from sdim import _poisson_kernel
     monkeypatch.setattr(_poisson_kernel, "_SERIAL_NS", 0)
+    monkeypatch.setattr("sdim._poisson_plan.SERIAL_NS", 0)
     monkeypatch.setattr(_poisson_kernel, "_THREAD_NS", 1)
     monkeypatch.setattr(_poisson_kernel, "thread_count", lambda: 4)
     sampler = dem.compile_sampler(6, "auto")
@@ -866,6 +867,68 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(native, monkeypatch):
         with pytest.raises(ValueError):
             sampler.sample(-1)
         _equal(sampler.sample(3900), tuple(x[100:] for x in want))
+
+
+@pytest.mark.parametrize("q, error", [(2, KeyboardInterrupt), (5, MemoryError)])
+def test_sparse_join_failure_restores_the_stream(q, error, monkeypatch):
+    with _without_native():
+        model = vectors.mixed_model(q)
+        sampler = model.compile_sampler(4)
+        shots = sampler._events.plan.shots + 1
+        expected = _expected(model, 4, 11 + shots + 3)
+        _equal(sampler.sample(11), tuple(x[:11] for x in expected))
+        attempted = []
+
+        def fail(parts, dtype):
+            attempted.append(len(parts))
+            raise error
+
+        with monkeypatch.context() as m:
+            m.setattr(events_module, "_SPARSE_PIECE_BYTES", 1)
+            m.setattr(events_module, "_join_sparse", fail)
+            with pytest.raises(error):
+                sampler.sample_sparse(shots)
+        assert attempted == [2]
+        assert sampler._events._next == 11
+        sparse, obs = sampler.sample_sparse(shots)
+        _equal((sparse.to_dense(model.num_detectors), obs), tuple(x[11:-3] for x in expected))
+        _equal(sampler.sample(3), tuple(x[-3:] for x in expected))
+
+
+@pytest.mark.parametrize("stream", ["events", "default", "chain"])
+@pytest.mark.parametrize("q", [2, 5, 6])
+def test_no_stream_moves_for_a_refused_mask_or_a_failed_join(stream, q, monkeypatch):
+    from sdim import _dem_chain_sampler
+    model = vectors.mixed_model(q)
+    if stream == "chain":
+        monkeypatch.setattr(dem_module, "_CHAIN_STREAM", True)
+
+    def started():
+        sampler = _default(model, 4) if stream == "default" else model.compile_sampler(4)
+        sampler.sample(11)
+        return sampler
+
+    want, sampler = started().sample(3000), started()
+    with pytest.raises(ValueError):
+        sampler.sample_sparse(700, postselect=[model.num_detectors])
+    _equal(sampler.sample(3000), want)
+    if stream == "events":
+        return      # its joins have tests above
+
+    def fail(*args):
+        raise MemoryError
+
+    calls = {"_join_sparse": [lambda s: s.sample_sparse(700)],
+             "_join_fired": [lambda s: s.sample(700, True), lambda s: s.sample_sparse(700, True)]}
+    for name, draws in calls.items():
+        for draw in draws:
+            sampler = started()
+            with monkeypatch.context() as patch:
+                for module in (dem_module, _dem_chain_sampler):
+                    patch.setattr(module, name, fail)
+                with pytest.raises(MemoryError):
+                    draw(sampler)
+            _equal(sampler.sample(3000), want)
 
 
 _SEEDED = """

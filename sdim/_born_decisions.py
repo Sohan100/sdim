@@ -15,7 +15,8 @@ import operator
 
 import numpy as np
 
-from ._locks import under_lock
+from ._gc import while_paused
+from ._locks import alone_under_lock, under_lock
 from ._magic_engine import _SHOTS, StateSampler, _room, _run, _samplers
 
 #: The refusals of `decision_model` that these decisions go around.
@@ -31,12 +32,11 @@ def port_decisions(circuit, merge: bool, decisions=None, ports: tuple = ()):
     `ports` are `N1` gates of the circuit that take a frame, as for `_magic_decisions._decision_model`.
     """
     from ._magic_decisions import _decision_model
-    from .magic import MagicCircuitError, _gc_paused
+    from .magic import MagicCircuitError
 
     decisions = None if decisions is None else tuple(decisions)
     try:
-        with _gc_paused():
-            return _decision_model(circuit, decisions, merge, ports)
+        return while_paused(_decision_model, circuit, decisions, merge, ports)
     except MagicCircuitError as error:
         if error.code not in CODES:
             raise
@@ -118,12 +118,15 @@ class BornDecisions(JoinedState):
 
     def __init__(self, circuit, merge: bool, refused, decisions=None, ports: tuple = ()):
         from ._magic_decisions import _decision_expressions, _with_targets
-        from .magic import MagicCircuitError, _analyze, _build_model, _gc_paused, decision_model
+        from .magic import MagicCircuitError, _analyze, _build_model, decision_model
 
-        with _gc_paused():
+        def build():
             plain, exprs = _decision_expressions(circuit, decisions)
             an, self._faults = _analyze(_with_targets(plain, exprs), True, check=False, noise=True)
             self.model = _build_model(an, self._faults, merge)
+            return plain, exprs, an
+
+        plain, exprs, an = while_paused(build)
         self.classes = ["born"] * len(exprs)
         self.reference, self.coin_rows = np.zeros(len(exprs), dtype=np.int64), [{} for _ in exprs]
         left, error = list(range(len(exprs))), refused
@@ -230,6 +233,8 @@ class DrawnSampler:
     `return_fired` and `return_coins` raise a ValueError.
     """
 
+    _lock = None        # shared by all patterns when this belongs to a PartitionedSampler
+
     def __init__(self, model: JoinedState, seed=None, dtype=np.int64):
         self._model, self._sampler = model, model.compile_sampler(seed, dtype)
 
@@ -258,6 +263,11 @@ class DrawnSampler:
 
     def sample(self, shots: int, input_frame=None, *, return_fired: bool = False, return_coins: bool = False) -> tuple:
         """The next `shots` shots as (detectors, observables, decisions), see `DecisionSampler.sample`."""
+        if self._lock is not None:
+            return alone_under_lock(self._lock, self._sample, shots, input_frame, return_fired, return_coins)
+        return self._sample(shots, input_frame, return_fired, return_coins)
+
+    def _sample(self, shots: int, input_frame, return_fired: bool, return_coins: bool):
         from ._magic_decisions import _read_frame
 
         if return_fired or return_coins:

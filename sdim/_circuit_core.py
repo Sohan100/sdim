@@ -14,6 +14,7 @@ import sys
 from array import array
 from functools import lru_cache
 from threading import RLock
+from types import BuiltinMethodType, MethodType
 
 import numpy as np
 
@@ -21,8 +22,9 @@ from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from . import gatedata
-from ._circuit_object import _engine_kind, core_of_store, held_core
+from ._circuit_object import _engine_kind, arrays_of, core_of_store, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
+from ._locks import under_lock
 from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
 from ._prime_powers import part_seeds, prime_powers
@@ -69,20 +71,38 @@ def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
 
 
 _PYTHON_BYTES = random._inst.randbytes
-_PYTHON_DRAWS = tuple((name, getattr(random, name)) for name in ("random", "uniform", "randint", "getrandbits"))
+_PYTHON_DRAWS = random._inst.random, random._inst.uniform, random._inst.randint, random._inst.getrandbits
+
+
+def _same_draw(draw, stock) -> bool:
+    """A fresh binding of a stock method is fine. Never ask a replacement how it compares."""
+    kind = type(draw)
+    if kind is not type(stock):
+        return False
+    if kind is MethodType:
+        # Method equality can call __eq__ on a user-provided callable bound to the generator.
+        return draw.__self__ is stock.__self__ and draw.__func__ is stock.__func__
+    # A built-in wrapper compares the function and bound receiver in C.
+    return kind is BuiltinMethodType and draw == stock
+
+
+def _own_outcomes() -> bool:
+    """Whether the outcomes of a tableau shot come from Python's own global generator, and nobody replaced it."""
+    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
+            and _same_draw(random.random, _PYTHON_DRAWS[0]) and _same_draw(random.uniform, _PYTHON_DRAWS[1])
+            and _same_draw(random.randint, _PYTHON_DRAWS[2]) and _same_draw(random.getrandbits, _PYTHON_DRAWS[3]))
 
 
 def _own_generators() -> bool:
     """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
-    # NumPy's own functions are those of its global RandomState. (They are compared here and not kept at
-    # import, which would load numpy.random for every process that builds a circuit.)
-    own = np.random.mtrand._rand
+    # Keep NumPy's random module lazy even if the object engine is imported to read a circuit.
+    draws = np.random
+    own = draws.mtrand._rand
     # Before get_bit_generator there was no way to set another one.
-    kind = getattr(np.random, "get_bit_generator", None)
-    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
-            and all(getattr(random, name) == call for name, call in _PYTHON_DRAWS)
-            and all(getattr(np.random, name) == getattr(own, name) for name in ("uniform", "randint"))
-            and (kind is None or type(kind()) is np.random.MT19937))
+    kind = getattr(draws, "get_bit_generator", None)
+    return (_own_outcomes()
+            and _same_draw(draws.uniform, own.uniform) and _same_draw(draws.randint, own.randint)
+            and (kind is None or type(kind()) is draws.MT19937))
 
 
 def _table_of(params, qudits: int, q: int):
@@ -120,8 +140,11 @@ def noisy_records(core, objects=()):
     `LazyTableau` with it as `records` makes the tableau at the end of the shot when that is read. `objects` are those of the
     HeldCircuit, for noise with a table. None, with nothing drawn, where the older ways have to run.
     """
-    if not _is_prime_dimension(core.dimension) or not _own_generators():
+    noise = core.has_noise()
+    if not _is_prime_dimension(core.dimension) or not (_own_generators() if noise else _own_outcomes()):
         return None
+    if not noise:       # NumPy's generator isn't read, and loading it takes some ms
+        return core.noisy_shot(_PYTHON_BYTES, _PYTHON_BYTES, [], _backend.native_isa(), getrandbits=_PYTHON_DRAWS[3])
     tables = []
     if objects:
         tables = [None] * len(objects)
@@ -138,7 +161,7 @@ def reference_records(core, seed: int):
     rng = random.Random(seed)
     if not _is_prime_dimension(core.dimension) or with_private_draws(rng, lambda: stock_getrandbits(measurement_outcome)) is None:
         return None
-    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
+    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False, getrandbits=rng.getrandbits)
     return None if records is None else records.row()[0]
 
 
@@ -147,16 +170,46 @@ def tableau_shot(circuit, initial):
     (LazyTableau, records) of a shot of `noisy_records` from the default tableau `initial`, for a circuit whose gates have been
     checked. None, with nothing drawn, where the older ways have to run.
     """
+    unread = getattr(circuit.__dict__.get("operations"), "unread", None)
+    if unread is not None and (kept := unread[0].__dict__.get("shot_arrays")) is not None:
+        core = unread[1][0]
+        if (core.num_qudits == circuit.num_qudits == initial.num_qudits and core.dimension == circuit.dimension == initial.dimension
+                and (ran := tableau_runner.flat_shot(kept[0], initial, True, kept[1])) is not None):
+            return ran
     if not (tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED and tableau_runner._BIT_ROWS):
         return None
     held = held_core(circuit)
     if held is None or (held[0].num_qudits, held[0].dimension) != (initial.num_qudits, initial.dimension):
         return None
+    if unread is not None and unread[1] is held and _keeps_shot_arrays(unread):
+        return tableau_shot(circuit, initial)
     lazy = tableau_runner.LazyTableau.after(initial)
     if lazy is None or (records := noisy_records(*held[:2])) is None:
         return None
+    if "left_out" not in held[2]:
+        held[2]["left_out"] = records.left_out()
     lazy.records = records
     return lazy, records
+
+
+def _keeps_shot_arrays(unread) -> bool:
+    """
+    Makes the arrays of a noiseless circuit that has only been read as an object, once, if its tableau shots take less time with them.
+    At q = 2 the object runs these shots as fast without arrays.
+    Not for the first shot, which costs less without them and shows how many operations of repeated rounds are left out. They stay
+    with the function that reads the store, so they go when it is read.
+    """
+    core, _, known = unread[1]
+    if core.dimension == 2 or "left_out" not in known or "shot_arrays" in known:
+        return False
+    arrays = None if core.has_noise() or not core.worth_arrays(known["left_out"], 2) else arrays_of(unread)
+    known["shot_arrays"] = arrays is not None
+    if arrays is None:
+        return False
+    from .program import _records_needed_cached
+
+    unread[0].shot_arrays = arrays, _records_needed_cached
+    return True
 
 
 def noisy_shot(core, objects=()):
@@ -350,10 +403,11 @@ _MOST_UNPACKED = 1 << 20
 
 def _share_shots(draw, count: int, size: int, *facts) -> None:
     """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill. `facts` go to _work_ns."""
-    from ._frame_forward import _THREAD_NS, _work_ns
-
-    threads = min(thread_count(), max(1, int(_work_ns(count, *facts) / _THREAD_NS)))
-    if threads <= 1:
+    # Thread capacity matters only when the cost model can use a second
+    # worker. Querying it can involve a filesystem lookup on every draw.
+    _, forward = _shot_modules()
+    capacity = int(forward._work_ns(count, *facts) / forward._THREAD_NS)
+    if capacity <= 1 or (threads := min(thread_count(), capacity)) <= 1:
         draw(0, count)
         return
     from .dem import _run_tasks     # which takes long to import
@@ -376,18 +430,19 @@ def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bo
     (detectors, observables) of shots 0 .. shots - 1, the rows of FrameForward for this seed. `objects` are those of the
     HeldCircuit, for noise with a table, and `fixed` says that nobody can change them. None where FrameForward gives up too, or for a detector that isn't a sum of records.
     """
-    if not _is_prime_dimension(core.dimension):
+    q = core.dimension
+    if not _is_prime_dimension(q):
         return None
-    facts = _facts(core.dimension, dtype)
+    kind, item, params = _facts(q, dtype)
     if bit_packed:
-        facts = facts[0], 0, facts[2]
+        item = 0
     if objects and not fixed:
         core = core.copy()      # which keeps the plan of this call, as the tables can be others at the next one
-    out = core.frame_shots(shots, seed, *facts, _backend.native_isa(), None, 0.0)
+    out = core.frame_shots(shots, seed, kind, item, params, _backend.native_isa(), None, 0.0)
     if out is not False:
         return out
     plan = _plan_of(core, objects, True)
-    out = plan and core.frame_shots(shots, seed, *facts, _backend.native_isa(), plan.native, plan.expected)
+    out = plan and core.frame_shots(shots, seed, kind, item, params, _backend.native_isa(), plan.native, plan.expected)
     return out or None
 
 
@@ -538,11 +593,13 @@ class _Part:
         self._rows, self.made = rows, None
 
     def instructions(self) -> list:
-        with _Part._lock:
-            if self.made is None:
-                self.made = _instructions(*self._rows)
-                self._rows = None
-            return self.made
+        return under_lock(_Part._lock, self._instructions)
+
+    def _instructions(self):
+        if self.made is None:
+            self.made = _instructions(*self._rows)
+            self._rows = None
+        return self.made
 
 
 def _node_list(nodes) -> list:
@@ -638,19 +695,21 @@ class HeldCircuit:
             return False
         if number:
             row = *row[:4], number, *row[5:]
-        with self.lock:
-            head = -1
-            if gate_data is not self.gate_data or gate_name != name or gate_data.get_gate_name(gate_id) is not name:
-                key = (id(gate_data), gate_name, id(name))
-                head = self._head_slots.get(key, len(self.heads))
-                if head == len(self.heads):
-                    self.heads.append((gate_data, gate_name, name))
-                    self._head_slots[key] = head
-            own = bool(kind & _circuit._OWN_VALUES)
-            if self._put(gate_id, row, params, head, own):
-                return True
-            # A sum that reaches before the first record. It can still be right in a longer circuit.
-            return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, number, 0, ""), params, head, own)
+        return under_lock(self.lock, self._append, gate_id, kind, params, gate_data, gate_name, name, row, number)
+
+    def _append(self, gate_id, kind, params, gate_data, gate_name, name, row, number):
+        head = -1
+        if gate_data is not self.gate_data or gate_name != name or gate_data.get_gate_name(gate_id) is not name:
+            key = (id(gate_data), gate_name, id(name))
+            head = self._head_slots.get(key, len(self.heads))
+            if head == len(self.heads):
+                self.heads.append((gate_data, gate_name, name))
+                self._head_slots[key] = head
+        own = bool(kind & _circuit._OWN_VALUES)
+        if self._put(gate_id, row, params, head, own):
+            return True
+        # A sum that reaches before the first record. It can still be right in a longer circuit.
+        return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, number, 0, ""), params, head, own)
 
     def _put(self, gate_id, row, params, head, own) -> bool:
         shape, words, channel, p, factor, inverse, tag = row
@@ -669,12 +728,14 @@ class HeldCircuit:
 
     def share(self) -> tuple:
         """The nodes of the circuit, with all its rows in them from then on."""
-        with self.lock:
-            rows = self.core.rows()
-            if self.covered < rows:
-                self.nodes.append(_Part(self.core.part(self.covered, rows), self.gate_data, self.heads, self.objects))
-                self.covered = rows
-            return tuple(self.nodes)
+        return under_lock(self.lock, self._share)
+
+    def _share(self):
+        rows = self.core.rows()
+        if self.covered < rows:
+            self.nodes.append(_Part(self.core.part(self.covered, rows), self.gate_data, self.heads, self.objects))
+            self.covered = rows
+        return tuple(self.nodes)
 
     def exposed(self) -> bool:
         """Whether code has been given instructions that this circuit shares. It may have changed them, so the list counts."""
@@ -685,32 +746,38 @@ class HeldCircuit:
         return _node_list(self.share())
 
     def copy(self) -> "HeldCircuit":
-        with self.lock:
-            nodes = self.share()
-            made = HeldCircuit(self.core.copy(), self.gate_data)
-            made.heads, made.objects, made.nodes, made.covered = self.heads[:], self.objects[:], list(nodes), self.covered
-            made._slots, made._copies = self._slots.copy(), self._copies.copy()
-            made._head_slots, made._joined = self._head_slots.copy(), self._joined.copy()
+        return under_lock(self.lock, self._copy)
+
+    def _copy(self):
+        nodes = self._share()
+        made = HeldCircuit(self.core.copy(), self.gate_data)
+        made.heads, made.objects, made.nodes, made.covered = self.heads[:], self.objects[:], list(nodes), self.covered
+        made._slots, made._copies = self._slots.copy(), self._copies.copy()
+        made._head_slots, made._joined = self._head_slots.copy(), self._joined.copy()
         return made
 
     def join(self, other: "HeldCircuit", times: int = 1) -> None:
         """Appends the calls of another circuit, or of this one, `times` in a row. Both share the instructions."""
-        with other.lock:
-            nodes, core, objects, count = other.share(), other.core.copy(), other.objects, len(other.objects)
+        nodes, core, objects, count = under_lock(other.lock, other._snapshot)
         if times < 1 or not nodes:
             return
-        with self.lock:
-            self.share()
-            base = 0
-            if objects is not self.objects:
-                _, base, known = self._joined.get(id(objects), (None, 0, -1))
-                if known != count:
-                    base = len(self.objects)
-                    self.objects += objects[:count]
-                    self._joined[id(objects)] = objects, base, count
-            self.core.join_rows(core, 0, core.rows(), times, base)
-            self.nodes += nodes if times == 1 else [(nodes, times)]
-            self.covered = self.core.rows()
+        under_lock(self.lock, self._join, nodes, core, objects, count, times)
+
+    def _snapshot(self):
+        return self._share(), self.core.copy(), self.objects, len(self.objects)
+
+    def _join(self, nodes, core, objects, count, times):
+        self._share()
+        base = 0
+        if objects is not self.objects:
+            _, base, known = self._joined.get(id(objects), (None, 0, -1))
+            if known != count:
+                base = len(self.objects)
+                self.objects += objects[:count]
+                self._joined[id(objects)] = objects, base, count
+        self.core.join_rows(core, 0, core.rows(), times, base)
+        self.nodes += nodes if times == 1 else [(nodes, times)]
+        self.covered = self.core.rows()
 
 
 def _other_kind(gate: int, params: dict, q: int, objects: list):
@@ -789,6 +856,36 @@ def framed_columns(circuit) -> int | None:
     return sum(held[0].totals()[3:]) if held is not None and held[2].get("frames") else None
 
 
+@lru_cache(maxsize=1)
+def _shot_modules():
+    # Both modules import the forward sampler. Keep the imports lazy and
+    # resolve the seed function and the reference class anew on each call.
+    from . import _core_reference, _frame_forward
+    return _core_reference, _frame_forward
+
+
+def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed, calls):
+    """Recheck a compiled text once for the width, block and shot decisions."""
+    if (few_detectors is not _FEW_FROM_OBJECT or in_blocks is not _IN_BLOCKS
+            or type(circuit) is not _circuit.Circuit or not (unread := store.unread)):
+        return None
+    core, objects, known = unread[1]
+    if (not known.get("frames") or core.num_qudits != n or core.dimension != q or circuit.num_qudits != n
+            or circuit.dimension != q or store.closed or circuit.__dict__.get("operations") is not store):
+        return None
+    operations, _, _, detectors, observables = core.totals()
+    columns = detectors + observables
+    reference, forward = _shot_modules()
+    if (operations > _MOST_WRITTEN_FOR_FEW or operations > _MOST_WRITTEN
+            or (packed and shots < forward._TABLE_SHOTS[q > 2] and shots * columns > _MOST_UNPACKED)
+            or (more and not forward.is_small(shots, columns, dtype, packed, 0))):
+        return None
+    draw = forward._draw_seed
+    seed = draw(calls) if draw is forward._DEFAULT_DRAW_SEED else draw()
+    rows = frame_shots(core, shots, seed, dtype, objects, True, packed)
+    return *rows, reference.PendingShot(core, reference_seed())
+
+
 def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed):
     """
     (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw
@@ -808,11 +905,12 @@ def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, referenc
         ready = known["frames"] = core_frame(core, shots, objects, False) is not None
     if not ready:
         return None
-    from ._core_reference import PendingShot
-    from ._frame_forward import _draw_seed
+    reference, forward = _shot_modules()
+    rows = frame_shots(core, shots, forward._draw_seed(), dtype, objects, True, bit_packed)
+    return *rows, reference.PendingShot(core, reference_seed())
 
-    rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True, bit_packed)
-    return *rows, PendingShot(core, reference_seed())
+
+_FEW_FROM_OBJECT, _IN_BLOCKS = few_detectors, in_blocks
 
 
 def held_of(circuit):

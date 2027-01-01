@@ -37,7 +37,7 @@ off by default; they change what is timed only as stated):
                          Python call, with the collections inside each
     DECSETUP_FAST=1      sdim's opt-in fast=True decoder (may break ties differently)
 
-sdim's model build pauses the collector (sdim.dem._gc_paused) and the pending gen-0 count of its
+sdim's model build pauses the collector (sdim._gc.while_paused) and the pending gen-0 count of its
 objects survives the pause, so the next Python code that allocates runs one gen-0 collection of the
 model: a fresh build pays it, a warm build and the harness's `dem` row do not.
 """

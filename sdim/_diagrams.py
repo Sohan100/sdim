@@ -8,7 +8,6 @@ as the Pauli on each wire.
 
 from __future__ import annotations
 
-import copy
 import itertools
 import math
 import re
@@ -19,7 +18,7 @@ import numpy as np
 from ._backend import compile_operations, instruction_fields, is_store
 from ._lazy_jit import _kernel
 from ._regions import _record_terms, detecting_regions
-from .circuit import Circuit
+from .circuit import Circuit, _copy_with_operations
 from .dem import DetectorErrorModel
 from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, _is_prime_dimension, _non_clifford_gate_error
 from ._observable_sums import one_added_up
@@ -93,9 +92,8 @@ def _record_names_from_terms(circuit: Circuit) -> dict:
     """`_record_names` for expressions that need evaluating."""
     # The expressions say which records each one reads; the other gates do not matter to that.  Leaving
     # them out also lets a circuit with non-Clifford gates be drawn.
-    bare = copy.copy(circuit)
-    bare.operations = [op for op in circuit.operations
-                       if op.name in ("M", "M_X", "DETECTOR", "LOGICAL_OBSERVABLE")]
+    kept = [op for op in circuit.operations if op.name in ("M", "M_X", "DETECTOR", "LOGICAL_OBSERVABLE")]
+    bare = _copy_with_operations(circuit, kept)
     terms, num_detectors, _ = _record_terms(bare)
     last: dict = {}
     for record, entries in terms.items():

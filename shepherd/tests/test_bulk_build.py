@@ -7,6 +7,8 @@ every instruction with `Circuit.add_gate`. The circuits must be equal operation 
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
 
 import numpy as np
@@ -408,8 +410,26 @@ def test_large_distance_circuit_in_seconds(q):
 
 
 def test_shepherd_uses_sdims_pause_of_the_collector():
-    """One lock for both packages, or their overlapping pauses could leave the collector off."""
+    """One pause for both packages, so that a fork of the process finds the pauses of both."""
     import sdim._gc
     from shepherd import noise_model
     from shepherd.benchmarking import ler
-    assert ler._gc_paused is noise_model._gc_paused is sdim._gc._gc_paused
+    assert ler._while_paused is noise_model._while_paused is sdim._gc.while_paused
+
+
+def test_shepherd_pauses_the_collector_of_an_older_sdim():
+    """sdim 2.0 has only the context manager."""
+    code = ("import contextlib, gc, importlib, sdim._gc, shepherd.noise_model as noise\n"
+            "del sdim._gc.while_paused\n"
+            "@contextlib.contextmanager\n"
+            "def pause():\n"
+            "    gc.disable()\n"
+            "    yield\n"
+            "    gc.enable()\n"
+            "sdim._gc._gc_paused = pause\n"
+            "importlib.reload(noise)\n"
+            "assert noise._while_paused.__module__ == noise.__name__\n"
+            "assert not noise._while_paused(gc.isenabled) and gc.isenabled()\n"
+            "assert noise._while_paused(divmod, 7, 2) == (3, 1)\n")
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr

@@ -615,8 +615,8 @@ def test_import_sdim_initializes_importlib():
 # instead, unless a start really needs it. Every sampling call asks sdim._observable_sums whether joined circuits
 # have an observable in common.
 _START_SDIM = {
-    "sdim", "sdim._ancilla", "sdim._arrays", "sdim._backend", "sdim._class_math", "sdim._composite_records", "sdim._extension",
-    "sdim._form_shots", "sdim._frame_draws", "sdim._frame_forward", "sdim._gc", "sdim._geometric", "sdim._lazy_jit", "sdim._locks",
+    "sdim", "sdim._ancilla", "sdim._arrays", "sdim._backend", "sdim._circuit_object", "sdim._class_math", "sdim._composite_records",
+    "sdim._extension", "sdim._form_shots", "sdim._frame_draws", "sdim._frame_forward", "sdim._gc", "sdim._geometric", "sdim._lazy_jit", "sdim._locks",
     "sdim._measurement_records", "sdim._observable_sums", "sdim._pauli_direct", "sdim._pauli_run", "sdim._poisson_plan",
     "sdim._poisson_rates", "sdim._prime_powers", "sdim._primes", "sdim._program_ir", "sdim._random", "sdim._records",
     "sdim._sampling", "sdim._symbol_run", "sdim._tls", "sdim.circuit", "sdim.circuit_io", "sdim.dem_fast", "sdim.gatedata",
@@ -632,6 +632,7 @@ _START_STDLIB = {
     "numbers", "operator", "os", "random", "re", "re._casefix", "re._compiler", "re._constants", "re._parser",
     "reprlib", "shlex", "struct", "typing", "types", "warnings", "weakref",
     "typing.io", "typing.re",       # typing adds these two itself before Python 3.13
+    "importlib._bootstrap", "importlib._bootstrap_external",        # and importlib these, where NumPy hasn't loaded it
 }
 
 
@@ -808,7 +809,8 @@ def test_the_start_leaves_numpy_random_unloaded():
 
 # Patterns that a short script needs for nothing, compiled at their first use.
 _PATTERNS_NOT_COMPILED = {
-    "circuit": ("_RECORD",), "circuit_io": ("_PROBABILITY", "_RECORD_WORD"), "gatedata": ("_FACTOR",),
+    "circuit": ("_RECORD",), "circuit_io": ("_PROBABILITY", "_RECORD_WORD"), "dem": ("_SURROGATE_PAIR",),
+    "gatedata": ("_FACTOR",),
     "program": ("_RECORD_REFERENCE", "_REC_INDEXING", "_PLAIN_SUM", "_PLAIN_SUM_TERM"), "_tags": ("_TAGGED",),
     "stim_io": ("_OBSERVABLE_PAULI", "_BAD_ESCAPE", "_QUBITS_IN_TARGETS"),
 }
@@ -899,6 +901,24 @@ Program(c).sample_measurements(1)
 Program(c).sample_measurements(300)
 print(sorted(set(sys.modules) - before))
 """) == ["[]"]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="only the extension reads a text as an object")
+@pytest.mark.parametrize("gate", ("H 1", "Y 1"))
+def test_a_first_shot_of_a_text_imports_nothing(gate):
+    """sdim._circuit_core takes longer to import than the shot. A child that is forked during an import never gets its lock."""
+    loaded = _run(switched(True) + f"""
+import sys
+from sdim import Program
+from sdim.stim_io import from_stim
+c = from_stim("H 0\\n{gate}\\nCX 0 1\\nM 0 1\\n")
+print(c.__dict__["operations"].unread is not None)
+before = set(sys.modules)
+for _ in range(10):
+    Program(c).simulate()
+print(sorted(set(sys.modules) - before), c.__dict__["operations"].unread is not None)
+""")
+    assert loaded == ["True", "[] True"]
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="without the extension the samplers are numba kernels")
