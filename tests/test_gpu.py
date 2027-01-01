@@ -630,10 +630,14 @@ def test_plain_gpu_ranges_validate_and_decline(monkeypatch):
     with pytest.raises(ValueError):
         group(hits, first, -1)
     assert group(hits, first, 1 << 40) is None
-    unaligned = np.ndarray((2,), np.int64, buffer=bytearray(17), offset=1)
-    unaligned[:] = hits
-    with pytest.raises((TypeError, ValueError)):
-        group(unaligned, first, 2)
+    # Arrays that are not aligned get the clear error of the other functions on these ranges.
+    shifted = [np.ndarray(a.shape, np.int64, buffer=bytearray(a.nbytes + 1), offset=1) for a in (hits, first)]
+    for array, values in zip(shifted, (hits, first)):
+        array[:] = values
+    for ranges in ((shifted[0], first), (hits, shifted[1]), shifted):
+        for call in (group, native.xdem_repeats):
+            with pytest.raises(ValueError, match="^unaligned XDEM ranges$"):
+                call(*ranges, 2)
     calls = []
 
     def counting(*args):
