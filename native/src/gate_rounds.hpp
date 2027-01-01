@@ -1,4 +1,4 @@
-// Stretches of a list of gates that repeat, for the search of record_relations.cpp. Private.
+// Stretches of a list of gates that repeat, for the search of record_search.hpp. Private.
 #pragma once
 
 #include "record_plan.hpp"

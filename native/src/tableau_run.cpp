@@ -1697,26 +1697,8 @@ nb::object flat_symbol_shot(nb::object ops, nb::handle store, U64 seed, const st
     }
     const auto* from = static_cast<const KeptShot*>(PyCapsule_GetPointer(kept.ptr(), "sdim kept shots"));
     if (from == nullptr) throw nb::python_error();
-    const std::size_t records = from->records(), width = from->width();
-    if (static_cast<I64>(records) != flat.measurements) throw nb::value_error("the shots are those of another circuit");
-    out.values.resize(records);
-    out.deterministic.resize(records);
-    std::vector<std::uint8_t> bytes(records * width);
-    from->write(seed, 0, bytes.data());
-    from->flags(out.deterministic.data());
-    for (std::size_t r = 0; r < records; ++r) {
-        std::uint32_t value = 0;
-        if (width == 1) {
-            value = bytes[r];
-        } else if (width == 2) {
-            std::uint16_t half;
-            std::memcpy(&half, bytes.data() + 2 * r, 2);
-            value = half;
-        } else {
-            std::memcpy(&value, bytes.data() + 4 * r, 4);
-        }
-        out.values[r] = value;
-    }
+    if (static_cast<I64>(from->records()) != flat.measurements) throw nb::value_error("the shots are those of another circuit");
+    kept_records(*from, seed, out.values, out.deterministic);
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -1801,8 +1783,9 @@ void core_replay(const CoreRecords& records, Shot& shot) {
     if (count.written != static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has fewer outcomes");
 }
 
-// The qudit of each record.
-std::vector<I64> measured_of(const CoreRecords& records) {
+// The qudit of each record. Call it with the GIL, which guards the one that several records share.
+std::shared_ptr<const std::vector<I64>> measured_of(const CoreRecords& records) {
+    if (records.measured && !records.measured->empty()) return records.measured;
     std::vector<I64> out;
     out.reserve(records.values.size());
     CoreRuns listed;
@@ -1814,7 +1797,9 @@ std::vector<I64> measured_of(const CoreRecords& records) {
             if (run.gate == kMeasureReset) out.push_back(run.at[k]);
         }
     }
-    return out;
+    if (!records.measured) return std::make_shared<const std::vector<I64>>(std::move(out));
+    *records.measured = std::move(out);
+    return records.measured;
 }
 
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
@@ -2032,7 +2017,7 @@ SDIM_HOT PyObject* program_state(PyObject*, PyObject* const* args, Py_ssize_t co
 }
 
 // program_shot(state, known): the outcomes of a shot of sdim.program.Program._flat_shot as an array of shape (1, count), for the
-// usual program in one call from Python. The circuit is in arrays (see plain_circuit), the tableau the default one and the
+// usual program in one call from Python. The circuit is in arrays (see plain_circuit) or a ready object, the tableau the default one and the
 // generator that of `random`. `state` is the program's __dict__, which keeps the shot. None, with nothing drawn or changed, where
 // a check says no.
 SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t count) {
@@ -2054,20 +2039,28 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
         || reinterpret_cast<PyObject*>(Py_TYPE(start)) != start_class)
         Py_RETURN_NONE;
     nb::object fields, store;
-    if (!plain_circuit(PyList_GET_ITEM(listed, 0), known, fields, store)) Py_RETURN_NONE;
+    PyObject* const circuit = PyList_GET_ITEM(listed, 0);
+    // A circuit without rows has only been read as an object, which has to be ready for the shot.
+    const bool plain = plain_circuit(circuit, known, fields, store);
+    if (!plain && (reinterpret_cast<PyObject*>(Py_TYPE(circuit)) != known.items[0] || !store.is_valid() || !store_class
+                   || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class || store_slot(store.ptr(), store_slots.rows)))
+        Py_RETURN_NONE;
     const nb::object derived = nb::borrow(store_slot(store.ptr(), store_slots.derived));
-    if (!derived.is_valid() || !PyDict_CheckExact(derived.ptr())) Py_RETURN_NONE;
+    if (plain && (!derived.is_valid() || !PyDict_CheckExact(derived.ptr()))) Py_RETURN_NONE;
     // Whoever holds the lock of the store may be in the middle of an edit, and the usual way waits for the end of it.
     I64 readers = 0;
-    if (!instruction_int64(store_slot(store.ptr(), store_slots.readers), readers) || readers) Py_RETURN_NONE;
+    PyObject* const counted = store_slot(store.ptr(), store_slots.readers);
+    if (!counted || !instruction_int64(counted, readers) || readers) Py_RETURN_NONE;
     // A circuit with noise gates runs another way. Asked before the checks below, which take a tenth of a small shot. The
     // reading of the operations looks at every row, so that a long circuit is not gone through twice here.
-    if (noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
+    if (plain && noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
     const nb::object n_object = attribute(start, names[kQudits]), d_object = attribute(start, names[kDimension]);
     I64 n = 0, d = 0, least = 0;
     if (!instruction_int64(n_object.ptr(), n) || !instruction_int64(d_object.ptr(), d) || n < 1
         || !instruction_int64(attribute(runner, names[d == 2 ? kColumns : kColumnsOdd]).ptr(), least) || n < least)
         Py_RETURN_NONE;
+    const nb::object core = plain ? nb::object() : d == 2 ? ready_columns(circuit, n) : nb::object();
+    if (!plain && !core.is_valid()) Py_RETURN_NONE;
     if (!attributes_are(known.items[6])) Py_RETURN_NONE;
     // The instruction set of sdim._backend.native_isa, which reads the variable at its first call and says what is wrong with it.
     std::string isa;
@@ -2096,10 +2089,19 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
     set_attribute(lazy, names[kItems], Py_None);
     set_attribute(lazy, names[kShot], Py_None);
     set_attribute(kept, names[kQudits], n_object.ptr());
-    std::optional<FlatRecords> ran = store_shot(store, derived, n, d, known.items[9], noisy == Py_True, bits, isa, names);
-    if (!ran) Py_RETURN_NONE;
-    nb::object row = row_of(ran->values);
-    const nb::object records = nb::cast(std::move(*ran), nb::rv_policy::move);
+    nb::object row, records;
+    if (plain) {
+        std::optional<FlatRecords> ran = store_shot(store, derived, n, d, known.items[9], noisy == Py_True, bits, isa, names);
+        if (!ran) Py_RETURN_NONE;
+        row = row_of(ran->values);
+        records = nb::cast(std::move(*ran), nb::rv_policy::move);
+    } else {
+        Isa kind = best_isa();
+        if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) Py_RETURN_NONE;
+        records = columns_shot(core, kind, bits);
+        if (!records.is_valid()) Py_RETURN_NONE;
+        row = row_of(nb::cast<const CoreRecords&>(records).values);
+    }
     set_attribute(lazy, names[kRecords], records.ptr());
     set_attribute(kept, names[kRecords], records.ptr());
     // As Program._keep_shot. The first is the only name that can be new, so only that one can need memory.
@@ -2281,12 +2283,12 @@ void bind_tableau_run(nb::module_& m) {
             return all;
         }, "(noise gate, x, z, x2, z2) for each error, X^x Z^z on its first qudit and its second.")
         .def("arrays", [](const CoreRecords& r) {
-            return nb::make_tuple(numpy_array<I64>(measured_of(r)), numpy_array<I64>(std::vector<I64>(r.values)),
+            return nb::make_tuple(numpy_array<I64>(std::vector<I64>(*measured_of(r))), numpy_array<I64>(std::vector<I64>(r.values)),
                                   numpy_bools(std::vector<std::uint8_t>(r.deterministic)));
         })
         .def("results", [](const CoreRecords& r, nb::handle cls, bool fast, nb::list groups, bool defer) {
-            const std::vector<I64> qudits = measured_of(r);
-            return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits.data(), r.values.data(), r.deterministic.data(),
+            const auto qudits = measured_of(r);
+            return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits->data(), r.values.data(), r.deterministic.data(),
                              static_cast<I64>(r.values.size()), groups, defer);
         }, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     m.def("plain_copies", [](nb::handle cls, nb::dict registry, nb::handle expected) { return plain_copies(cls, registry, expected); }, "cls"_a, "registry"_a, "expected"_a,

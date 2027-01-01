@@ -265,6 +265,7 @@ def decode_matching_sparse(decoder, shot_ptr, detectors, values, threads: int) -
 
     match = sdim_native().decode_match_sparse
     near, matchable = decoder._near, decoder._matchable
+    predictions = (True,) if getattr(near, "has_unread", False) else ()
     nodes, no = decoder._num_nodes, decoder.num_observables
     row_bytes = (nodes + 7) // 8
 
@@ -288,7 +289,8 @@ def decode_matching_sparse(decoder, shot_ptr, detectors, values, threads: int) -
         predicted = np.zeros((count, no), dtype=np.int64)
         packed = np.empty((count, row_bytes), dtype=np.uint8)
         rest = np.empty(count, dtype=np.int64)
-        left = match(near, np.ascontiguousarray(offsets), np.ascontiguousarray(events), packed, predicted, rest)
+        left = match(near, np.ascontiguousarray(offsets), np.ascontiguousarray(events), packed, predicted, rest,
+                     *predictions)
         out[first:past] = predicted
         return rest[:left] + first
 
@@ -319,8 +321,11 @@ def decode_union_find(decoder, detections: np.ndarray, threads: int) -> np.ndarr
     growth = decoder._native_growth()
     if growth is None or detections.shape[1] != decoder.num_detectors:
         return decoder.decode_shots(detections)
+    from shepherd.decoders import union_find
+
     return _union_find(decoder, growth, detections.shape[0], detections.shape[1],
-                       lambda first, past: decoder._fired(detections[first:past]), threads)
+                       lambda first, past: decoder._fired(detections[first:past]), threads,
+                       private=type(decoder) is union_find.CompiledUnionFind)
 
 
 def decode_union_find_sparse(decoder, shot_ptr, detectors, values, threads: int) -> np.ndarray:
@@ -340,7 +345,7 @@ def decode_union_find_sparse(decoder, shot_ptr, detectors, values, threads: int)
     return _union_find(decoder, growth, shots, max(1, int(ptr[-1]) // shots), part, threads)
 
 
-def _union_find(decoder, growth, shots: int, width: int, part, threads: int) -> np.ndarray:
+def _union_find(decoder, growth, shots: int, width: int, part, threads: int, *, private=False) -> np.ndarray:
     """
     Union find of `shots` shots. `part(first, past)` gives the CSR form of those shots. What the
     native kernel leaves goes to the numba kernel afterwards, on the calling thread, and the
@@ -351,16 +356,26 @@ def _union_find(decoder, growth, shots: int, width: int, part, threads: int) -> 
     grow = sdim_native().decode_growth
     out = np.zeros((shots, decoder.num_observables), dtype=np.int64)
     large = np.zeros(shots, dtype=np.bool_)
+    defer = union_find._defer_unread(decoder, growth)
+    settings = (union_find.ENUM_CAP, decoder.max_cluster_cells, union_find.DENSE_FALLBACK_MAX_CELLS,
+                union_find.MAX_SPARSE_NODES)
 
     def chunk(first: int, past: int):
         batch = part(first, past)
         rest = np.empty(past - first, dtype=np.int64)
-        left = grow(growth, *batch, decoder.max_cluster_cells, union_find.DENSE_FALLBACK_MAX_CELLS,
-                    union_find.ENUM_CAP, out[first:past], rest, large[first:past])
+        held = None
+        if defer:
+            pending = np.zeros(past - first, dtype=np.bool_)
+            left = grow(growth, *batch, settings[1], settings[2], settings[0],
+                        out[first:past], rest, large[first:past], pending)
+            held = union_find._hold_unread(first, batch, pending, private)
+        else:
+            left = grow(growth, *batch, decoder.max_cluster_cells, union_find.DENSE_FALLBACK_MAX_CELLS,
+                        union_find.ENUM_CAP, out[first:past], rest, large[first:past])
         rows = rest[:left]
         big = np.flatnonzero(large[first:past])
         return (rows + first, union_find._take_shots(rows, *batch) if left else None,
-                union_find._take_shots(big, *batch) if big.size else None)
+                union_find._take_shots(big, *batch) if big.size else None, held)
 
     found, done, seconds = _probe(chunk, shots)
     threads = _usable(threads, seconds)
@@ -369,12 +384,10 @@ def _union_find(decoder, growth, shots: int, width: int, part, threads: int) -> 
     else:
         found += _run(chunk, _bounds(done, shots, threads, width), threads)
 
-    settings = (union_find.ENUM_CAP, decoder.max_cluster_cells, union_find.DENSE_FALLBACK_MAX_CELLS,
-                union_find.MAX_SPARSE_NODES)
     info = np.zeros(3, dtype=np.int64)
     failed = -1
     sparse_rows = large.copy()
-    left = [(rows, batch) for rows, batch, _ in found if batch is not None]
+    left = [(rows, batch) for rows, batch, _, _ in found if batch is not None]
     if left:
         rows = np.concatenate([r for r, _ in left])
         batch = _joined([b for _, b in left])
@@ -383,10 +396,14 @@ def _union_find(decoder, growth, shots: int, width: int, part, threads: int) -> 
         failed = decoder._run_kernel(*batch, predicted, was_sparse, info)
         out[rows], sparse_rows[rows] = predicted, was_sparse
         failed = failed if failed < 0 else int(rows[failed])
-    big = [b for _, _, b in found if b is not None]
-    decoder.last_sparse_rows = sparse_rows
-    decoder._last_info = tuple(info.tolist())
-    decoder._uncounted = (_joined(big), settings) if big else None
+    big = [b for _, _, b, _ in found if b is not None]
+    uncounted = (_joined(big), settings) if big else None
+    parts = [held for _, _, _, held in found if held is not None]
+    if parts:
+        state = union_find._DelayedSparse(grow, growth, settings, sparse_rows, uncounted, parts)
+        union_find._remember_unread(decoder, state, info)
+    else:
+        union_find._remember(decoder, sparse_rows, tuple(info.tolist()), uncounted)
     if failed >= 0:
         raise ValueError(
             f"row {failed} of the detections passed to decode_shots: the sparse elimination "

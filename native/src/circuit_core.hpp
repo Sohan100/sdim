@@ -103,6 +103,9 @@ public:
     void open_loop(std::int64_t rounds, bool own = false);
     void close_loop();
     bool in_loop() const { return !open_.empty(); }
+    // Whether the text had gates such as Y or SQRT_XX, see worth_columns of circuit_core_calls.cpp. A copy or a joined circuit keeps it.
+    bool rewritten() const { return rewritten_; }
+    void set_rewritten() { rewritten_ = true; }
     // The records of M and M_X before the next row, in the first round of the loops that are open.
     std::int64_t measured() const { return totals_.measured; }
     // The rows of another circuit with the same q, `times` in a row, as one loop when that is more than once. It may be this one.
@@ -136,6 +139,7 @@ private:
     std::unordered_map<std::string, std::int32_t> known_tags_;              // once there are more than a few
     std::vector<Open> open_;
     CoreTotals totals_;
+    bool rewritten_ = false;
 };
 
 // Reads Stim's text for a prime q. Returns null for text that the reader of sdim.stim_io has to look at, which also words the

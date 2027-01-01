@@ -1230,16 +1230,13 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
                       const int64_t* po, int64_t m, int64_t nd, int64_t no, bool binary, double max_weight) {
     Columns c;
     if (!find_columns(pu, pcu, pv, pcv, pw, po, m, nd, no, binary, max_weight, c)) return nb::none();
-    const std::size_t ni = c.indices.size(), nf = c.ids.size(), mp = static_cast<std::size_t>(m + 1);
-    std::vector<uint8_t> ones(std::max(ni, nf), 1);
-    auto* mask = new std::vector<uint8_t>(std::move(c.has_edge));
-    nb::capsule owner(mask, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
-    std::size_t shape[1] = {static_cast<std::size_t>(nd)};
-    nb::object matchable =
-        nb::ndarray<nb::numpy, bool>(reinterpret_cast<bool*>(mask->data()), 1, shape, owner).cast();
-    return nb::make_tuple(c.batch, to_array(std::move(ones), {std::max(ni, nf)}), to_array(std::move(c.indices), {ni}),
-                          to_array(std::move(c.indptr), {mp}), c.nodes, to_array(std::move(c.ids), {nf}),
-                          to_array(std::move(c.fptr), {mp}), c.rows, matchable);
+    // The shared array helpers copy small columns into NumPy directly
+    // and keep the original buffers alive for large graphs.
+    std::vector<uint8_t> ones(std::max(c.indices.size(), c.ids.size()), 1);
+    return nb::make_tuple(c.batch, sdim_native::numpy_array(std::move(ones)),
+                          sdim_native::numpy_array(std::move(c.indices)), sdim_native::numpy_array(std::move(c.indptr)),
+                          c.nodes, sdim_native::numpy_array(std::move(c.ids)), sdim_native::numpy_array(std::move(c.fptr)),
+                          c.rows, sdim_native::numpy_bools(std::move(c.has_edge)));
 }
 
 // The one-pass edges

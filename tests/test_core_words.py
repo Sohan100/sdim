@@ -9,7 +9,8 @@ import pytest
 from sdim import Circuit, _backend, _pauli_direct, _pauli_run
 from sdim._circuit_core import new_core
 from sdim._circuit_object import held_core, ready_core
-from sdim._pauli_direct import generators, string_through
+from sdim._pauli_direct import string_through
+from sdim._pauli_rows import generators
 from sdim._pauli_run import PADDING, PauliRun
 from sdim.stim_io import from_stim
 from tests.test_pauli_direct import draw_state, layered_circuit
@@ -64,7 +65,7 @@ def test_a_circuit_from_a_text_is_not_read_again(q, monkeypatch):
         a = int(rng.integers(n))
         b = (a + int(rng.integers(1, n))) % n
         lines.append(str(rng.choice([f"H {a}", f"S {a}", f"S_DAG {a}", f"X {a}", f"Z {b}", f"CX {a} {b}", f"CZ {a} {b}", f"SWAP {a} {b}",
-                                     "TICK"])))
+                                     "TICK", *([f"Y {a}", f"CY {a} {b}", f"SQRT_YY {a} {b}", f"C_NXYZ {a}"] if q == 2 else [])])))
     text = "\n".join(lines[:200] + ["REPEAT 3 {"] + lines[200:300] + ["}"] + lines[300:])
     text += f"\nH {n - 1}"
     old = by_arrays(from_stim(text, q), monkeypatch)
@@ -278,8 +279,14 @@ def test_a_wrong_instruction_set_is_no_error_here(monkeypatch):
         _backend.native_isa()
 
 
+def arrays_of(text):
+    c = from_stim(text)
+    c.__dict__["operations"]._read_in()
+    return c
+
+
 def test_odd_sizes_and_arrays():
-    for make in (lambda: from_stim("H 0\nCX 0 1"), lambda: from_stim("H 0\nY 0\nCX 0 1"), lambda: Circuit(2, 2)):
+    for make in (lambda: from_stim("H 0\nCX 0 1"), lambda: arrays_of("H 0\nY 0\nCX 0 1"), lambda: Circuit(2, 2)):
         c = make()
         c.num_qudits = -1
         with pytest.raises(ValueError, match="negative dimensions are not allowed"):

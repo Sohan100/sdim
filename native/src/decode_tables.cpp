@@ -816,6 +816,9 @@ nb::object lift(int64_t num_detectors, int64_t d, I64In1 edge_u, I64In1 edge_v, 
     sdim_native::RawArray<int64_t> coef_u(n), coef_v(n), inv_u(n), inv_v(n);
     std::vector<int64_t> known(d <= 1024 ? static_cast<size_t>(d) : 0, -1);
     auto inverse = [&](int64_t r) {
+        // Unit incidence edges use 1 and -1 at every dimension. Zero marks
+        // a missing endpoint and has no inverse. All three map to themselves.
+        if (r <= 1 || r == d - 1) return r;
         if (known.empty()) return inverse_or_zero(r, d);
         int64_t& slot = known[static_cast<size_t>(r)];
         if (slot < 0) slot = inverse_or_zero(r, d);

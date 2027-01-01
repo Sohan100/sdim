@@ -204,6 +204,11 @@ struct MatchTables {
     int64_t n = 0;
     bool coboundary = true;
     bool usable = false;
+    // A bounded component with no observable shift can be omitted while certifying a prediction.
+    // The decoder first checks that a distant event cannot change the weights of the whole shot.
+    std::vector<uint8_t> skip;
+    std::atomic<bool> allow_skip{false};
+    bool skipping() const { return !skip.empty() && allow_skip.load(std::memory_order_relaxed); }
     // The most nodes of a longer list of level 1, 2 .. levels. The lists of `make_local_tables` are all made
     // while shots wait for them, and most of the time goes into the few long ones, so they grow in small steps.
     // The first one has 4 nodes more than a node has neighbours on average, up to 24, which often settles a shot.

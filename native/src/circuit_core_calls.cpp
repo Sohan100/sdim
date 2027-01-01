@@ -3,11 +3,14 @@
 #include "core_engines.hpp"
 #include "core_errors.hpp"
 #include "circuit_store.hpp"
+#include "column_shot.hpp"
+#include "cpu.hpp"
 #include "flows.hpp"
 #include "time_reverse.hpp"
 #include "frame_small.hpp"
 #include "long_run.hpp"
 #include "held_array.hpp"
+#include "kept_shots.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "pauli_store.hpp"
@@ -51,12 +54,26 @@ struct Handle {
     I64 ancilla_uses = 0;       // from_text: the operations on the last qudit, if that is an ancilla
     // The loops of `core`, made by the first Pauli string or PauliRun at q = 2.
     mutable std::shared_ptr<const core_parts::Parts> parts = nullptr;
+    // The calls of noiseless_records so far, the one before which sdim._symbol_run.keep_forms is asked for, 0 for none, and the capsule
+    // with the forms or the frame that it found.
+    mutable I64 noiseless = 0, forms_at = 4;
+    mutable nb::object forms;
+    mutable std::shared_ptr<std::vector<I64>> measured;     // CoreRecords::measured
+    mutable std::shared_ptr<const FlatOps> ops;             // what a shot on columns reads
+    // Of the last noiseless shot with symbols, once one ran: the operations of repeated rounds that it left out, and its random outcomes.
+    mutable I64 left_out = -1, random = 0;
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
         parts.reset();
         shots = 0;
         full = false;
+        noiseless = 0;
+        forms_at = 4;
+        forms.reset();
+        measured.reset();
+        ops.reset();
+        left_out = -1;
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
         std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
         return *core;
@@ -287,6 +304,100 @@ bool has_noise(const CircuitCore& core) {
     return false;
 }
 
+// Whether a way that runs all rounds, and may take `times` as long for an operation, is worth it after a shot that left out so many
+// operations of repeated rounds.
+bool worth_all_rounds(const CircuitCore& core, I64 left_out, I64 times) {
+    const I64 operations = core.totals().operations;
+    return operations <= times * (operations - left_out);
+}
+// The same for the arrays of a circuit, up to a size where they take some hundred MB for a moment.
+bool worth_arrays(const CircuitCore& core, I64 left_out, I64 times) {
+    return core.totals().operations <= I64{1} << 24 && worth_all_rounds(core, left_out, times);
+}
+
+// Whether a noiseless shot runs on columns of values, as sdim._symbol_run does below the same number of qudits. Symbols are faster for
+// many rounds, of which they run a few.
+bool on_columns(const CircuitCore& core) {
+    return core.dimension() == 2 && core.qudits() > 0 && core.qudits() < 256 && core.totals().operations <= 12 * core.word_count();
+}
+
+// Whether columns, which run all rounds, are worth it after a shot with symbols.
+//
+// The rounds. The more qudits, the less an operation gains from columns. A text with rewritten gates has always run on them, so it goes
+// to symbols where those are clearly faster, and another one to columns where these are.
+//
+// The qudits. Columns take n^2 / 2 bytes and about n^2 / 50 ns for them, and symbols about 15 ns more than columns for each operation and
+// n / 8 ns more for each random outcome, or far more in deep circuits. The operations that columns read take up to 40 bytes each. Both
+// may take 10 MB, but for texts with rewritten gates, whose shots have always taken it.
+bool worth_columns(const Handle& self) {
+    const CircuitCore& core = *self.core;
+    const I64 n = core.qudits(), operations = core.totals().operations;
+    if (self.left_out < 0) return false;
+    if (core.rewritten()) return worth_all_rounds(core, self.left_out, n > 128 ? 2 : n > 64 || operations > 10000 ? 3 : 4);
+    if (!worth_all_rounds(core, self.left_out, n > 64 ? 2 : 3)) return false;
+    if (n > 4096 || n * n / 2 + 40 * operations > 10'000'000) return false;
+    return n * n / 50 < 15 * operations + n * self.random / 8;
+}
+
+// Whether a tableau shot without noise runs on columns.
+bool tableau_columns(const Handle& self) {
+    const CircuitCore& core = *self.core;
+    if (core.dimension() != 2 || core.qudits() == 0) return false;
+    return on_columns(core) || (core.rewritten() && core.totals().operations <= 12 * core.word_count()) || worth_columns(self);
+}
+
+// The records of the shot without noise on columns, whose random outcomes `next` gives in order. False, with nothing drawn, for a
+// circuit that they can't run. `ops` are the operations that an earlier shot has read, or null.
+template <class Next>
+bool column_records(const CircuitCore& core, Isa isa, Next& next, std::shared_ptr<const FlatOps>& ops, CoreRecords& out) {
+    if (!ops) {
+        auto made = std::make_shared<FlatOps>();
+        if (!made->read(core)) return false;
+        if (made->n > kSmallColumns) made->live = column_liveness(*made);
+        ops = std::move(made);
+    }
+    ColumnDraw draw{[](void* from) { return static_cast<int>((*static_cast<Next*>(from))()); }, &next};
+    out.values.reserve(static_cast<std::size_t>(ops->measurements));
+    out.deterministic.reserve(static_cast<std::size_t>(ops->measurements));
+    column_shot(*ops, ops->live.data(), isa, has_fast_pext(), draw, out.values, out.deterministic);
+    return true;
+}
+
+// The place where the first of several shots of one circuit writes the qudits of the records.
+std::shared_ptr<std::vector<I64>> shared_measured(const Handle& self) {
+    if (!self.measured) self.measured = std::make_shared<std::vector<I64>>();
+    return self.measured;
+}
+
+// What worth_columns wants to know of a noiseless shot with symbols.
+void keep_counts(const Handle& self, const CoreRecords& out) {
+    self.left_out = out.left_out;
+    self.random = std::count(out.deterministic.begin(), out.deterministic.end(), 0);
+}
+
+// The CoreRecords of the shot at q = 2 on columns, whose random outcomes Python's `random` makes of `getrandbits`, or a null object for a
+// circuit that they can't run. Noise gates are left out.
+nb::object coin_records(const Handle& self, Isa isa, nb::handle getrandbits) {
+    CoreRecords out;
+    out.core = self.core;
+    std::shared_ptr<const FlatOps> ops = self.ops;
+    const nb::object two = nb::int_(2);
+    auto next = [&] {       // random.Random._randbelow(2)
+        for (;;) {
+            const nb::object bits = nb::steal(PyObject_CallOneArg(getrandbits.ptr(), two.ptr()));
+            const long value = bits.is_valid() ? PyLong_AsLong(bits.ptr()) : -1;
+            if (value == -1 && PyErr_Occurred()) throw nb::python_error();
+            if (value == 0 || value == 1) return value;
+        }
+    };
+    if (!column_records(*out.core, isa, next, ops, out)) return {};
+    if (self.core == out.core) {        // a signal handler may have changed the circuit
+        out.measured = shared_measured(self);
+        self.ops = std::move(ops);
+    }
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
 // The CoreRecords of the same shot, with the flags. None also for a circuit with noise.
 nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
@@ -294,10 +405,22 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     out.core = self.core;
     const CircuitCore& core = *out.core;
     if (core.in_loop() || has_noise(core)) return nb::none();
-    bool done = false;
+    if (self.forms.is_valid()) {
+        const auto* kept = static_cast<const KeptShot*>(PyCapsule_GetPointer(self.forms.ptr(), "sdim kept shots"));
+        if (kept == nullptr) throw nb::python_error();
+        kept_records(*kept, seed, out.values, out.deterministic);
+        out.measured = shared_measured(self);
+        return nb::cast(std::move(out), nb::rv_policy::move);
+    }
+    bool done = false, symbols = false;
+    std::shared_ptr<const FlatOps> ops = self.ops;
+    const bool columns = on_columns(core) || (core.dimension() == 2 && core.qudits() < 256 && worth_columns(self));
     without_gil([&] {
-        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         SymbolDraws draws(static_cast<std::uint32_t>(core.dimension()), seed, 0);
+        auto next = [&] { return draws.next(); };
+        if (columns && (done = column_records(core, isa, next, ops, out))) return;
+        symbols = true;
+        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         MarkedDraws source(draws, out.deterministic);
         std::vector<std::uint32_t> values;
         done = core_records(core, isa, source, values, out.left_out);
@@ -305,6 +428,13 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     });
     if (!done) return nb::none();
     if (out.values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
+    ++self.noiseless;
+    if (self.core == out.core) {        // else the circuit has changed while other threads ran
+        out.measured = shared_measured(self);
+        if (ops && !self.forms.is_valid()) self.ops = std::move(ops);
+        if (symbols) keep_counts(self, out);
+        if (!worth_all_rounds(core, self.left_out, 8)) self.forms_at = 0;
+    }
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -448,9 +578,15 @@ private:
 // have to take the circuit.
 // `tables` has None or (bounds, powers, uniform) for each slot (NoiseTable), as bytes of uint64 and uint32 numbers.
 // With `noise` false the shot is that of the circuit without its noise, which draws nothing from `numpy`.
-nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name, bool noise) {
+// `getrandbits` is that of the generator of `python`, which costs less than its bytes for a shot without noise.
+nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name, bool noise,
+                      nb::handle getrandbits) {
     const Isa isa = isa_of(isa_name);
     if (self.core->in_loop()) return nb::none();
+    const bool noiseless = !noise || !has_noise(*self.core);
+    if (noiseless && !getrandbits.is_none() && tableau_columns(self)) {
+        if (nb::object made = coin_records(self, isa, getrandbits); made.is_valid()) return made;
+    }
     Generator python_owner(python), numpy_owner(numpy);
     ShotDraws draws(python_owner, numpy_owner);
     std::vector<NoiseTable> held(nb::len(tables));
@@ -473,6 +609,10 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
     if (!noise && !list_runs(*self.core, CoreList::gates, kMostRuns, gates)) return nb::none();
     // With the GIL, since the generators need it.
     if (!noisy_records(isa, draws, out, noise ? nullptr : &gates)) return nb::none();
+    if (self.core == out.core) {
+        out.measured = shared_measured(self);
+        if (noiseless) keep_counts(self, out);
+    }
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -743,6 +883,19 @@ HeldCore held_core(nb::handle circuit) {
     return {nb::cast<const Handle&>(nb::object(found[0])).core, nb::object(found[1])};
 }
 
+nb::object ready_columns(nb::handle circuit, I64 n) {
+    const Ready ready = ready_circuit(circuit, true);
+    if (!ready.core.is_valid()) return {};
+    const Handle& self = nb::cast<const Handle&>(ready.core);
+    const CircuitCore& core = *self.core;
+    const bool runs = core.qudits() == n && core.dimension() == 2 && !core.in_loop() && (self.ops || tableau_columns(self)) && !has_noise(core);
+    return runs ? ready.core : nb::object();
+}
+
+nb::object columns_shot(nb::handle core, Isa isa, nb::handle getrandbits) {
+    return coin_records(nb::cast<const Handle&>(core), isa, getrandbits);
+}
+
 void bind_circuit_core(nb::module_& m) {
     const char* const names[] = {"__dict__", "operations", "unread", "kept_core", "num_qudits", "dimension"};
     for (std::size_t k = 0; k < std::size(names); ++k) ready_names[k] = PyUnicode_InternFromString(names[k]);
@@ -813,6 +966,18 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
         .def("noiseless_records", &noiseless_records)
+        .def("wants_forms", [](const Handle& h) { return !h.forms.is_valid() && h.noiseless + 1 == h.forms_at ? h.forms_at : 0; })
+        .def("keep_forms", [](const Handle& h, nb::object forms, I64 next) {
+            h.forms = forms.is_none() ? nb::object() : std::move(forms);
+            h.forms_at = next;
+            if (h.forms.is_valid()) h.ops.reset();
+        }, nb::arg("forms").none(), nb::arg("next"))
+        .def("kept_shots", [](const Handle& h, I64 most_terms, const char* isa) {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            return held->in_loop() ? nb::none() : core_kept_shots(*held, isa_of(isa), most_terms);
+        })
+        .def("tableau_columns", &tableau_columns)
+        .def("worth_arrays", [](const Handle& h, I64 left_out, I64 times) { return worth_arrays(*h.core, left_out, times); })
         .def("pauli_string", [](const Handle& self, HeldArray<std::uint8_t> state, bool inverse, bool letters, const char* isa) {
             return pauli_string(self, state, inverse, letters, named_isa(isa));
         }, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
@@ -824,7 +989,8 @@ void bind_circuit_core(nb::module_& m) {
         .def("frame", &held_frame, nb::arg("shots"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("expected"),
              nb::arg("drawn"))
         .def("measured_columns", &measured_columns)
-        .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true)
+        .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true,
+             nb::arg("getrandbits") = nb::none())
         .def("parted_reference", &parted_reference, nb::arg("parts"), nb::arg("isa"))
         .def("parted_shot", &parted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("parts"), nb::arg("isa"))
         .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))

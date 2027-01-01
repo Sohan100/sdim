@@ -4,14 +4,16 @@ and the tiles of native/src/pauli_rows.cpp), on every instruction set, and again
 """
 import copy
 import pickle
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, _backend, _pauli_direct, _pauli_run
 from sdim._clifford_tableau import CliffordTableau
-from sdim._pauli_direct import generators, string_through
-from sdim._pauli_rows import _pack, _state_type, _unpack, run_rows
+from sdim._pauli_direct import string_through
+from sdim._pauli_rows import _pack, _state_type, _unpack, generators, rows_after, run_rows
 from sdim._pauli_run import PADDING, PauliRun, _qubit_tables
 from sdim._pauli_string import PauliString
 from tests.test_pauli_run import ONE, TWO, random_circuit
@@ -548,3 +550,42 @@ def test_circuits_that_do_not_fit_a_string_are_refused(q):
     for circuit in (Circuit(5, q), Circuit(4, 5), PauliRun(Circuit(3, q))):
         with pytest.raises(ValueError, match="does not act on strings"):
             single.after(circuit)
+
+
+def test_first_generators_and_string_import_nothing():
+    """An import inside a call holds a lock that a child of a fork at that moment never gets."""
+    code = """
+import builtins
+from sdim._pauli_rows import generators, through_once
+from sdim._pauli_run import PauliRun
+from sdim._backend import backend
+from sdim.stim_io import from_stim
+import numpy as np
+backend()
+circuit, read = from_stim("H 0\\nCX 0 1"), from_stim("H 0\\nCX 0 1")
+read.operations
+row, asked, usual = np.zeros(1, np.uint64), [], builtins.__import__
+builtins.__import__ = lambda name, *args: asked.append((name, args[2:])) or usual(name, *args)
+for c in (circuit, read):
+    generators(PauliRun(c))
+    through_once(c, row, row, 0, False)
+builtins.__import__ = usual
+print([a for a in asked if "_pauli" in str(a)])
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr
+
+
+@needs_native
+@pytest.mark.parametrize("n, q", [(40, 2), (600, 2), (130, 3), (300, 3), (70, 65537), (100, 65537)])
+def test_a_tableau_in_one_piece_of_memory(n, q):
+    """The arrays of both kinds are one block at some of these sizes."""
+    run = PauliRun(layered_circuit(np.random.default_rng(n), n, q, 6))
+    tableau, eye, none = CliffordTableau.from_circuit(run), np.eye(n, dtype=np.int64), np.zeros((n, n), dtype=np.int64)
+    for images, start in ((tableau.xs, (eye, none)), (tableau.zs, (none, eye))):
+        x, z, phase = rows_after(run, *start)
+        assert np.array_equal(images.x, x) and np.array_equal(images.z, z) and np.array_equal(images.phase, phase)
+    for kind in "XZ":
+        x, z, _ = generators(run, kind)
+        assert not np.shares_memory(x, z) and x.flags.c_contiguous and z.flags.writeable
+    assert copy.deepcopy(tableau) == tableau == pickle.loads(pickle.dumps(tableau))

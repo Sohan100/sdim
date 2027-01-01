@@ -1,5 +1,5 @@
 """
-The search for the relations between records leaves out rounds that repeat (`skip_rounds` of native/src/record_relations.cpp). It has to
+The search for the relations between records leaves out rounds that repeat (`skip_rounds` of native/src/record_search.hpp). It has to
 give the relations of the search through all gates, and stop at the same limits.
 """
 import random
@@ -247,3 +247,39 @@ def test_a_search_with_a_guard_ends_like_the_probe_and_the_search_after_it():
                     assert found == want
                     ends["costly" if found == () else "found"] += found is not None
     assert min(ends.values()) > 100, ends
+
+
+def layers_of_a_code(rng, n, parts):
+    """Layers of checks of up to four data qudits on a circle of n qudits, with fills of X and Z checks, and some gates of each kind."""
+    gates, half = [], n // 2
+    for _ in range(parts):
+        x = [a for a in range(half) if rng.random() < 0.5]
+        z = [a for a in range(half) if a not in set(x)]
+        gates += [(RESET, a, 0) for a in range(half)] * (rng.random() < 0.8) + [(H, a, 0) for a in x]
+        for step in rng.sample(range(n - half), min(n - half, rng.randint(1, 4))):
+            gates += [(CNOT, a, half + (a + step) % (n - half)) for a in x] + [(CNOT, half + (a + step) % (n - half), a) for a in z]
+        gates += [(H_INV, a, 0) for a in x] + some_gates(rng, n, rng.choice((0, 0, 0, 5)), 1)
+        gates += [(rng.choice((M, M, M, M_X)), a, 0) for a in range(half)]
+    return [gate for gate in gates if gate[0] != MUL]
+
+
+@pytest.mark.parametrize("q", (2, 3, 257))
+def test_the_search_goes_through_rows_of_each_width(q):
+    """At q = 2 a row has a word for 64 sums. From 9 words on the gates go through some blocks of a row only. The numba twin has no rows."""
+    from sdim._measurement_records_kernel import record_relations
+
+    rng, widest = random.Random(q), 0
+    for n in (2, 20, 70, 130, 200, 300, 420, 600) if q == 2 else (2, 20, 70, 130):
+        gates = layers_of_a_code(rng, n, rng.randint(2, 4)) + [(M, a, 0) for a in range(n)]
+        flat, none = np.array(gates, dtype=np.int64).ravel(), np.zeros(0, dtype=np.int64)
+        want, _ = search(n, q, gates, [])
+        assert all(np.array_equal(a, b) for a, b in zip(want, record_relations(n, q, flat, none, 1 << 40, 1 << 30), strict=False)), n
+        for isa in _backend.native_supported_isas():
+            for large in (0, 1 << 30):
+                for rounds in (False, True):
+                    assert search(n, q, gates, [], isa=isa, large=large, rounds=rounds)[0] == want, (n, isa, large, rounds)
+        for guard in ((0, 0, n), (5, 1, 40), (40, 2, 192), (1 << 30, 0, 192)):
+            found, _ = search(n, q, gates, [], rounds=True, guard=guard)
+            assert found == (None if native.tangled_records(n, q, flat, none, *guard) else want), (n, guard)
+        widest = max(widest, len(want[0]))
+    assert widest > (600 if q == 2 else 60)

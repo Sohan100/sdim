@@ -15,6 +15,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -28,8 +29,27 @@ namespace nb = nanobind;
 
 namespace {
 
-using Indices = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-using Weights = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+template <typename T>
+using Column = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Indices = Column<int64_t>;
+using Weights = Column<double>;
+
+// C-contiguous views can start one byte into a backing store. The native
+// reader produces aligned arrays, but a private caller may supply a view.
+// Copy only such columns before any typed read or binary search.
+template <typename T>
+Column<T> file_column(nb::handle input) {
+    auto values = nb::cast<Column<T>>(input);
+    const size_t n = values.shape(0);
+    if (!n) return values;
+    if (n > SIZE_MAX / sizeof(T) || !values.data()) throw nb::value_error("xdem: invalid column size");
+    if (reinterpret_cast<uintptr_t>(values.data()) % alignof(T) == 0) return values;
+    std::unique_ptr<T[]> data(new T[n]);
+    std::memcpy(data.get(), values.data(), n * sizeof(T));
+    nb::capsule owner(data.get(), [](void* raw) noexcept { delete[] static_cast<T*>(raw); });
+    return Column<T>(data.release(), {n}, owner);
+}
+
 using Row = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
 // ------------------------------------------------------------------- NumPy's stream
@@ -63,9 +83,41 @@ struct Pcg64 {
 
     static U128 multiplier() { return (U128{0x2360ed051fc65da4ULL} << 64) | 0x4385df649fccf645ULL; }
 
+    static uint64_t word(U128 value) {
+        return std::rotr(static_cast<uint64_t>(value ^ (value >> 64)),
+                         static_cast<int>(static_cast<uint64_t>(value >> 122)));
+    }
+
     uint64_t next() {
         state = state * multiplier() + inc;
-        return std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(static_cast<uint64_t>(state >> 122)));
+        return word(state);
+    }
+
+    // Each positive, non-complemented line uses exactly one word when
+    // u < 1-p by more than the Bernoulli margin. Probe four at a time
+    // with interleaved odd/even PCG64 states. Commit only whole quiet
+    // groups. The first uncertain one starts afresh at its original word.
+    size_t quiet_prefix(const double* rates, size_t lines) {
+        if (lines < 128) return 0;
+        const U128 jump = multiplier() * multiplier(), delta = inc * multiplier() + inc;
+        U128 odd = state * multiplier() + inc;
+        const auto unit = [](U128 x) { return static_cast<double>(word(x) >> 11) * 0x1p-53; };
+        size_t i = 0;
+        for (; i + 4 <= lines; i += 4) {
+            const U128 b = state * jump + delta, c = odd * jump + delta, d = b * jump + delta;
+            const double draws[] = {unit(odd), unit(b), unit(c), unit(d)};
+            bool quiet = true;
+            for (size_t j = 0; j < 4; ++j) {
+                const double p = rates[i + j];
+                quiet &= p > 0;
+                quiet &= p <= 0.5;
+                quiet &= draws[j] + p < 1.0 - 2e-10;
+            }
+            if (!quiet) break;
+            state = d;
+            odd = c * jump + delta;
+        }
+        return i;
     }
 
     double uniform() { return static_cast<double>(next() >> 11) * (1.0 / 9007199254740992.0); }
@@ -75,10 +127,15 @@ struct Pcg64 {
         if (p == 0.0) return 0;
         const bool flipped = !(p <= 0.5);
         const double r = flipped ? 1.0 - p : p, q = 1.0 - r;
+        // The ordinary decision is against q. Keep the original rounded
+        // mass and restart test near either boundary, including q == 1.
+        double u = uniform();
+        if (std::abs(u - q) > 1e-10 && u < 1.0 - 1e-10)
+            return static_cast<int>((u > q) != flipped);
         const double qn = std::exp(1.0 * std::log(q)), np = 1.0 * r;
         const int bound = static_cast<int>(std::min(1.0, np + 10.0 * std::sqrt(np * q + 1)));
         int x = 0;
-        double px = qn, u = uniform();
+        double px = qn;
         while (u > px) {
             if (++x > bound) {
                 x = 0;
@@ -184,20 +241,24 @@ struct File {
     size_t lines = 0, specials = 0, nd = 0, no = 0, words = 1;
 
     // The arrays are those of xdem_read; their ranges are checked where they are used.
-    File(nb::handle p_, nb::handle ptr_, nb::handle idx_, nb::handle special, size_t nd_, size_t no_)
-        : p(nb::cast<Weights>(p_)), ptr(nb::cast<Indices>(ptr_)), idx(nb::cast<Indices>(idx_)),
-          lines(p.shape(0)), nd(nd_), no(no_), words(std::max<size_t>((nd_ + no_ + 63) / 64, 1)) {
+    File(nb::handle p_, size_t nd_, size_t no_)
+        : p(file_column<double>(p_)), lines(p.shape(0)), nd(nd_), no(no_),
+          words(std::max<size_t>((nd_ + no_ + 63) / 64, 1)) {}
+
+    void columns(nb::handle ptr_, nb::handle idx_, nb::handle special) {
+        ptr = file_column<int64_t>(ptr_);
+        idx = file_column<int64_t>(idx_);
         if (ptr.shape(0) != lines + 1) throw nb::value_error("xdem: inconsistent buffer sizes");
         if (special.is_none()) return;
         nb::tuple row = nb::cast<nb::tuple>(special);
         if (row.size() != 7) throw nb::value_error("xdem: the special lines are seven arrays");
-        where = nb::cast<Indices>(row[0]);
-        x_ptr = nb::cast<Indices>(row[1]);
-        x = nb::cast<Indices>(row[2]);
-        rot_ptr = nb::cast<Indices>(row[3]);
-        rot = nb::cast<Indices>(row[4]);
-        late_ptr = nb::cast<Indices>(row[5]);
-        late = nb::cast<Indices>(row[6]);
+        where = file_column<int64_t>(row[0]);
+        x_ptr = file_column<int64_t>(row[1]);
+        x = file_column<int64_t>(row[2]);
+        rot_ptr = file_column<int64_t>(row[3]);
+        rot = file_column<int64_t>(row[4]);
+        late_ptr = file_column<int64_t>(row[5]);
+        late = file_column<int64_t>(row[6]);
         specials = where.shape(0);
         if (x_ptr.shape(0) != specials + 1 || rot_ptr.shape(0) != specials + 1 || late_ptr.shape(0) != specials + 1)
             throw nb::value_error("xdem: inconsistent buffer sizes");
@@ -287,7 +348,11 @@ void law_bits(const File& file, const Axes& axes, const std::vector<int64_t>& fi
         if (a < 0 || static_cast<size_t>(a) >= axes.start.size()) throw nb::value_error("xdem: invalid axis");
         Bits out(file.words);
         const auto [first, last] = axes.field(a, 0);
-        for (const int64_t* column = first; column < last; ++column) flip(out, *column);
+        for (const int64_t* column = first; column < last; ++column) {
+            if (*column < 0 || static_cast<uint64_t>(*column) >= file.nd + file.no)
+                throw nb::value_error("xdem: invalid axis image");
+            flip(out, *column);
+        }
         return out;
     };
     std::vector<int64_t> odd;
@@ -327,24 +392,23 @@ void law_bits(const File& file, const Axes& axes, const std::vector<int64_t>& fi
     for (auto& [pivot, row] : basis) coins.push_back(std::move(row));
 }
 
-// XdemModel.sample(1, seed=seed): writes the row into `det` and `obs` (packed), or into `det` alone
-// (one byte for each of the detectors and then the observables, obs None). Both start at zero.
-void xdem_one(uint64_t seed, nb::handle p, nb::handle ptr, nb::handle idx, nb::handle special, nb::bytes packed,
-              size_t nd, size_t no, Row det, std::optional<Row> obs) {
-    const File file(p, ptr, idx, special, nd, no);
-    if (det.shape(0) != 1 || det.shape(1) != (obs ? (nd + 7) / 8 : nd + no) ||
-        (obs && (obs->shape(0) != 1 || obs->shape(1) != (no + 7) / 8)))
-        throw nb::value_error("xdem_one: inconsistent output sizes");
+// XdemModel.sample(1, seed=seed): fill a zeroed unpacked row (obs absent)
+// or two separately packed zeroed rows. Both callers share the same draw.
+template <bool as_read>
+void fill_one(uint64_t seed, File& file, nb::handle ptr, nb::handle idx, nb::handle special,
+              const nb::bytes& packed, uint8_t* out, uint8_t* obs, bool bit_packed) {
+    const size_t nd = file.nd, no = file.no;
     Pcg64 rng(seed, {0});
     std::vector<int64_t> fired;
-    bool special_fired = false;
     const double* prob = file.p.data();
-    for (size_t i = 0; i < file.lines; ++i)
-        if (rng.bernoulli(prob[i])) {
-            fired.push_back(static_cast<int64_t>(i));
-            special_fired |= file.special(static_cast<int64_t>(i)) >= 0;
-        }
+    for (size_t i = rng.quiet_prefix(prob, file.lines); i < file.lines; ++i)
+        if (rng.bernoulli(prob[i])) fired.push_back(static_cast<int64_t>(i));
     if (fired.empty()) return;
+    // An unchanged reader already checked its columns. Convert them only if
+    // needed, reusing the original list of firings without replaying the seed.
+    if constexpr (as_read) file.columns(ptr, idx, special);
+    const bool special_fired = file.specials && std::any_of(fired.begin(), fired.end(),
+        [&](int64_t i) { return file.special(i) >= 0; });
     Bits row(file.words);
     if (!special_fired) {
         for (int64_t i : fired) file.targets(i, row);
@@ -359,20 +423,171 @@ void xdem_one(uint64_t seed, nb::handle p, nb::handle ptr, nb::handle idx, nb::h
             if ((bits >> (8 * (c % 8) + 7)) & 1) add(row, coins[c]);
         }
     }
-    uint8_t* out = det.data();
     for (size_t j = 0; j < nd + no; ++j) {
         if (!get(row, j)) continue;
-        if (!obs) out[j] = 1;
+        if (!bit_packed) out[j] = 1;
         else if (j < nd) out[j / 8] |= static_cast<uint8_t>(1u << (j % 8));
-        else obs->data()[(j - nd) / 8] |= static_cast<uint8_t>(1u << ((j - nd) % 8));
+        else obs[(j - nd) / 8] |= static_cast<uint8_t>(1u << ((j - nd) % 8));
     }
 }
+
+template <bool as_read>
+void xdem_one(uint64_t seed, nb::handle p, nb::handle ptr, nb::handle idx, nb::handle special, nb::bytes packed,
+              size_t nd, size_t no, Row det, std::optional<Row> obs) {
+    File file(p, nd, no);
+    // Direct callers retain eager buffer checks, even when no line fires.
+    if constexpr (!as_read) file.columns(ptr, idx, special);
+    if (det.shape(0) != 1 || det.shape(1) != (obs ? (nd + 7) / 8 : nd + no) ||
+        (obs && (obs->shape(0) != 1 || obs->shape(1) != (no + 7) / 8)))
+        throw nb::value_error("xdem_one: inconsistent output sizes");
+    fill_one<as_read>(seed, file, ptr, idx, special, packed, det.data(), obs ? obs->data() : nullptr, obs.has_value());
+}
+
+#if !defined(Py_GIL_DISABLED)
+// The short, unchanged reader's two arrays can be allocated where they
+// are filled. Leave wide rows and unrecognized allocators to the caller.
+nb::object one_packed(uint64_t seed, nb::tuple flat, nb::handle empty) {
+    if (flat.size() != 7 || !PyBytes_CheckExact(flat[4].ptr()) ||
+        !PyLong_CheckExact(flat[5].ptr()) || !PyLong_CheckExact(flat[6].ptr())) return nb::none();
+    const auto nd = nb::cast<int64_t>(flat[5]), no = nb::cast<int64_t>(flat[6]);
+    if (nd < 0 || nd > 256 || no < 0 || no > 256 - nd) return nb::none();
+    auto& np = sdim_native::numpy_out_detail::numpy();
+    if (!np.ok() || !np.new_from_descr || np.empty_fn != empty.ptr()) return nb::none();
+    const auto row = [&](int64_t bits, void*& data) {
+        const auto width = static_cast<size_t>((bits + 7) / 8);
+        auto* array = np.empty(np.u8, 2, 1, width, data);
+        if (!array) throw nb::python_error();
+        if (width && data) std::memset(data, 0, width);
+        return nb::steal(array);
+    };
+    void *d = nullptr, *o = nullptr;
+    nb::object det = row(nd, d), obs = row(no, o);
+    if ((!d && nd) || (!o && no)) return nb::none();
+    File file(flat[0], static_cast<size_t>(nd), static_cast<size_t>(no));
+    fill_one<true>(seed, file, flat[1], flat[2], flat[3], nb::cast<nb::bytes>(flat[4]),
+                   static_cast<uint8_t*>(d), static_cast<uint8_t*>(o), true);
+    return nb::make_tuple(det, obs);
+}
+
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
+// Called under the GIL after the same live binding check as the Python
+// path. Borrow no pointers across calls and retain no model or array.
+template <bool dense>
+nb::object checked_one(uint64_t seed, nb::dict state, bool explicit_thread, nb::tuple fields) {
+    // _ONE_FIELDS carries interned dictionary keys and stock callables.
+    enum { Record, Gauge, Detectors, Observables, Axes, Lines, Rates, Deferred,
+           LineType, ArrayType, Isa, Empty, Count };
+    if (!PyDict_CheckExact(state.ptr()) || !PyTuple_CheckExact(fields.ptr()) || fields.size() != Count)
+        return nb::none();
+    auto field = [&](int i) { return PyTuple_GET_ITEM(fields.ptr(), i); };
+    for (int i = Record; i <= Deferred; ++i)
+        if (!PyUnicode_CheckExact(field(i))) return nb::none();
+    auto get = [&](int i) {
+        PyObject* value = PyDict_GetItemWithError(state.ptr(), field(i));
+        if (!value && PyErr_Occurred()) throw nb::python_error();
+        return value;
+    };
+    auto exact_type = [](PyObject* obj, PyObject* type) {
+        return reinterpret_cast<PyObject*>(Py_TYPE(obj)) == type;
+    };
+    auto size = [](PyObject* obj) -> long {
+        if (!PyLong_CheckExact(obj)) return -1;
+        int overflow = 0;
+        const long n = PyLong_AsLongAndOverflow(obj, &overflow);
+        return overflow ? -1 : n;
+    };
+    PyObject* record = get(Record);
+    if (!record || !PyTuple_CheckExact(record) || PyTuple_GET_SIZE(record) != 2) return nb::none();
+    // Own the record during subsequent attribute lookups and the ISA call.
+    nb::tuple held = nb::borrow<nb::tuple>(record);
+    PyObject* raw = PyTuple_GET_ITEM(held.ptr(), 0);
+    PyObject* gauge = PyTuple_GET_ITEM(held.ptr(), 1);
+    if (!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) != 7 || !PyLong_CheckExact(gauge)) return nb::none();
+    auto col = [&](int i) { return PyTuple_GET_ITEM(raw, i); };
+    if (get(Gauge) != gauge || get(Detectors) != col(5) || get(Observables) != col(6) ||
+        !PyBytes_CheckExact(col(4)) || !exact_type(col(0), field(ArrayType))) return nb::none();
+    PyObject* axes = get(Axes);
+    if (axes && (PyBytes_GET_SIZE(col(4)) || !PyList_CheckExact(axes) || PyList_GET_SIZE(axes))) return nb::none();
+    if (PyObject* lines = get(Lines)) {
+        if (!exact_type(lines, field(LineType))) return nb::none();
+        nb::object row = nb::borrow<nb::object>(lines);
+        nb::object rates = nb::steal(PyObject_GetAttr(row.ptr(), field(Rates)));
+        if (!rates.ptr()) throw nb::python_error();
+        if (rates.ptr() != col(0)) return nb::none();
+    }
+    if (col(3) == Py_None) {
+        // A plain read validates its CSR columns even on a silent shot.
+        // Inspect metadata only. The draw handles any unaligned values.
+        const Py_ssize_t n = PyObject_Length(col(0));
+        if (n < 0) throw nb::python_error();
+        for (int j : {1, 2}) {
+            if (!exact_type(col(j), field(ArrayType))) return nb::none();
+            Py_buffer view{};
+            if (PyObject_GetBuffer(col(j), &view, PyBUF_RECORDS_RO)) {
+                if (!PyErr_ExceptionMatches(PyExc_BufferError) && !PyErr_ExceptionMatches(PyExc_ValueError) &&
+                    !PyErr_ExceptionMatches(PyExc_TypeError)) throw nb::python_error();
+                PyErr_Clear();
+                return nb::none();
+            }
+            const char* f = view.format;
+            if (f && (*f == '@' || *f == '=')) ++f;
+            const bool valid = f && (*f == 'l' || *f == 'q') && !f[1] && view.itemsize == 8 &&
+                view.ndim == 1 && view.shape && PyBuffer_IsContiguous(&view, 'C') &&
+                (j == 2 || (view.shape[0] > 0 && view.shape[0] - 1 == n));
+            PyBuffer_Release(&view);
+            if (!valid) return nb::none();
+        }
+    } else if (explicit_thread) {
+        PyObject* deferred = get(Deferred);
+        if (axes || !deferred || !PyTuple_CheckExact(deferred) || PyTuple_GET_SIZE(deferred) != 2)
+            return nb::none();
+        const long count = size(PyTuple_GET_ITEM(deferred, 1)), g = size(gauge);
+        const long nd = size(col(5)), no = size(col(6));
+        if (count < 1 || count > 256 || g < 0 || g > 64 || nd < 0 || nd > 256 || no < 0 || no > 256 - nd)
+            return nb::none();
+        const Py_ssize_t n = PyObject_Length(col(0));
+        if (n < 0) throw nb::python_error();
+        if (n > 65536) return nb::none();
+        nb::object isa = nb::steal(PyObject_CallNoArgs(field(Isa)));
+        if (!isa.ptr()) throw nb::python_error();
+    }
+    if constexpr (!dense) return one_packed(seed, nb::borrow<nb::tuple>(raw), nb::handle(field(Empty)));
+
+    // Ordinary dense draws expose two views of a single zeroed output.
+    const long nd = size(col(5)), no = size(col(6));
+    if (nd < 0 || nd > 256 || no < 0 || no > 256 - nd) return nb::none();
+    auto& np = sdim_native::numpy_out_detail::numpy();
+    if (!np.ok() || !np.new_from_descr || np.empty_fn != field(Empty)) return nb::none();
+    void* data = nullptr;
+    const size_t width = static_cast<size_t>(nd + no);
+    auto* array = np.empty(np.u8, 2, 1, width, data);
+    if (!array) throw nb::python_error();
+    nb::object out = nb::steal(array);
+    if (width && !data) return nb::none();
+    if (width) std::memset(data, 0, width);
+    const auto flat = nb::borrow<nb::tuple>(raw);
+    File file(flat[0], static_cast<size_t>(nd), static_cast<size_t>(no));
+    // Preserve the original eager checks for a plain read and lazy checks
+    // for an extended read, including silent shots.
+    if (col(3) == Py_None) {
+        file.columns(flat[1], flat[2], flat[3]);
+        fill_one<false>(seed, file, flat[1], flat[2], flat[3], nb::cast<nb::bytes>(flat[4]),
+                        static_cast<uint8_t*>(data), nullptr, false);
+    } else {
+        fill_one<true>(seed, file, flat[1], flat[2], flat[3], nb::cast<nb::bytes>(flat[4]),
+                       static_cast<uint8_t*>(data), nullptr, false);
+    }
+    return nb::make_tuple(out, nd);
+}
+#endif
+#endif
 
 // XdemModel.law(lines) without postselect, for a list of ints that are line numbers:
 // (offset, coins, marginals, all_zero), or None for the Python code.
 nb::object xdem_law(nb::list lines, nb::handle p, nb::handle ptr, nb::handle idx, nb::handle special,
                     nb::bytes packed, size_t nd, size_t no) {
-    const File file(p, ptr, idx, special, nd, no);
+    File file(p, nd, no);
+    file.columns(ptr, idx, special);
     std::vector<int64_t> ids;
     ids.reserve(lines.size());
     for (nb::handle item : lines) {
@@ -442,7 +657,7 @@ nb::tuple u128_ops(uint64_t a_hi, uint64_t a_lo, uint64_t b_hi, uint64_t b_lo, i
 // The number of lines with a rot or late field.
 size_t xdem_rotating(nb::tuple special) {
     if (special.size() != 7) throw nb::value_error("xdem_rotating: the special lines are seven arrays");
-    const Indices rot_ptr = nb::cast<Indices>(special[3]), late_ptr = nb::cast<Indices>(special[5]);
+    const Indices rot_ptr = file_column<int64_t>(special[3]), late_ptr = file_column<int64_t>(special[5]);
     if (rot_ptr.shape(0) != late_ptr.shape(0) || !rot_ptr.shape(0)) throw nb::value_error("xdem_rotating: sizes");
     size_t count = 0;
     for (size_t s = 0; s + 1 < rot_ptr.shape(0); ++s)
@@ -455,9 +670,27 @@ size_t xdem_rotating(nb::tuple special) {
 namespace sdim_native {
 
 void register_xdem_one(nb::module_& m) {
-    m.def("xdem_one", &xdem_one, nb::arg("seed"), nb::arg("p"), nb::arg("ptr"), nb::arg("idx"),
-          nb::arg("special").none(), nb::arg("axes"), nb::arg("nd"), nb::arg("no"), nb::arg("det").noconvert(),
-          nb::arg("obs").noconvert().none());
+    const auto bind_one = [&](const char* name, auto draw) {
+        m.def(name, draw, nb::arg("seed"), nb::arg("p"), nb::arg("ptr"), nb::arg("idx"),
+              nb::arg("special").none(), nb::arg("axes"), nb::arg("nd"), nb::arg("no"), nb::arg("det").noconvert(),
+              nb::arg("obs").noconvert().none());
+    };
+    bind_one("xdem_one", &xdem_one<false>);
+    bind_one("_xdem_one_as_read", &xdem_one<true>);
+    m.attr("_stock_xdem_one") = m.attr("xdem_one");
+    m.attr("_stock_xdem_one_as_read") = m.attr("_xdem_one_as_read");
+#if !defined(Py_GIL_DISABLED)
+    m.def("_xdem_one_packed", &one_packed, nb::arg("seed"), nb::arg("flat").noconvert(), nb::arg("empty"));
+    m.attr("_stock_xdem_one_packed") = m.attr("_xdem_one_packed");
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
+    m.def("_xdem_checked_one", &checked_one<false>, nb::arg("seed"), nb::arg("state").noconvert(),
+          nb::arg("explicit_thread").noconvert(), nb::arg("fields").noconvert());
+    m.attr("_stock_xdem_checked_one") = m.attr("_xdem_checked_one");
+    m.def("_xdem_checked_dense_one", &checked_one<true>, nb::arg("seed"), nb::arg("state").noconvert(),
+          nb::arg("explicit_thread").noconvert(), nb::arg("fields").noconvert());
+    m.attr("_stock_xdem_checked_dense_one") = m.attr("_xdem_checked_dense_one");
+#endif
+#endif
     m.def("xdem_law", &xdem_law, nb::arg("lines"), nb::arg("p"), nb::arg("ptr"), nb::arg("idx"),
           nb::arg("special").none(), nb::arg("axes"), nb::arg("nd"), nb::arg("no"));
     m.def("xdem_rotating", &xdem_rotating);

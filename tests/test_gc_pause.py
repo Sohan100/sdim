@@ -12,21 +12,24 @@ import threading
 import pytest
 
 import sdim._gc
-from sdim._gc import _gc_paused, while_paused
+from sdim import Circuit, read_circuit, write_circuit
+from sdim._gc import while_paused
+from sdim.dem import DetectorErrorModel
 
 
-# What still uses the old form, which Ctrl+C can leave with the collector off. The numbers only go down.
-OLD_FORM = {"sdim/dem.py": 10, "sdim/program.py": 3, "shepherd/src/shepherd/noise_model.py": 1}      # shepherd: for sdim 2.0
+# sdim 2.0 has a context manager for the pause, which Ctrl+C can leave with the collector off. Only shepherd names it, for
+# the use with that version.
+OLD_FORM = {"shepherd/src/shepherd/noise_model.py": 1}
 
 
-def test_no_new_caller_uses_the_old_form():
+def test_no_caller_uses_the_old_form():
     root = Path(__file__).resolve().parents[1]
     found = {}
     for package in (root / "sdim", root / "shepherd" / "src"):
         for path in package.rglob("*.py"):
-            if path != root / "sdim" / "_gc.py" and (uses := _uses_of_the_old_form(path.read_bytes())) is not None:
+            if (uses := _uses_of_the_old_form(path.read_bytes())) is not None:
                 found[path.relative_to(root).as_posix()] = uses
-    assert found == OLD_FORM, "use while_paused of sdim/_gc.py, and take what no longer uses _gc_paused off the list"
+    assert found == OLD_FORM, "use while_paused of sdim/_gc.py"
 
 
 def _uses_of_the_old_form(source):
@@ -61,25 +64,6 @@ def collector(request):
     (gc.enable if original else gc.disable)()
 
 
-def test_every_module_uses_one_pause():
-    import sdim.dem
-    import sdim.program
-    assert sdim.program._gc_paused is sdim.dem._gc_paused is _gc_paused
-
-
-def test_a_pause_restores_the_collector_also_nested_and_after_an_error(collector):
-    with _gc_paused():
-        assert not gc.isenabled()
-        with _gc_paused():
-            assert not gc.isenabled()
-        assert not gc.isenabled()
-    assert gc.isenabled() is collector
-    with pytest.raises(KeyError):
-        with _gc_paused():
-            raise KeyError
-    assert gc.isenabled() is collector
-
-
 def test_work_in_a_pause_runs_once_with_the_collector_off(collector):
     def work(*args):
         assert not gc.isenabled()
@@ -95,11 +79,52 @@ def test_work_in_a_pause_runs_once_with_the_collector_off(collector):
     assert gc.isenabled() is collector and not sdim._gc._paused
 
 
+def test_a_collection_runs_before_or_after_a_model_build_and_not_inside(tmp_path):
+    """
+    The first error model of a process paid for the collection of what the imports had made, a few milliseconds. It came
+    due while the circuit was read, with the collector off, or at one of the first steps of the build.
+    """
+    circuit, path = Circuit(2, 3), str(tmp_path / "small.chp")
+    circuit.add_gate("N1", 0, prob=.1, noise_channel="d")
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", 1)
+    circuit.add_gate("DETECTOR", expr="rec[-1]", label="0")
+    write_circuit(circuit, output_file=path)
+    threshold, original, seen = gc.get_threshold()[0], gc.isenabled(), []
+
+    def note(phase, info):
+        frame, names = sys._getframe(1), []
+        while frame is not None:
+            names.append(frame.f_code.co_name)
+            frame = frame.f_back
+        seen.append("from_circuit" in names)
+
+    gc.enable()
+    gc.callbacks.append(note)
+    try:
+        for missing in range(2, 16):    # new objects until the next collection
+            made = []
+            gc.collect()
+            while gc.get_count()[0] < threshold - missing:
+                made.append(set())
+            circuit = read_circuit(path)
+            assert gc.get_count()[0] <= threshold, missing
+            gc.collect()
+            while gc.get_count()[0] < threshold - missing:
+                made.append(set())
+            DetectorErrorModel.from_circuit(circuit)
+        assert seen and not any(seen)
+    finally:
+        gc.callbacks.remove(note)
+        if not original:
+            gc.disable()
+
+
 # Ctrl+C before each instruction of a pause in turn. As with a real one, Python runs the handler where it next looks for
-# signals, so the tool that sends it has to be written in C. `with` is the old form, for the test of this test.
+# signals, so the tool that sends it has to be written in C. `with` is a plain context manager, for the test of this test.
 STOP_AT_EACH_INSTRUCTION = """
 import ctypes, gc, operator, signal, sys
-import sdim._gc, sdim._locks
+import sdim._gc
 form, kind = sys.argv[1:]
 
 def work(deep):
@@ -110,11 +135,17 @@ def work(deep):
     return 1
 
 if form == "with":
-    pause = sdim._gc._gc_paused
+    class pause:
+        def __enter__(self):
+            self.was_enabled = gc.isenabled()
+            gc.disable()
+        def __exit__(self, *exc):
+            if self.was_enabled:
+                gc.enable()
     def paused(deep):
         with pause():
             return work(deep)
-    used = [pause.__enter__, pause._off, pause._on, pause.__exit__, sdim._locks.under_lock, paused, work]
+    used = [pause.__enter__, pause.__exit__, paused, work]
 else:
     def paused(deep):
         return sdim._gc.while_paused(work, deep)
@@ -162,9 +193,8 @@ for at in range(1, 1000):
     stops += 1
     if not gc.isenabled():
         off.append(at)
-    assert not sdim._gc._paused and not sdim._gc._lock._is_owned()
+    assert not sdim._gc._paused
     gc.enable()
-    sdim._gc._paused_by = None
 print(stops, len(off))
 """
 
@@ -178,11 +208,11 @@ def test_an_interrupt_at_any_instruction_leaves_the_collector_on(kind):
                              timeout=120)
         assert run.returncode == 0, run.stderr
         stops, off = map(int, run.stdout.split())
-        assert stops > 40
+        assert stops > 30
         if form == "call":
             assert off == 0
         elif sys.version_info[:2] in ((3, 12), (3, 13), (3, 14)):
-            assert off > 0      # so the stops reach the gap of the old form
+            assert off > 0      # so the stops reach the gap of a context manager
 
 
 STORM = """
@@ -237,8 +267,6 @@ def test_threads_that_pause_at_the_same_time_leave_the_collector_on(collector):
         start.wait()
         for _ in range(200):
             while_paused(int)
-            with _gc_paused():
-                pass
 
     interval = sys.getswitchinterval()
     sys.setswitchinterval(1e-6)
@@ -281,7 +309,7 @@ def test_a_pause_ends_without_memory():
 def test_a_pause_that_begins_while_another_ends_does_not_leave_the_collector_off(collector, monkeypatch):
     """
     The second thread reads the collector's state while the first has it paused, and the first ends
-    before the second acts on what it read. The collector then stayed off for good.
+    before the second acts on what it read.
     """
     read, ended = threading.Event(), threading.Event()
 
@@ -293,18 +321,16 @@ def test_a_pause_that_begins_while_another_ends_does_not_leave_the_collector_off
             state = gc.isenabled()
             if threading.current_thread() is second:
                 read.set()
-                ended.wait(0.5)     # with the lock the first pause cannot end here, so this runs out
+                ended.wait(30)
             return state
 
-    def pause():
-        with _gc_paused():
-            pass
-
-    second = threading.Thread(target=pause)
-    monkeypatch.setattr(sdim._gc, "gc", SlowCollector)
-    with _gc_paused():
+    def first():
         second.start()
         assert read.wait(30)
+
+    second = threading.Thread(target=while_paused, args=(int,))
+    monkeypatch.setattr(sdim._gc, "gc", SlowCollector)
+    while_paused(first)
     ended.set()
     second.join(30)
     assert not second.is_alive() and gc.isenabled() is collector
@@ -319,93 +345,16 @@ def test_an_interrupt_while_switching_restores_the_collector(collector, monkeypa
 
     def interrupt():
         calls.append(switch)
-        if switch == "disable":
-            gc.disable()                # a Ctrl-C is raised when the call returns
-        if len(calls) == 1:
-            raise KeyboardInterrupt
         getattr(gc, switch)()
+        if len(calls) == 1:
+            raise KeyboardInterrupt     # a Ctrl-C is raised when the call returns
 
     setattr(Interrupted, switch, staticmethod(interrupt))
     monkeypatch.setattr(sdim._gc, "gc", Interrupted)
     if collector:       # a pause switches nothing when the collector is off
         with pytest.raises(KeyboardInterrupt):
-            with _gc_paused():
-                assert switch == "enable"
+            while_paused(lambda: switch == "enable" or pytest.fail("the work ran"))
     assert gc.isenabled() is collector
-
-
-FORK = """
-import gc, os, sys, threading
-import sdim._gc
-from sdim._gc import _gc_paused
-paused, go = threading.Event(), threading.Event()
-class Held:
-    enable, isenabled = staticmethod(gc.enable), staticmethod(gc.isenabled)
-    @staticmethod
-    def disable():
-        gc.disable(); paused.set(); go.wait(30)      # holds the lock over the fork
-def build():
-    with _gc_paused():
-        pass
-sdim._gc.gc = Held
-other = threading.Thread(target=build); other.start(); paused.wait(30)
-pid = os.fork()
-if pid == 0:
-    on = gc.isenabled(); sdim._gc.gc = gc
-    with _gc_paused():
-        pass
-    os._exit(0 if on and gc.isenabled() else 3)
-go.set(); other.join()
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) or (0 if gc.isenabled() else 4))
-"""
-
-
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-def test_a_child_forked_during_the_pause_of_another_thread_works():
-    """The child has neither the lock nor the paused collector of a thread that it does not have."""
-    run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", FORK], capture_output=True, text=True, timeout=60)
-    assert run.returncode == 0, run.stderr
-
-
-FORK_AT_EACH_LINE = """
-import gc, inspect, os, sys, threading
-from sdim._gc import _gc_paused
-failed = []
-for step in (_gc_paused.__enter__, _gc_paused._off, _gc_paused.__exit__, _gc_paused._on):
-    source, first = inspect.getsourcelines(step)
-    for line in range(first + 1, first + len(source)):
-        reached, go = threading.Event(), threading.Event()
-        def trace(frame, event, arg):
-            if event == "line" and frame.f_code is step.__code__ and frame.f_lineno == line and not go.is_set():
-                reached.set(); go.wait(30)
-            return trace
-        def build():
-            sys.settrace(trace)
-            with _gc_paused():
-                pass
-            sys.settrace(None); go.set(); reached.set()
-        other = threading.Thread(target=build); other.start(); reached.wait(30)
-        pid = os.fork()
-        if pid == 0:
-            states = [gc.isenabled()]
-            with _gc_paused():
-                states.append(gc.isenabled())
-            os._exit(0 if states + [gc.isenabled()] == [True, False, True] else 3)
-        if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]):
-            failed.append(source[line - first].strip())
-        go.set(); other.join()
-        if not gc.isenabled():
-            failed.append("parent, " + source[line - first].strip())
-sys.exit(str(failed) if failed else 0)
-"""
-
-
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-def test_a_child_forked_at_any_line_of_a_pause_has_its_collector_on():
-    """Another thread stops before each line of the pause's begin and end in turn, and the process forks."""
-    run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", FORK_AT_EACH_LINE], capture_output=True,
-                         text=True, timeout=120)
-    assert run.returncode == 0, run.stderr
 
 
 # Another thread stops before each instruction of a pause in turn, and the process forks, from the outside of any pause and
@@ -479,7 +428,6 @@ def test_a_child_forked_at_any_instruction_of_a_pause_has_its_collector_on():
 STOP_THE_CHILD = """
 import ctypes, gc, operator, os, signal, sys, threading
 from sdim import _gc
-form = sys.argv[1]
 watch, event = sys.monitoring, sys.monitoring.events.INSTRUCTION
 send = ctypes.PYFUNCTYPE(None, ctypes.py_object, ctypes.py_object)(("PyErr_SetInterrupt", ctypes.pythonapi))
 nothing = operator.is_
@@ -505,17 +453,10 @@ def hold():
     paused.set()
     go.wait(60)
 
-def pause():
-    if form == "with":
-        with _gc._gc_paused():
-            hold()
-    else:
-        _gc.while_paused(hold)
-
 signal.signal(signal.SIGINT, handler)
 sys.unraisablehook = lambda *_: None
 paused, go = threading.Event(), threading.Event()
-other = threading.Thread(target=pause)
+other = threading.Thread(target=_gc.while_paused, args=(hold,))
 other.start()
 paused.wait(60)
 watch.register_callback(3, event, count)
@@ -526,7 +467,7 @@ for at in range(1, 1000):
     except KeyboardInterrupt:       # in the child, from a stop at the last instruction
         pid = 0
     if pid == 0:
-        on = gc.isenabled() and not _gc._paused and _gc._paused_by is None
+        on = gc.isenabled() and not _gc._paused
         os._exit(2 if seen < at else 0 if on else 3)
     code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     if code == 2:
@@ -535,17 +476,16 @@ for at in range(1, 1000):
         off.append(at)
 go.set()
 other.join()
-assert at > 30, at
+assert at > 10, at
 sys.exit(str(off) if off else 0)
 """
 
 
 @pytest.mark.skipif(not hasattr(os, "fork") or sys.implementation.name != "cpython" or sys.version_info < (3, 12),
                     reason="needs os.fork and sys.monitoring")
-@pytest.mark.parametrize("form", ["call", "with"])
-def test_an_interrupt_right_after_the_fork_leaves_the_collector_of_the_child_on(form):
+def test_an_interrupt_right_after_the_fork_leaves_the_collector_of_the_child_on():
     pytest.importorskip("ctypes")
-    run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", STOP_THE_CHILD, form], capture_output=True, text=True,
+    run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", STOP_THE_CHILD], capture_output=True, text=True,
                          timeout=120)
     assert run.returncode == 0, run.stderr
 

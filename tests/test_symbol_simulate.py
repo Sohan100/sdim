@@ -6,11 +6,12 @@ import pickle
 import random
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _streams
+from sdim import Circuit, Program, _backend, _circuit_object, _streams
 from sdim._frame_forward import _runs_objects
 from sdim._symbol_run import SymbolRun, one_shot
 from sdim.stim_io import from_stim
@@ -320,3 +321,130 @@ def test_a_first_call_loads_no_numba(q, gate):
             f"    c.add_gate('M', [0, 1])\n    c.add_gate('RESET', 1)\n    p = Program(c)\n    p.simulate()\n"
             f"    p.stabilizer_tableau\nassert 'numba' not in sys.modules")
     subprocess.run([sys.executable, "-c", code], check=True, env=os.environ)
+
+
+NAMES = {"X": 1, "Y": 1, "Z": 1, "H": 1, "S": 1, "S_DAG": 1, "I": 1, "SQRT_X": 1, "C_XYZ": 1, "CX": 2, "CZ": 2, "SWAP": 2, "CY": 2,
+         "ISWAP": 2, "SQRT_XX": 2, "M": 1, "MX": 1, "MY": 1, "R": 1, "RX": 1, "MR": 1, "MRX": 1}
+
+
+def random_text(rng, n, lines):
+    """Lines of Stim's gates on some of n qubits, with a loop in the middle, and M on all of them."""
+    out = []
+    for _ in range(lines):
+        name = str(rng.choice([a for a in NAMES if n > 1 or NAMES[a] == 1]))
+        size = NAMES[name] * int(rng.integers(1, max(n // 3, 1) + 1))
+        out.append(f"{name} " + " ".join(map(str, rng.permutation(n)[:max(size // NAMES[name], 1) * NAMES[name]])))
+    third, rounds = lines // 3, int(rng.choice([1, 2, 7, 40]))
+    out[third:2 * third] = [f"REPEAT {rounds} {{", *out[third:2 * third], "}"]
+    return "\n".join(["Y 0", *out, "M " + " ".join(map(str, range(n)))])
+
+
+def shot(program, state):
+    random.seed(state)
+    flat = [(r.qudit_index, r.deterministic, r.measurement_value) for r in program.simulate(shots=1)]
+    return flat, random.getstate(), program.stabilizer_tableau.x_block.tolist(), program.stabilizer_tableau.phase_vector.tolist()
+
+
+@pytest.mark.parametrize("n", (1, 2, 7, 63, 64, 65, 128, 129, 192, 193, 255, 256, 257))
+def test_a_text_and_its_arrays_give_the_same_shots(n):
+    """The object of a text runs on columns or with symbols, by its size and its rounds. The shots are those of the arrays."""
+    rng = np.random.default_rng(n)
+    for _ in range(4 if n < 100 else 2):
+        text = random_text(rng, n, int(rng.integers(6, 40)))
+        unread, read = from_stim(text), from_stim(text)
+        assert len(read.operations)
+        texts, arrays = Program(unread), Program(read)
+        for state in range(6):
+            assert shot(texts, state) == shot(arrays, state)
+            if state == 1:              # the operations that the first shots have read are not those of the circuit any more
+                for circuit in (unread, read):
+                    circuit.add_gate("H", n - 1)
+                    circuit.add_gate("M", n - 1)
+                texts, arrays = Program(unread), Program(copy.deepcopy(read))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+def test_threads_share_what_the_shots_have_read():
+    text = random_text(np.random.default_rng(5), 200, 30)
+    isa = _backend.native_isa()
+
+    def rows(circuits):
+        cores = [_circuit_object.held_core(circuit)[0] for circuit in circuits]
+        return lambda k: cores[k].noiseless_records(k, isa).row().tolist()
+
+    expected = [rows([from_stim(text) for _ in range(8)])(k) for k in range(8)]
+    with ThreadPoolExecutor(8) as pool:
+        for _ in range(20):
+            assert list(pool.map(rows([from_stim(text)] * 8), range(8))) == expected
+
+
+def test_tableau_shots_of_a_text_and_its_arrays():
+    """The object draws the bits that the arrays draw, before and after it has read its operations, and after an edit."""
+    rng = np.random.default_rng(11)
+    for n in (1, 5, 64, 200, 300):
+        text = random_text(rng, n, 24)
+        unread, read = from_stim(text), from_stim(text)
+        assert len(read.operations)
+        for change in range(2):
+            texts, arrays = Program(unread), Program(read)
+            for state in range(5):
+                got = []
+                for program in (texts, arrays):
+                    random.seed(state)
+                    row = program.sample_measurements(1, method="tableau")
+                    kept = [(r.deterministic, r.measurement_value) for own in program.measurement_results for (r,) in own]
+                    got.append((row.dtype, row.tolist(), kept, random.getstate(), program.stabilizer_tableau.phase_vector.tolist()))
+                assert got[0] == got[1]
+            for circuit in (unread, read):
+                circuit.add_gate("H", 0)
+                circuit.add_gate("M", 0)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+def test_which_tableau_shots_run_on_columns():
+    """Columns need n^2 / 2 bytes, so a circuit on many qubits only gets them if it has always had them, as with a Y."""
+    def text(n, first, random_ones=0, depth=0):
+        qubits = " ".join(map(str, range(n)))
+        pairs = f"CX {qubits}\n" * depth
+        return f"{first}\nX {qubits}\n" + (f"H {' '.join(map(str, range(random_ones)))}\n" if random_ones else "") + pairs + f"M {qubits}"
+
+    def on_columns(circuit):
+        program = Program(circuit)
+        for _ in range(2):
+            row = program.sample_measurements(1, method="tableau")
+        assert row.shape[1] >= circuit.num_qudits
+        return _circuit_object.held_core(circuit)[0].tableau_columns()
+
+    assert on_columns(from_stim(text(300, "I 0")))
+    assert on_columns(from_stim(text(3000, "I 0", 1500)))
+    assert on_columns(from_stim(text(3000, "I 0", depth=10)))
+    assert not on_columns(from_stim(text(4000, "I 0")))
+    assert not on_columns(from_stim(text(6000, "I 0", 6000)))
+    for first in ("Y 0", "SQRT_XX 0 1", "SQRT_Z 0"):
+        assert on_columns(from_stim(text(6000, first)))
+    assert not on_columns(from_stim("H 0 1\nREPEAT 1000 {\nCX 0 1\nMR 1\n}\nM 0"))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+@pytest.mark.parametrize("rounds, n", ((400, 3), (400, 80), (3, 300)))
+def test_the_fourth_shot_needs_no_arrays(rounds, n):
+    """The forms come from the object, whether the rounds repeat or not, and so do the shots after them."""
+    rng = np.random.default_rng(rounds + n)
+    pairs = " ".join(map(str, rng.permutation(n)[:n // 2 * 2]))
+    text = f"Y 0\nREPEAT {rounds} {{\nH {' '.join(map(str, range(0, n, 2)))}\nCX {pairs}\nS 1\nMR 0\n}}\nM {' '.join(map(str, range(n)))}"
+    unread, read = from_stim(text), from_stim(text)
+    assert len(read.operations)
+
+    def refused(*args):
+        raise AssertionError("the arrays were made")
+
+    store = unread.__dict__["operations"]
+    store.unread = (refused, *store.unread[1:])
+    texts, arrays = Program(unread), Program(read)
+    for state in range(7):
+        random.seed(state)
+        got = [r.measurement_value for r in texts.simulate(shots=1)]
+        random.seed(state)
+        assert got == [r.measurement_value for r in arrays.simulate(shots=1)]
+    core = _circuit_object.held_core(unread)[0]
+    assert core.wants_forms() == 0 and core.kept_shots(0, "scalar") is None
