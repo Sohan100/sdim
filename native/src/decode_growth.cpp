@@ -110,11 +110,16 @@ struct GrowthTables {
 void unread_parts(GrowthTables& t) {
     if (!t.length.empty() || t.edges.empty()) return;
     sdim_native::UnreadPartsBuilder parts(t.detectors);
-    for (std::size_t e = 0; e < t.edges.size(); ++e)
-        parts.add(t.edges[e].side[0].det, t.edges[e].side[1].det, t.moves[e] != 0);
+    bool unit_gains = true;
+    for (std::size_t e = 0; e < t.edges.size(); ++e) {
+        const auto& edge = t.edges[e];
+        parts.add(edge.side[0].det, edge.side[1].det, t.moves[e] != 0);
+        unit_gains &= edge.side[1].det < 0 || edge.gain == 1;
+    }
     auto result = parts.finish();
     if (result.skip.empty()) return;
-    if (t.q != 2) {
+    // Opposite coefficients admit the constant factor one in any dimension.
+    if (!unit_gains) {
         bool pruned = false;
         std::vector<uint32_t> y(t.detectors, 0);
         std::vector<int32_t> group;
@@ -193,15 +198,28 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
             const int64_t c = edge_coef.data()[ep[e] + k];
             if (t < 0 || t >= nd || c <= 0 || c >= q) return nullptr;
             const uint32_t coef = static_cast<uint32_t>(c);
-            const uint32_t inverse = inverse_mod(coef, out->q);
-            if (static_cast<uint64_t>(inverse) * coef % out->q != 1) return nullptr;
+            // Both signs of one are their own inverses, including at composite q.
+            uint32_t inverse = coef;
+            if (coef != 1 && coef != out->q - 1) {
+                inverse = inverse_mod(coef, out->q);
+                if (static_cast<uint64_t>(inverse) * coef % out->q != 1) return nullptr;
+            }
             edge.side[k] = {static_cast<int32_t>(t), coef, inverse};
         }
         if (size == 2) {
             if (edge.side[0].det == edge.side[1].det) return nullptr;
-            const uint64_t p = out->q;
-            edge.gain = static_cast<uint32_t>((p - static_cast<uint64_t>(edge.side[0].coef) * edge.side[1].inverse % p) % p);
-            edge.back = static_cast<uint32_t>((p - static_cast<uint64_t>(edge.side[1].coef) * edge.side[0].inverse % p) % p);
+            const auto& a = edge.side[0];
+            const auto& b = edge.side[1];
+            if (a.coef + b.coef == out->q) {
+                edge.gain = edge.back = 1;
+            } else if (a.coef == b.coef) {
+                edge.gain = edge.back = out->q - 1;
+            } else {
+                // Products of units are nonzero, so the negation is already reduced.
+                const uint64_t p = out->q;
+                edge.gain = static_cast<uint32_t>(p - static_cast<uint64_t>(a.coef) * b.inverse % p);
+                edge.back = static_cast<uint32_t>(p - static_cast<uint64_t>(b.coef) * a.inverse % p);
+            }
             out->signed_gains &= edge.gain == 1 || edge.gain + 1 == out->q;
         }
         for (int64_t o = 0; o < out->observables; ++o) {
@@ -319,7 +337,7 @@ public:
         for (const int32_t u : touched_) height_[u] = kAbsent;
         touched_.clear();
         for (const auto& [u, value] : fired) {
-            const uint32_t charge = t.q == 2 ? value :
+            const uint32_t charge = t.unread_factor.empty() ? value :
                 static_cast<uint32_t>(static_cast<uint64_t>(t.unread_factor[u]) * value % t.q);
             add(u, charge, kOnce);
             for (int64_t i = t.begin[u]; i < t.begin[u + 1]; ++i) {
@@ -779,6 +797,32 @@ class Grower {
         }
     }
 
+    // Two active detectors with a unique edge between them need just one incidence
+    // list. A second such edge would change both the matrix and the chosen correction.
+    bool single_pair() {
+        const int32_t u = created_[0], v = created_[1];
+        if (!det_[u].value || !det_[v].value || max_cells_ < 4) return false;
+        int32_t e = -1;
+        for (int64_t i = T.begin[u]; i < T.begin[u + 1]; ++i) {
+            if (T.across[i] != v) continue;
+            if (e >= 0) return false;
+            e = T.incident[i];
+        }
+        if (e < 0) return false;
+        const auto& edge = T.edges[e];
+        if (!pair_agrees(edge)) return false;
+        total_.assign(static_cast<std::size_t>(T.observables), 0);
+        if (T.moves[e]) use(e, mul(det_[edge.side[0].det].value, edge.side[0].inverse));
+        return true;
+    }
+
+    bool pair_agrees(const GrowthEdge& edge) const {
+        const Side& a = edge.side[0];
+        const Side& b = edge.side[1];
+        const uint32_t x = det_[a.det].value, y = det_[b.det].value;
+        return edge.gain == 1 ? x == minus(y) : mul(x, a.inverse) == mul(y, b.inverse);
+    }
+
     // An unweighted first round sometimes leaves only independent one-edge clusters.
     // Each then has size two, four matrix cells and a unique power if the two ends agree.
     // If any end fails, ordinary growth follows. It only uses whether active_ is nonzero
@@ -790,7 +834,7 @@ class Grower {
             const Side& a = edge.side[0];
             const Side& b = edge.side[1];
             if (b.det < 0 || active_[a.det] != kDone || active_[b.det] != kDone) return false;
-            if (mul(det_[a.det].value, a.inverse) != mul(det_[b.det].value, b.inverse)) return false;
+            if (!pair_agrees(edge)) return false;
             active_[a.det] = active_[b.det] = 1;
         }
         total_.assign(static_cast<std::size_t>(T.observables), 0);
@@ -836,6 +880,7 @@ class Grower {
 
     template <bool kCut = false>
     bool grow(bool predict = false) {
+        if (predict && created_.size() == 2 && single_pair()) return true;
         if (next_edge_.size() != edge_.size()) next_edge_.assign(edge_.size(), -1);
         const auto first = first_round<kCut>(predict);
         if (first != First::next) return first == First::solved;
@@ -2179,14 +2224,21 @@ public:
         : observables_(tables.observables), grower_(tables, max_cells, limit, cap) {}
     bool decode(const int64_t* detectors, const uint32_t* values, std::size_t n, int64_t* out) override {
         std::fill_n(out, observables_, int64_t{0});
+        if (n == 0) {
+            large_ = false;
+            return true;
+        }
         grower_.begin();
         for (std::size_t k = 0; k < n; ++k) grower_.event(static_cast<int32_t>(detectors[k]), values ? values[k] : 1);
-        return grower_.decode(out);
+        const bool solved = grower_.decode(out);
+        large_ = grower_.large();
+        return solved;
     }
-    bool large() const override { return grower_.large(); }
+    bool large() const override { return large_; }
 
 private:
     int64_t observables_;
+    bool large_ = false;
     Grower grower_;
 };
 
