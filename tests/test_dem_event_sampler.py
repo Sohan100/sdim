@@ -1385,3 +1385,27 @@ found = [m for m in ("_poisson_build", "_poisson_draw", "_poisson_tables") if "s
 assert not found, found
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("q", [3, 6, 257, 65536, 65537, 2147483646, 2147483647])
+def test_split_residue_rows_at_copy_boundaries(q):
+    if _backend._native() is None:
+        pytest.skip("needs the native sampler")
+    dtype = np.dtype(np.min_scalar_type(q - 1))
+    unit = dtype.itemsize
+    isa = _backend.native_isa()
+    for width in (1, 2, 4, 8, 16, 32, 128):
+        if width < unit:
+            continue
+        for det in range(width // unit - 1, width // unit + 2):
+            obs = width // unit
+            dem = DetectorErrorModel(q, det, obs, [ErrorMechanism(.6, [{i: 1 if i % 2 == 0 else q - 1
+                                                                        for i in range(det + obs)}])])
+            rows = native_rows(dem, *_backend._native().seed_stream_key(53), DEM_STREAM)[3]
+            expected = EventStream(dem, 53, plan=build_plan(dem)).sample(37, np.int64)
+            guard = np.iinfo(dtype).max
+            out = [np.full((39, k), guard, dtype=dtype) for k in (det, obs)]
+            rows.sample(0, 0, 37, out[0][1:-1], out[1][1:-1], det, obs, False, _backend.WRITE_ALL, isa)
+            for got, want in zip(out, expected):
+                assert np.all(got[[0, -1]] == guard)
+                np.testing.assert_array_equal(got[1:-1], want)

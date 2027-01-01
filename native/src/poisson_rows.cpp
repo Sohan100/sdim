@@ -514,7 +514,7 @@ public:
     // buffer pool's byte threshold. For unpacked, native-width results the caller can also ask for
     // that many values across tiles, after checking the work of every tile.
     template <bool residues>
-    nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables, bool packed,
+    SDIM_FIRST_CALL nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables, bool packed,
                           const std::string& isa_text) {
         if (first < 0 || n < 1 || n > (residues ? kSmallBytes - 1 : shots_) ||
             first > INT64_MAX - shots_ - n || (!residues && first % shots_ + n > shots_)) {
@@ -817,15 +817,41 @@ private:
         return true;
     }
 
+    // Copy a positive number of bytes per row. The last piece ends
+    // at the end of the row, possibly overlapping the preceding one.
+    SDIM_FIRST_CALL void split(const uint8_t* rows, int64_t n, uint8_t* out, int64_t width) const {
+        const auto pieces = [&](auto bytes) {
+            constexpr int64_t step = decltype(bytes)::value;
+            for (int64_t i = 0; i < n; ++i) {
+                const uint8_t* from = rows + i * stride_;
+                uint8_t* to = out + i * width;
+                for (int64_t j = 0; j < width - step; j += step) std::memcpy(to + j, from + j, step);
+                std::memcpy(to + (width - step), from + (width - step), step);
+            }
+        };
+        if (width >= 16) pieces(std::integral_constant<int, 16>{});
+        else if (width >= 8) pieces(std::integral_constant<int, 8>{});
+        else if (width >= 4) pieces(std::integral_constant<int, 4>{});
+        else if (width >= 2) pieces(std::integral_constant<int, 2>{});
+        else pieces(std::integral_constant<int, 1>{});
+    }
+
     // `sample` for checked arguments. `item` is the bytes of a value, 0 for packed bits, and `whole` the shots of the call
     // that this is a part of.
-    void write_shots(int64_t first, int64_t from, int64_t to, uint8_t* det_out, uint8_t* obs_out, int64_t detectors,
+    SDIM_FIRST_CALL void write_shots(int64_t first, int64_t from, int64_t to, uint8_t* det_out, uint8_t* obs_out, int64_t detectors,
                      int64_t observables, int item, Write how, Isa isa, int64_t whole) {
         const int from_item = q_ == 2 ? 0 : residue_bytes(q_);
         const auto row = [&](int64_t width) { return item ? width * item : (width + 7) >> 3; };
         const int64_t det_row = row(detectors), obs_row = row(observables);
         const auto put = [&](const uint8_t* rows, int64_t at, int64_t n) {
             if (q_ != 2) {
+                // Short native-width rows only need splitting. Avoid entering
+                // the widening kernels or calling a copy function for each row.
+                if (item == from_item && how == Write::all && std::max(det_row, obs_row) <= 128) {
+                    if (det_row) split(rows, n, det_out + at * det_row, det_row);
+                    if (obs_row) split(rows + det_row, n, obs_out + at * obs_row, obs_row);
+                    return;
+                }
                 write_residues(rows, from_item, stride_, n, 0, detectors, item, det_out + at * det_row, how, isa);
                 write_residues(rows, from_item, stride_, n, detectors, observables, item, obs_out + at * obs_row, how, isa);
                 return;
