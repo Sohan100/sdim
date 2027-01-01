@@ -609,7 +609,8 @@ def test_first_measurement_builds_the_sampler_on_the_clock(monkeypatch):
         assert events == ["circuit", ("compile", 5), ("sample", 64, True)]
 
 
-def test_version_query_does_not_import_the_tool_in_the_timed_worker(tmp_path):
+def test_version_query_does_not_import_the_tool_in_the_timed_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
     import run
     adapter = tmp_path / "probe.py"
     adapter.write_text("""

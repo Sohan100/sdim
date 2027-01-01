@@ -34,6 +34,9 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Python's safe-path mode omits the script directory, including our own grid modules.
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 sys.path.append(str(HERE.parent / "compare"))
 
 from api import Args, NotSupported  # noqa: E402
