@@ -300,22 +300,25 @@ _LONG_LOOP = """
 import resource, sys, numpy
 from sdim import Program
 from sdim.stim_io import from_stim
-every = " ".join(map(str, range(int(sys.argv[1]))))
-program = Program(from_stim(f"H {every}\\nREPEAT 100000 {{\\nCX {every}\\n}}\\nM {every}\\n"))
+n, random_records = int(sys.argv[1]), sys.argv[2] == "random"
+every, some = (" ".join(map(str, range(k))) for k in (n, n // 8))
+body = f"CX {every}" + (f"\\nH {some}\\nM {some}" if random_records else "")
+program = Program(from_stim(f"H {every}\\nREPEAT 100000 {{\\n{body}\\n}}\\nM {every}\\n"))
 before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 row = program.sample_measurements(1, method="tableau")
-assert row.shape == (1, int(sys.argv[1])) and 0 < row.sum() < row.size
-print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before)
+assert row.shape == (1, n + 100000 * (n // 8) * random_records) and 0 < row.sum() < row.size
+print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before, row.size)
 """
 
 
 @native
 @pytest.mark.skipif(sys.platform != "linux", reason="needs the memory use in KiB")
-@pytest.mark.parametrize("n", [40, 200, 1000])
-def test_a_loop_of_many_rounds_is_not_written_out(n):
-    done = subprocess.run([sys.executable, "-c", _LONG_LOOP, str(n)], capture_output=True, text=True, timeout=60)
+@pytest.mark.parametrize("n, records", [(40, "last"), (200, "last"), (1000, "last"), (200, "random"), (256, "random")])
+def test_a_loop_of_many_rounds_is_not_written_out(n, records):
+    done = subprocess.run([sys.executable, "-c", _LONG_LOOP, str(n), records], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
-    assert int(done.stdout) < 32 * 1024     # KiB. All rounds would take 16 bytes for each operation, 32 MB or more
+    added, size = map(int, done.stdout.split())     # KiB and records
+    assert added < 32 * 1024 + 32 * size / 1024     # all rounds would take 16 bytes for each operation more
 
 
 @pytest.mark.parametrize("layers, repeats", [(30, 3), (1, 1)])

@@ -233,14 +233,16 @@ bool without_noise(const CircuitCore& core) {
 // The numbers of qubits for which a shot may run by columns. They take n^2 / 2 bytes.
 constexpr std::int64_t kLeastColumns = 32, kMostColumns = 8192;
 constexpr std::int64_t kWideColumns = 1500;     // above it, one measurement of each qubit at most, as each layer costs more
-constexpr std::int64_t kManyRounds = 256, kPerRandom = 8;      // see first_by_columns
+constexpr std::int64_t kLayers = 512, kWrittenOut = 1 << 21, kPerRandom = 8;      // see first_by_columns
 
 // How many measured qubits had an H before that no other H, measurement or reset has undone. Their outcomes are mostly random. If most
 // are, the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't count.
-std::int64_t likely_random(const CoreRuns& runs, std::int64_t n) {
+// `layers` gets the number of runs with such a measurement.
+std::int64_t likely_random(const CoreRuns& runs, std::int64_t n, std::int64_t& layers) {
     std::vector<std::uint8_t> open(static_cast<std::size_t>(n));
     std::int64_t random = 0;
     for (const CoreRun& run : runs.runs) {
+        const std::int64_t before = random;
         if (run.gate == 5 || run.gate == 6) {
             for (std::int64_t k = 0; k < run.count; ++k) open[static_cast<std::size_t>(run.at[k])] ^= 1;
         } else if (run.gate == kCoreM || run.gate == kMeasureReset) {
@@ -250,6 +252,7 @@ std::int64_t likely_random(const CoreRuns& runs, std::int64_t n) {
         } else if (run.gate == kCoreReset) {
             for (std::int64_t k = 0; k < run.count; ++k) open[static_cast<std::size_t>(run.at[k])] = 0;
         }
+        layers += random != before;
     }
     return random;
 }
@@ -263,12 +266,15 @@ bool first_by_columns(const CircuitCore& core) {
     // Texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp).
     if (core.rewritten()) return few_rounds;
     // Columns run all rounds of a loop, and symbols leave out what repeats. But they have to go through each random record, so
-    // the rounds may be many if enough of what is in them is random. In a wide text each of those takes the columns longer.
-    if (n > kMostColumns || (!few_rounds && (n > kManyRounds || operations > kPerRandom * records))) return false;
+    // the rounds may be many if enough of what is in them is random. Written out, 2^21 operations take 32 MB.
+    if (n > kMostColumns || (!few_rounds && (operations > kWrittenOut || operations > kPerRandom * records))) return false;
     CoreRuns runs;
     if (!list_runs(core, CoreList::gates, kMostRuns, runs)) return false;
-    const std::int64_t random = likely_random(runs, n);
+    std::int64_t layers = 0;
+    const std::int64_t random = likely_random(runs, n, layers);
     if (!few_rounds && operations > kPerRandom * random) return false;
+    // A layer with one random record takes the columns about as long as one with many.
+    if (layers > kLayers && 64 * random < layers * n) return false;
     if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
     return 4 * random >= records && random;
 }
