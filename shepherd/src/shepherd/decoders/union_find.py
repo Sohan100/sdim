@@ -1247,6 +1247,131 @@ def _take_shots(rows, shot_ptr, defect_det, defect_val) -> tuple:
     return ptr, defect_det[at], defect_val[at]
 
 
+def _defer_unread(decoder, growth) -> bool:
+    # The native kernel can leave a flag open only if the hidden component
+    # cannot exceed the dense fallback limit. A failed shot is never deferred.
+    return (type(decoder) is CompiledUnionFind and decoder._weighting is None
+            and decoder.max_cluster_cells < getattr(growth, "unread_cells", 0) <= DENSE_FALLBACK_MAX_CELLS)
+
+
+def _owned_rows(batch, private):
+    if private:
+        # Both dense readers allocate fresh offsets, indices and residues.
+        for a in batch:
+            a.flags.writeable = False
+        return batch
+    # Even a read-only CSR view can have a writable owner.
+    return tuple(a.copy() for a in batch)
+
+
+def _hold_unread(first, batch, pending, private=False):
+    """Own the complete shots whose flags still depend on unread parts."""
+    rows = np.flatnonzero(pending)
+    if not rows.size:
+        return None
+    # Defer compaction when at least half the rows and defects are
+    # pending. A single pending shot must not retain a huge unrelated batch.
+    if 2 * rows.size >= pending.size:
+        ptr, det, _ = batch
+        if (rows.size == pending.size or det.size <= 2 * rows.size
+                or det.size <= 2 * int((ptr[rows + 1] - ptr[rows]).sum())):
+            saved = _owned_rows(batch, private)
+            if rows.size != pending.size:
+                saved = (*saved, rows)
+            return (rows + first if first else rows), saved
+    return (rows + first if first else rows), _take_shots(rows, *batch)
+
+
+class _SparseBatch:
+    """Complete flags and a single snapshot of the counts and any remaining work."""
+
+    __slots__ = ("rows", "counts")
+
+    def __init__(self, rows, info=(0, 0, 0), uncounted=None):
+        self.rows = rows
+        self.counts = info, uncounted
+
+
+class _DelayedSparse:
+    """Own the last call's tables, settings and rows until a reader resolves its flags."""
+
+    combined = False
+
+    def __init__(self, grow, growth, settings, rows, counted_later, parts):
+        self.saved = grow, growth, settings, rows, counted_later, parts
+
+    @property
+    def parts(self):
+        saved = self.saved
+        return () if saved is None else saved[-1]
+
+    def finish(self, decoder):
+        # Another reader may resolve this batch while native growth releases
+        # the GIL. Keep our own snapshot until we have built a complete result.
+        saved = self.saved
+        ready = self.__dict__.get("ready")
+        if ready is not None:
+            self.saved = None
+            return ready
+        grow, growth, settings, initial, counted_later, parts = saved
+        cap, maximum, limit, _ = settings
+        flags = initial.copy()
+        big = [] if counted_later is None else [counted_later[0]]
+        for rows, batch in parts:
+            # When most shots await a flag, scan the held CSR in place.
+            # Only the pending rows can contribute to any of the counters.
+            local = None
+            if len(batch) == 4:
+                if 2 * rows.size > batch[0].size - 1:
+                    local, batch = batch[3], batch[:3]
+                else:
+                    batch = _take_shots(batch[3], *batch[:3])
+            n = batch[0].size - 1
+            out = np.empty((n, decoder.num_observables), dtype=np.int64)
+            rest = np.empty(n, dtype=np.int64)
+            large = np.empty(n, dtype=np.bool_)
+            grow(growth, *batch, maximum, limit, cap, out, rest, large, unread_only=True)
+            if self.combined:
+                # One complete batch holds both visible and pending large rows.
+                flags[rows] = large[rows]
+                selected = np.flatnonzero(flags)
+            else:
+                selected = np.flatnonzero(large if local is None else large[local])
+                if selected.size:
+                    flags[rows[selected]] = True
+                    if local is not None:
+                        selected = local[selected]
+            if selected.size:
+                # Keep the existing writable input types of the numba kernel.
+                if selected.size == n:
+                    big.append(batch if batch[0].flags.writeable else tuple(a.copy() for a in batch))
+                else:
+                    big.append(_take_shots(selected, *batch))
+        pending = None if not big else (big[0] if len(big) == 1 else _threads._joined(big), settings)
+        # All readers use the same array, even if both finished the replay.
+        # They never install it on the decoder, which may have a newer batch.
+        ready = self.__dict__.setdefault("ready", _SparseBatch(flags, self.info, pending))
+        self.saved = None
+        return ready
+
+
+def _remember_unread(decoder, state, info=None):
+    state.info = (0, 0, 0) if info is None else tuple(info.tolist())
+    decoder._last_sparse_batch = state
+
+
+def _remember(decoder, rows, info=(0, 0, 0), uncounted=None):
+    if type(decoder) is CompiledUnionFind:
+        decoder._last_sparse_batch = _SparseBatch(rows, info, uncounted)
+    else:
+        decoder.last_sparse_rows = rows
+        decoder._last_info = info
+        decoder._uncounted = uncounted
+
+
+_MISSING_ROWS = object()
+
+
 class CompiledUnionFind(CompiledDecoder):
     """
     Edge e touches detectors edge_dets[e] with coefficients edge_coefs[e] (both tuples), and shifts
@@ -1319,7 +1444,100 @@ class CompiledUnionFind(CompiledDecoder):
         self._reset()
         return self
 
+    @property
+    def last_sparse_rows(self):
+        """One flag per row of the last batch, or None before any decoding."""
+        if type(self) is not CompiledUnionFind:
+            rows = self.__dict__.get("last_sparse_rows", _MISSING_ROWS)
+        else:
+            try:
+                batch = self._last_sparse_batch
+            except AttributeError:
+                raise AttributeError("last_sparse_rows") from None
+            if type(batch) is np.ndarray:
+                return batch
+            if type(batch) is _DelayedSparse and "rows" not in batch.__dict__:
+                batch = batch.finish(self)
+            rows = batch.rows
+        if rows is _MISSING_ROWS:
+            raise AttributeError("last_sparse_rows")
+        return rows
+
+    @last_sparse_rows.setter
+    def last_sparse_rows(self, rows):
+        if type(self) is CompiledUnionFind:
+            batch = self.__dict__.get("_last_sparse_batch")
+            if batch is None or type(batch) is np.ndarray:
+                _remember(self, rows)
+            else:
+                batch.rows = rows
+        else:
+            self.__dict__["last_sparse_rows"] = rows
+
+    @last_sparse_rows.deleter
+    def last_sparse_rows(self):
+        if type(self) is CompiledUnionFind:
+            batch = self.__dict__.get("_last_sparse_batch")
+            if type(batch) is np.ndarray:
+                _remember(self, _MISSING_ROWS)
+                return
+            if batch is None or getattr(batch, "rows", None) is _MISSING_ROWS:
+                raise AttributeError("last_sparse_rows")
+            batch.rows = _MISSING_ROWS
+        else:
+            if "last_sparse_rows" not in self.__dict__:
+                raise AttributeError("last_sparse_rows")
+            del self.__dict__["last_sparse_rows"]
+
+    @property
+    def _uncounted(self):
+        # Expose the outstanding work without resolving it. The backing field
+        # owns the entire batch so a reader can take a single reference.
+        if type(self) is not CompiledUnionFind:
+            try:
+                return self.__dict__["_uncounted"]
+            except KeyError:
+                raise AttributeError("_uncounted") from None
+        try:
+            batch = self._last_sparse_batch
+        except AttributeError:
+            raise AttributeError("_uncounted") from None
+        if type(batch) is np.ndarray:
+            return None
+        if type(batch) is _DelayedSparse:
+            ready = batch.__dict__.get("ready")
+            if ready is None:
+                return batch
+            batch = ready
+        return batch.counts[1]
+
+    @_uncounted.setter
+    def _uncounted(self, value):
+        if type(self) is not CompiledUnionFind:
+            self.__dict__["_uncounted"] = value
+            return
+        # Preserve flags and counts if an existing caller clears pending work.
+        batch = self.__dict__.get("_last_sparse_batch")
+        if batch is None:
+            _remember(self, None, uncounted=value)
+        elif type(batch) is np.ndarray:
+            _remember(self, batch, uncounted=value)
+        else:
+            if type(batch) is _DelayedSparse:
+                batch = batch.finish(self)
+            batch.counts = batch.counts[0], value
+
     def __getattr__(self, name: str):
+        if name == "_last_info" and type(self) is CompiledUnionFind:
+            batch = self.__dict__.get("_last_sparse_batch")
+            if type(batch) is np.ndarray:
+                return 0, 0, 0
+            if type(batch) is _DelayedSparse:
+                ready = batch.__dict__.get("ready")
+                if ready is None:
+                    return batch.info
+                batch = ready
+            return batch.counts[0]
         # Called for an attribute that is not set: the lists that `_from_arrays` leaves out.
         if name in ("edge_dets", "edge_coefs", "_det_edges") and "_edge_ptr" in self.__dict__:
             ptr, entries = {"edge_dets": (self._edge_ptr, self._edge_det),
@@ -1334,16 +1552,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _reset(self) -> None:
         """Resets what the last decode left: `last_sparse_rows` and `last_sparse_fill`."""
-        # One boolean per row of the last batch: True when a cluster of that row was above
-        # max_cluster_cells and went through the sparse elimination. None before any decode.
-        self.last_sparse_rows = None
-        # (nodes of E, entries of R): the largest held by one sparse elimination in the last batch.
-        # Sparse eliminations of the last batch that gave up and were redone densely:
-        # `last_dense_fallbacks`. Both are read through properties: `_last_info` holds what the
-        # numba kernel counted, and `_uncounted` the shots with such clusters that the native
-        # kernel solved without an elimination, which are counted when one of the two is read.
-        self._last_info = (0, 0, 0)
-        self._uncounted = None
+        _remember(self, None)
         # The tables of sdim's native kernel, made on the first decode (`_native_growth`).
         self._growth = False
         # The native call that decodes a few shots, or None, made on the first decode (`_few_rows`).
@@ -1380,22 +1589,38 @@ class CompiledUnionFind(CompiledDecoder):
                "edge_prob", "num_ambiguous", "num_invisible", "max_cluster_cells")
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
                 "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks",
-                "_last_info", "_uncounted", "_growth", "_few")
+                "_last_info", "_uncounted", "_last_sparse_batch", "_growth", "_few")
 
     def _counted(self) -> tuple:
         """
         (nodes, entries, dense fallbacks) of the last batch. The native kernel eliminates nothing,
         so its shots with clusters above max_cluster_cells go through the numba kernel here, once.
         """
-        if self._uncounted is not None:
-            batch, settings = self._uncounted
-            shots, info = batch[0].size - 1, np.zeros(3, dtype=np.int64)
-            self._run_kernel(*batch, np.zeros((shots, self.num_observables), dtype=np.int64),
-                             np.zeros(shots, dtype=np.bool_), info, settings=settings)
-            nodes, entries, fallbacks = self._last_info
-            self._last_info = (max(nodes, int(info[0])), max(entries, int(info[1])), fallbacks + int(info[2]))
-            self._uncounted = None
-        return self._last_info
+        if type(self) is CompiledUnionFind:
+            owner = self.__dict__.get("_last_sparse_batch")
+            if type(owner) is np.ndarray:
+                return 0, 0, 0
+            if type(owner) is _DelayedSparse:
+                owner = owner.finish(self)
+            prior, state = owner.counts
+        else:
+            owner = None
+            prior, state = self._last_info, self._uncounted
+        if state is None:
+            return prior
+        batch, settings = state
+        shots, info = batch[0].size - 1, np.zeros(3, dtype=np.int64)
+        self._run_kernel(*batch, np.zeros((shots, self.num_observables), dtype=np.int64),
+                         np.zeros(shots, dtype=np.bool_), info, settings=settings)
+        nodes, entries, fallbacks = prior
+        result = (max(nodes, int(info[0])), max(entries, int(info[1])), fallbacks + int(info[2]))
+        # Two readers can compute the same total, each from its original
+        # pair of counts and pending work. Neither adds the other one's result.
+        if owner is not None:
+            owner.counts = result, None
+        else:
+            self._last_info, self._uncounted = result, None
+        return result
 
     @property
     def last_sparse_fill(self) -> tuple:
@@ -1489,13 +1714,31 @@ class CompiledUnionFind(CompiledDecoder):
         if few is False:
             few = self._few_rows()
         if few is not None:
-            decoded = few(detections, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP)
+            maximum, limit, cap = self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP
+            decoded = few(detections, maximum, limit, cap)
             if decoded is not None:
-                predictions, self.last_sparse_rows = decoded
-                self._last_info = (0, 0, 0)
-                self._uncounted = None
-                return predictions
-        return self._decode_sparse(*self._fired(detections))
+                if len(decoded) == 2:
+                    if type(self) is CompiledUnionFind:
+                        # Publish complete flags in one attribute store. No counters are pending.
+                        predictions, self._last_sparse_batch = decoded
+                    else:
+                        predictions, flags = decoded
+                        _remember(self, flags)
+                    return predictions
+                # Only a batch with pending work needs the replay function.
+                # Resolve the current backend, including thread-local overrides.
+                native = sdim_native()
+                grow = getattr(native, "decode_growth", None)
+                if grow is not None:
+                    predictions, flags, held = decoded
+                    settings = (cap, maximum, limit, MAX_SPARSE_NODES)
+                    state = _DelayedSparse(grow, self._growth, settings, flags, None, [held])
+                    _remember_unread(self, state)
+                    return predictions
+        rows = self._fired(detections)
+        if type(self) is CompiledUnionFind:
+            return self._decode_sparse(*rows, private=True)
+        return self._decode_sparse(*rows)
 
     def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
                             values: np.ndarray) -> np.ndarray:
@@ -1593,22 +1836,41 @@ class CompiledUnionFind(CompiledDecoder):
         return out, ptr, line, power % self.dimension
 
     def _decode_sparse(self, shot_ptr: np.ndarray, defect_det: np.ndarray,
-                       defect_val: np.ndarray, record: tuple = ()) -> np.ndarray:
+                       defect_val: np.ndarray, record: tuple = (), *, private=False) -> np.ndarray:
         shots = shot_ptr.size - 1
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         sparse_rows = np.zeros(shots, dtype=np.bool_)
         info = np.zeros(3, dtype=np.int64)
         settings = (ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES)
-        uncounted = None
+        uncounted = held = None
         growth = None if record else self._native_growth()
         if growth is None:
             failed = self._run_kernel(shot_ptr, defect_det, defect_val, out, sparse_rows, info, record)
         else:
             failed = -1
             rest = np.empty(shots, dtype=np.int64)
-            left = sdim_native().decode_growth(growth, shot_ptr, defect_det, defect_val,
-                                               self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP,
-                                               out, rest, sparse_rows)
+            grow = sdim_native().decode_growth
+            if _defer_unread(self, growth):
+                pending = np.zeros(shots, dtype=np.bool_)
+                left = grow(growth, shot_ptr, defect_det, defect_val, settings[1], settings[2], settings[0],
+                            out, rest, sparse_rows, pending)
+                batch = shot_ptr, defect_det, defect_val
+                # For small complete batches, retain one CSR instead of
+                # gathering two disjoint subsets and joining them on read.
+                # Bound each retained event array to 32 KiB.
+                if (not left and 1 < shots <= 256 and defect_det.size <= 4096
+                        and sparse_rows.any() and pending.any()
+                        and 2 * np.count_nonzero(sparse_rows | pending) >= shots
+                        and type(shot_ptr) is type(defect_det) is type(defect_val) is np.ndarray):
+                    held = np.flatnonzero(pending), _owned_rows(batch, private)
+                    state = _DelayedSparse(grow, growth, settings, sparse_rows, None, [held])
+                    state.combined = True
+                    _remember_unread(self, state)
+                    return out
+                held = _hold_unread(0, batch, pending, private)
+            else:
+                left = grow(growth, shot_ptr, defect_det, defect_val, self.max_cluster_cells,
+                            DENSE_FALLBACK_MAX_CELLS, ENUM_CAP, out, rest, sparse_rows)
             large = np.flatnonzero(sparse_rows)
             if large.size:
                 uncounted = _take_shots(large, shot_ptr, defect_det, defect_val), settings
@@ -1619,9 +1881,11 @@ class CompiledUnionFind(CompiledDecoder):
                                           part_sparse, info)
                 out[rows], sparse_rows[rows] = part, part_sparse
                 failed = failed if failed < 0 else int(rows[failed])
-        self.last_sparse_rows = sparse_rows
-        self._last_info = tuple(info.tolist())
-        self._uncounted = uncounted
+        if held is None:
+            _remember(self, sparse_rows, tuple(info.tolist()), uncounted)
+        else:
+            state = _DelayedSparse(grow, growth, settings, sparse_rows, uncounted, [held])
+            _remember_unread(self, state, info)
         if failed >= 0:
             raise ValueError(
                 f"row {failed} of the detections passed to decode_shots: the sparse elimination "
@@ -1677,8 +1941,13 @@ class CompiledUnionFind(CompiledDecoder):
         """
         make = getattr(sdim_native(), "GrowthRows", None)
         growth = None if make is None else self._native_growth()
-        self._few = None if growth is None else make(growth)
-        return self._few
+        few = None if growth is None else make(growth)
+        if few is not None and type(self) is CompiledUnionFind and self._weighting is None:
+            # Older extensions supply the ordinary callable only. The new
+            # reader checks the current budget, even after it changes.
+            few = getattr(few, "_deferred", few)
+        self._few = few
+        return few
 
     def _fired(self, detections: np.ndarray) -> tuple:
         """`_dense_to_sparse` of a batch, after the shape check of `decode_shots`."""
