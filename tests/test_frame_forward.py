@@ -465,3 +465,231 @@ def test_rows_beyond_the_caches_are_those_of_the_gates(q):
         for isa in ISAS:
             for one, other in zip(rows(plan, 5, first, shots, isa, dtype, table="places"), expected):
                 np.testing.assert_array_equal(one, other)
+
+
+@pytest.mark.skipif(not NATIVE, reason="compares native single and full rows")
+@pytest.mark.parametrize("q", (3, 6, 128, 129, 32768, 32769, 2147483646, 2147483647))
+def test_first_qudit_shot_through_the_gates(q):
+    """The scalar shot agrees with the full run across residue widths and a fill block boundary."""
+    # At the largest q the first two M gates straddle fill 1024. M_X reads both fresh fills.
+    n = 1023 if q == 2147483647 else 4
+    c = Circuit(n, q)
+    c.add_gates("N1", [0, 1], noise_channel="f", prob=1.0)
+    c.add_gate("N1", 1, noise_channel="p", prob=1.0)
+    c.add_gate("N1", 2, noise_channel="p", prob=0.125)
+    c.add_gates("N2", [0, 2] * 32, [1, 3] * 32, prob=0.02)
+    c.add_gate("H", 0)
+    c.add_gate("H_INV", 1)
+    c.add_gate("P", 0)
+    c.add_gate("P_INV", 1)
+    c.add_gate("CNOT", 0, 2)
+    c.add_gate("CNOT_INV", 1, 3)
+    c.add_gate("CZ", 0, 3)
+    c.add_gate("CZ_INV", 1, 2)
+    c.add_gate("SWAP", 0, 3)
+    c.add_gate("MUL", 1, a=5 % q)
+    c.add_gate("CNOT", 1, 0)  # Read both the multiplier on X and its inverse on Z.
+    c.add_gates("M", [0, 2])
+    c.add_gates("M_X", [1, 3, 0, 2])
+    c.add_gate("RESET", 0)
+    c.add_gate("M", 0)
+    for i in range(7):
+        c.add_gate("DETECTOR", expr=f"rec[{i}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[0] - rec[1] + {q - 2}*rec[2] - 2*rec[3] + rec[4] + rec[5]")
+
+    plan = plan_of([c], n, q)
+    assert plan.native is not None and not plan.of_core
+    expected = np.concatenate(rows(plan, 17, 0, 65, threads=1), axis=1)[:1]
+    if n == 4:
+        np.testing.assert_array_equal(expected, Frame(c).forward(17, 0, 1)[1])
+    for dtype in (np.min_scalar_type(q - 1), np.int64):
+        actual = np.concatenate(rows(plan, 17, 0, 1, dtype=dtype), axis=1)
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.skipif(not NATIVE, reason="native output layout")
+@pytest.mark.parametrize("q, rounds, probability, observable", [
+    (3, 16, .002, False), (6, 16, .002, True), (257, 8, .002, True), (65537, 4, .002, False),
+    (32769, 68, .04, True), (65536, 68, .04, True), (2147483646, 68, .04, False), (2147483647, 68, .04, True),
+])
+def test_table_output_at_row_and_tile_boundaries(q, rounds, probability, observable):
+    """Narrow and wide rows, including partial tiles and guarded outputs."""
+    c = Circuit(64, q)
+    peers = list(range(64))
+    pairs = peers[::2], peers[1::2]
+    for _ in range(rounds):
+        c.add_gates("RESET", peers)
+        c.add_gates("N2", *pairs, prob=probability)
+        if rounds == 68:
+            c.add_gates("N1", peers[::2], noise_channel="f", prob=probability)
+        c.add_gates("CNOT_INV", *pairs)
+        c.add_gates("M", peers)
+        for a in range(64):
+            other = f" - 2*rec[{a - 65}]" if a % 2 else ""
+            c.add_gate("DETECTOR", expr=f"rec[{a - 64}]{other}")
+        if observable:
+            c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1] - rec[-2]")
+
+    plan = plan_of([c], 64, q)
+    assert plan.make_table("places")
+    first, shots = 37, 157
+    expected = rows(plan, 917, first, shots, threads=1)
+    assert expected[0].any()
+    key = ForwardShots(plan, 917, first + shots).key
+    narrow = np.min_scalar_type(q - 1)
+    for isa in ISAS:
+        for dtype, write in ((narrow, _backend.WRITE_ALL), (narrow, _backend.WRITE_CLEAR),
+                             (np.int64, _backend.WRITE_CLEAR), (narrow, _backend.WRITE_STREAM)):
+            guard = np.iinfo(dtype).max
+            arrays = tuple(np.full((shots + 2, w), guard, dtype=dtype) for w in plan.widths)
+            plan.native.sample(*key, first, shots, *(a[1:-1] for a in arrays), False, isa, True, write)
+            for a, answer in zip(arrays, expected, strict=True):
+                assert np.all(a[[0, -1]] == guard)
+                np.testing.assert_array_equal(a[1:-1], answer)
+
+
+@pytest.mark.skipif(not NATIVE, reason="compares native table and gate layouts")
+@pytest.mark.parametrize("q", (3, 4, 6, 129, 257, 65537, 2147483646, 2147483647))
+@pytest.mark.parametrize("rotate", (False, True))
+def test_mixed_sources_before_and_after_scaling(q, rotate):
+    """Compare the X-only and full layouts with unequal rates and both noise ranks."""
+    c = Circuit(8, q)
+    for step in range(12):
+        c.add_gates("N1", [0, 1, 4, 5], noise_channel="f", prob=0.04)
+        c.add_gates("N2", [0, 2, 4, 6], [1, 3, 5, 7], prob=0.12)
+        c.add_gate("N1", 2, noise_channel="p", prob=0.25)
+        if step == 5:
+            c.add_gate("MUL", 0, a=q - 1)
+        c.add_gate("P", 0)
+        c.add_gate("CZ", 1, 3)
+        c.add_gate("CNOT_INV", 4, 5)
+        c.add_gate("SWAP", 6, 7)
+        if rotate and step == 6:
+            c.add_gate("H_INV", 2)
+    c.add_gates("M", list(range(8)))
+    for i in range(8):
+        c.add_gate("DETECTOR", expr=f"rec[{i}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[2] - rec[1]")
+    plan = plan_of([c], 8, q)
+    expected = rows(plan, 7103, 31, 259, threads=1)
+    assert expected[0].any()
+    for isa in ISAS:
+        for got, wanted in zip(rows(plan, 7103, 31, 259, isa, table="places"), expected, strict=True):
+            np.testing.assert_array_equal(got, wanted)
+
+
+@pytest.mark.skipif(not NATIVE, reason="native ordering of groups in the backward pass")
+@pytest.mark.parametrize("groups", (4, 5))
+def test_same_position_on_both_sides_of_scaling(groups):
+    """Visit tied gate positions by the short merge and by sorting the sources."""
+    c = Circuit(4, 6)
+    for repeat in range(5):
+        if repeat:
+            c.add_gates("RESET", [0, 1, 2, 3])
+        for side in range(2):
+            if side:
+                c.add_gate("MUL", 0, a=5)
+            for i, p in enumerate((.0005, .004, .03, .2, .45)[:groups]):
+                if i % 2:
+                    c.add_gate("N2", 0, 1, prob=p)
+                else:
+                    c.add_gate("N1", 0, noise_channel="f", prob=p)
+        c.add_gate("P", 0)
+        c.add_gate("CZ", 1, 2)
+        c.add_gate("CNOT_INV", 0, 3)
+        c.add_gates("M", [0, 1, 2, 3])
+        c.add_gate("DETECTOR", expr="rec[-4] - rec[-3]")
+        c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    plan = plan_of([c], 4, 6)
+    expected = rows(plan, 427, 19, 989, threads=1)
+    assert all(a.any() for a in expected)
+    for isa in ISAS:
+        for got, wanted in zip(rows(plan, 427, 19, 989, isa, table="places"), expected, strict=True):
+            np.testing.assert_array_equal(got, wanted)
+
+
+@pytest.mark.skipif(not NATIVE, reason="native bit transpose")
+def test_partial_words_without_extra_scratch_rows():
+    c = Circuit(67, 2)
+    peers = list(range(67))
+    c.add_gates("N1", peers, noise_channel="f", prob=0.33)
+    c.add_gates("M", peers)
+    for i in peers:
+        c.add_gate("DETECTOR", expr=f"rec[{i}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[0] + rec[66]")
+    plan = plan_of([c], 67, 2)
+    expected = rows(plan, 826, 0, 513, threads=1)
+    key = ForwardShots(plan, 826, 513).key
+    for first, shots in ((0, 1), (0, 65), (1, 63), (17, 45), (63, 2), (127, 129), (175, 315)):
+        for packed in (False, True):
+            for isa in ISAS:
+                arrays = tuple(np.full((shots + 2, (w + 7) // 8 if packed else w), 0xA5, dtype=np.uint8)
+                               for w in plan.widths)
+                plan.native.sample(*key, first, shots, *(a[1:-1] for a in arrays), packed, isa, False, _backend.WRITE_ALL)
+                for result, full in zip(arrays, expected, strict=True):
+                    assert np.all(result[[0, -1]] == 0xA5)
+                    part = full[first:first + shots]
+                    if packed:
+                        part = np.packbits(part.astype(np.uint8), axis=1, bitorder="little")
+                    np.testing.assert_array_equal(result[1:-1], part)
+
+
+@pytest.mark.skipif(not NATIVE, reason="native omission of the Z fills")
+@pytest.mark.parametrize("q", (2, 3, 6, 257, 65537, 2147483646, 2147483647))
+def test_quiet_records_across_resets(q):
+    """Draw the Z fills in the reference even when only the X components can reach a record."""
+    c = Circuit(4, q)
+    for _ in range(4):
+        c.add_gate("N1", 0, noise_channel="p", prob=0.7)
+        c.add_gate("N2", 0, 1, prob=0.25)
+        c.add_gate("CNOT_INV", 0, 1)
+        c.add_gate("MUL", 1, a=q - 1)
+        c.add_gate("SWAP", 1, 2)
+        c.add_gate("P_INV", 2)
+        c.add_gate("CZ", 2, 3)
+        c.add_gates("M", [0, 2])
+        c.add_gate("RESET", 0)
+        c.add_gate("M", 0)
+    for i in range(12):
+        c.add_gate("DETECTOR", expr=f"rec[{i}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1] - rec[-2]")
+
+    plan = plan_of([c], 4, q)
+    assert plan.native is not None and not plan.of_core
+    reference = Frame(c)
+    _, expected = reference.forward(296, 63, 130)
+    assert reference.backward(296, 63, 130) == expected
+    assert any(any(row) for row in expected)
+    for table in ways(plan):
+        got = rows(plan, 296, 63, 130, table=table)
+        np.testing.assert_array_equal(np.concatenate(got, axis=1), expected)
+        if q == 2:
+            packed = rows(plan, 296, 63, 130, table=table, packed=True, dtype=np.uint8)
+            for bits, dense in zip(packed, got, strict=True):
+                np.testing.assert_array_equal(bits, np.packbits(dense.astype(np.uint8), axis=1, bitorder="little"))
+
+
+@pytest.mark.skipif(not NATIVE, reason="native source multipliers")
+@pytest.mark.parametrize("q, factor", [(3, 1), (6, 1), (7, 2), (65536, 3), (2147483646, 5), (2147483647, 2)])
+@pytest.mark.parametrize("rotate", (False, True))
+def test_source_signs_before_general_multiplier(q, factor, rotate):
+    """Keep the signs across word boundaries when a previous gate needs a full multiplier."""
+    c = Circuit(2, q)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.19)
+    if factor != 1:
+        c.add_gate("MUL", 0, a=factor)
+    for _ in range(67):
+        c.add_gate("N1", 0, noise_channel="f", prob=0.19)
+    c.add_gate("MUL", 0, a=q - 1)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.19)
+    if rotate:
+        c.add_gate("H", 1)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+
+    plan = plan_of([c], 2, q)
+    _, expected = Frame(c).forward(628, 17, 131)
+    assert any(any(row) for row in expected)
+    for isa in ISAS:
+        got = rows(plan, 628, 17, 131, isa, table="places")
+        np.testing.assert_array_equal(got[0], expected)

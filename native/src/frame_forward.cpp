@@ -728,7 +728,19 @@ public:
         read_records();
         if constexpr (!kBits) used_ = t_.places.size();
         std::vector<Stop> stops;
-        find_sources(stops);
+        // At most four groups can be merged as we walk backwards. Their
+        // runs are already in circuit order. Skip the copy and global sort.
+        constexpr size_t kFew = 4;
+        std::array<size_t, kFew> cursors{};
+        const bool few = groups_.size() <= kFew && std::all_of(groups_.begin(), groups_.end(), [](const Group& g) {
+            return std::is_sorted(g.runs.begin(), g.runs.end(), [](const Group::Run& a, const Group::Run& b) { return a.at < b.at; });
+        });
+        find_sources(stops, few);
+        if (few) {
+            for (size_t i = 0; i < groups_.size(); ++i) {
+                if (t_.groups[i].rank) cursors[i] = groups_[i].runs.size();
+            }
+        }
         std::vector<Reach> f(2 * n);    // of X and Z of each qudit, before the gates that are done
         int64_t record = c_.records;
         std::vector<Table::Fill>& fills = t_.fills;
@@ -740,9 +752,27 @@ public:
             }
             r = {};
         };
-        size_t next = stops.size();
+        size_t next = c_.gates.size();
         const auto take = [&](size_t at) {
-            while (next && stops[next - 1].at >= at) keep(stops[--next], f.data());
+            if (!few) {
+                while (!stops.empty() && stops.back().at >= at) {
+                    keep(stops.back(), f.data());
+                    stops.pop_back();
+                }
+                next = stops.empty() ? 0 : stops.back().at;
+                return;
+            }
+            next = 0;
+            for (size_t i = 0; i < groups_.size(); ++i) {
+                const Group& group = groups_[i];
+                auto& r = cursors[i];
+                while (r && group.runs[r - 1].at >= at) {
+                    const int64_t end = r < group.runs.size() ? group.runs[r].first : group.size();
+                    const Group::Run& run = group.runs[--r];
+                    keep({run.at, static_cast<uint32_t>(i), run.first, end}, f.data());
+                }
+                if (r) next = std::max(next, static_cast<size_t>(group.runs[r - 1].at));
+            }
         };
         size_t g = c_.gates.size();
         for (size_t r = c_.gate_runs.size(); r-- > 0;) {
@@ -753,7 +783,7 @@ public:
                 continue;
             }
             while (g > begin) {
-                if (next && stops[next - 1].at >= g) take(g);
+                if (next >= g) take(g);
                 --g;
                 const Group::Pair& pair = c_.gates[g];
                 Reach *a = f.data() + size_t{2} * pair.a, &x = a[0], &z = a[1];
@@ -827,10 +857,25 @@ private:
             }
             return;
         }
-        std::vector<uint32_t> at(records + 1, 0);
+        // Set 1 + r is the one of record r. Count into the final
+        // offsets directly, including the empty set at the beginning.
+        // Leave space for the first sums without copying a long table.
+        // Limit speculative storage when a circuit has many terms.
+        const size_t gates = c_.gates.size();
+        const size_t terms = c_.terms.size();
+        if (records >= 1024 && gates > records && terms >= records / 2) {
+            constexpr size_t cap = 1u << 20;
+            const size_t extra = std::min({gates - records, 4 * records, cap});
+            t_.ends.reserve(records + 2 + extra + extra / 2);
+            const size_t room = std::min(most_.size, terms + std::min({11 * terms, 4 * (gates - records), 2 * cap}));
+            t_.places.reserve(room + 4);
+            if constexpr (!kBits) t_.coefs.reserve(room);
+        }
+        t_.ends.resize(records + 2);
+        uint32_t* const at = t_.ends.data() + 1;
         for (const Term& term : c_.terms) ++at[static_cast<size_t>(term.row) + 1];
         for (size_t r = 0; r < records; ++r) at[r + 1] += at[r];
-        std::vector<uint32_t> next(at.begin(), at.end() - 1);
+        std::vector<uint32_t> next(at, at + records);
         t_.places.resize(c_.terms.size());
         if (!kBits) t_.coefs.resize(c_.terms.size());
         bool twice = false;
@@ -844,16 +889,13 @@ private:
                 if (!kBits) t_.coefs[k] = static_cast<uint32_t>(term.coef);
             }
         }
-        if (twice) join(at);
-        // Set 1 + r is the one of record r. An empty one is never used.
-        t_.ends.assign(1, 0);
-        t_.ends.insert(t_.ends.end(), at.begin(), at.end());
+        if (twice) join(at, records);
     }
     // Adds up the entries of a record for the same place, which stand side by side, and leaves out the sums that are 0 mod q.
     // Set r begins at at[r].
-    void join(std::vector<uint32_t>& at) {
+    void join(uint32_t* at, size_t records) {
         uint32_t out = 0;
-        for (size_t r = 0; r + 1 < at.size(); ++r) {
+        for (size_t r = 0; r < records; ++r) {
             const uint32_t end = at[r + 1];
             uint32_t k = at[r];
             at[r] = out;
@@ -868,7 +910,7 @@ private:
                 ++out;
             }
         }
-        at.back() = out;
+        at[records] = out;
         t_.places.resize(out);
         if (!kBits) t_.coefs.resize(out);
     }
@@ -882,10 +924,16 @@ private:
     }
 
     // The runs of all groups by their place.
-    void find_sources(std::vector<Stop>& stops) {
+    void find_sources(std::vector<Stop>& stops, bool few) {
         t_.groups.resize(groups_.size());
+        // Absent H and X-basis measurements, Z starts with empty
+        // reach and stays empty backwards, also through P, CZ and MUL.
+        // Keep the same event draws, storing only X_a and (if present) X_b.
+        const bool x_only = !kBits && p_.quiet == 0;
         for (const Block& b : p_.blocks) {
-            t_.groups[static_cast<size_t>(b.group)].rank = b.form == kTwo || b.form >= kFirstEvent ? 4 : 2;
+            auto& sources = t_.groups[static_cast<size_t>(b.group)];
+            sources.step = x_only ? 2 : 1;
+            sources.rank = (b.form == kTwo || b.form >= kFirstEvent ? 4 : 2) / sources.step;
         }
         bool sorted = true;
         for (size_t i = 0; i < groups_.size(); ++i) {
@@ -893,7 +941,7 @@ private:
             Table::Sources& s = t_.groups[i];
             if (!s.rank) continue;
             s.sets.resize(static_cast<size_t>(group.size() * s.rank));
-            if (!kBits) s.scales.resize(s.sets.size());
+            if (few) continue;
             for (size_t r = 0; r < group.runs.size(); ++r) {
                 const int64_t end = r + 1 < group.runs.size() ? group.runs[r + 1].first : group.size();
                 sorted = sorted && (stops.empty() || stops.back().at <= group.runs[r].at);
@@ -907,12 +955,42 @@ private:
     void keep(const Stop& stop, const Reach* f) {
         Table::Sources& s = t_.groups[stop.group];
         const Group::Pair* pairs = groups_[stop.group].pairs.data();
-        for (int64_t i = stop.first; i < stop.end; ++i) {
-            const Reach* of[2] = {f + size_t{2} * pairs[i].a, f + size_t{2} * pairs[i].b};
-            for (int k = 0; k < s.rank; ++k) {
-                const Reach& r = of[k >> 1][k & 1];
-                s.sets[static_cast<size_t>(i * s.rank + k)] = r.set;
-                if (!kBits) s.scales[static_cast<size_t>(i * s.rank + k)] = r.scale;
+        if constexpr (!kBits) {
+            if (s.step == 2) {
+                const auto x = [&](size_t at, uint32_t qudit) {
+                    const Reach value = f[size_t{2} * qudit];
+                    s.sets[at] = value.set;
+                    if (value.set && value.scale != 1) s.multiplier(at, value.scale, q_);
+                };
+                if (s.rank == 1) {
+                    for (int64_t i = stop.first; i < stop.end; ++i) x(static_cast<size_t>(i), pairs[i].a);
+                } else {
+                    for (int64_t i = stop.first; i < stop.end; ++i) {
+                        x(static_cast<size_t>(2 * i), pairs[i].a);
+                        x(static_cast<size_t>(2 * i + 1), pairs[i].b);
+                    }
+                }
+                return;
+            }
+        }
+        // Otherwise keep both components at once.
+        const auto pair = [&](size_t at, uint32_t qudit) {
+            const Reach* of = f + size_t{2} * qudit;
+            s.sets[at] = of[0].set;
+            s.sets[at + 1] = of[1].set;
+            if constexpr (!kBits) {
+                // Most groups need only the set numbers. Empty sets
+                // contribute nothing, whatever scale they have.
+                if (of[0].set && of[0].scale != 1) s.multiplier(at, of[0].scale, q_);
+                if (of[1].set && of[1].scale != 1) s.multiplier(at + 1, of[1].scale, q_);
+            }
+        };
+        if (s.rank == 2) {
+            for (int64_t i = stop.first; i < stop.end; ++i) pair(static_cast<size_t>(2 * i), pairs[i].a);
+        } else {
+            for (int64_t i = stop.first; i < stop.end; ++i) {
+                pair(static_cast<size_t>(4 * i), pairs[i].a);
+                pair(static_cast<size_t>(4 * i + 2), pairs[i].b);
             }
         }
     }
@@ -925,11 +1003,16 @@ private:
         if (!kBits) r.scale = static_cast<uint32_t>(times_mod(r.scale, factor, q_, inverse_));
     }
 
-    // a + b, or a - b.
-    Reach sum(const Reach& a, Reach b, bool minus) {
+    // a + b, or a - b. Most gates propagate at least one empty
+    // reach. Leave the general merge out of their inner loop.
+    SDIM_FF_INLINE Reach sum(Reach a, Reach b, bool minus) {
         if (!b.set) return a;
         if (minus) negate(b);
         if (!a.set) return b;
+        return merge(a, b);
+    }
+
+    Reach merge(Reach a, Reach b) {
         if (a.set == b.set) {
             const uint64_t sum = uint64_t{a.scale} + b.scale;
             const uint64_t s = kBits ? 0 : std::min(sum, sum - q_);
@@ -959,7 +1042,12 @@ private:
         } else if (t_.places.size() < need) {
             // Keep room for other sums. A cancellation can leave spare entries,
             // so the table size and the next sum start at used_.
-            const size_t room = std::max(need, std::min(2 * old, most_.size));
+            // Grow logical size in chunks within an existing reservation. Doubling here
+            // can move both arrays even when the rest of the sweep would fit.
+            const size_t capacity = std::min(t_.places.capacity(), t_.coefs.capacity());
+            const size_t room = need <= capacity && capacity >= 4096 ?
+                std::min(capacity, std::max(need, old + 4096)) :
+                std::max(need, std::min(2 * old, most_.size));
             t_.places.resize(room);
             t_.coefs.resize(room);
         }
@@ -976,17 +1064,30 @@ private:
             while (j < j1) to[k++] = to[j++];
         } else {
             uint32_t* c = t_.coefs.data();
-            while (i < i1 || j < j1) {
-                const uint64_t u = i < i1 ? to[i] : ~uint64_t{0}, v = j < j1 ? to[j] : ~uint64_t{0};
-                uint64_t value = 0;
-                if (u <= v) value += uint64_t{a.scale} * c[i++];
-                if (v <= u) value += uint64_t{b.scale} * c[j++];
-                // The sum of the two products is below 2 * (2^31)^2.
-                value = reduce_mod(value, q_, inverse_);
-                to[k] = static_cast<uint32_t>(std::min(u, v));
-                c[k] = static_cast<uint32_t>(value);
-                k += value != 0;
+            // A reach is scaled only by units. A place in just one
+            // input stays nonzero, including at composite dimensions.
+            const auto take_one = [&](size_t& pos, uint32_t factor) {
+                to[k] = to[pos];
+                const uint32_t v = c[pos++];
+                c[k] = factor == 1 ? v : factor == q_ - 1 ? static_cast<uint32_t>(q_ - v) :
+                       static_cast<uint32_t>(times_mod(factor, v, q_, inverse_));
+                k += v != 0;
+            };
+            while (i < i1 && j < j1) {
+                if (to[i] < to[j]) {
+                    take_one(i, a.scale);
+                } else if (to[j] < to[i]) {
+                    take_one(j, b.scale);
+                } else {
+                    // The sum of the two products is below 2 * (2^31)^2.
+                    to[k] = to[i];
+                    const uint64_t value = uint64_t{a.scale} * c[i++] + uint64_t{b.scale} * c[j++];
+                    c[k] = static_cast<uint32_t>(reduce_mod(value, q_, inverse_));
+                    if (c[k]) ++k;
+                }
             }
+            while (i < i1) take_one(i, a.scale);
+            while (j < j1) take_one(j, b.scale);
             used_ = k;
         }
         if constexpr (kBits) t_.places.resize(k);
@@ -1236,7 +1337,7 @@ public:
                 p.means.push_back({mean.w[0], mean.w[1], mean.w[2]});
             }
         }
-        ready_ = true;
+        mark_ready();
         return total.value();
     }
 
@@ -1480,7 +1581,7 @@ public:
         p.cells.assign(cells.data(), cells.data() + cells.shape(0));
         p.choices.assign(choices.data(), choices.data() + choices.shape(0));
         slow_count_ = std::move(slow_count);
-        ready_ = true;
+        mark_ready();
     }
 
     // Makes the table that sample() needs with `from_table`, and returns whether there is one now. It would not be made with
@@ -1514,8 +1615,23 @@ public:
             };
             if (plan_.circuit.q > 2) {
                 sweep(std::integral_constant<Sets, Sets::values>{});
-                if (made && by_cost && table_cost(*made) > run_cost()) made.reset();
-                if (made) set_long_rows(*made, plan_.circuit);
+                if (made) {
+                    // A set too small for a row always costs exactly its entries.
+                    // Test the set lengths once instead of walking every source again.
+                    const uint32_t* ends = made->ends.data();
+                    bool small = true;
+                    for (size_t i = 1; i < made->ends.size(); ++i) {
+                        if (ends[i] - ends[i - 1] >= LongRows::kFewEntries) {
+                            small = false;
+                            break;
+                        }
+                    }
+                    if (by_cost) {
+                        const double run = run_cost();
+                        if ((!small || !small_fits(*made, run)) && table_cost(*made, small) > run) made.reset();
+                    }
+                    if (made && !small) set_long_rows(*made, plan_.circuit);
+                }
             } else {
                 if (mean > 0) sweep(std::integral_constant<Sets, Sets::places>{});
                 if (!made && row_words(plan_.circuit) <= most_words) sweep(std::integral_constant<Sets, Sets::bits>{});
@@ -1577,7 +1693,10 @@ public:
             const Table& t = *table_;
             all += t.combination_bytes.load(std::memory_order_relaxed);
             all += 4 * (t.ends.capacity() + t.places.capacity() + t.coefs.capacity()) + 8 * t.bits.capacity() + (t.long_rows ? t.long_rows->held() : 0) + t.fills.capacity() * sizeof(Table::Fill);
-            for (const Table::Sources& g : t.groups) all += 4 * (g.sets.capacity() + g.scales.capacity()) + 8 * g.bounds.capacity();
+            for (const Table::Sources& g : t.groups) {
+                all += 4 * (g.sets.capacity() + g.scales.capacity() + g.kinds.capacity());
+                all += 8 * (g.bounds.capacity() + g.signs.capacity());
+            }
         }
         return all;
     }
@@ -1800,16 +1919,39 @@ private:
         return kGateCost[size] * steps + kEventCost[size] * events;
     }
 
+    // Bound the cost of a table with only short sets, without reading the
+    // source indices again. Include every component of every drawn event,
+    // even zeros. Leave a wide margin for rounding or use the exact sum.
+    bool small_fits(const Table& t, double run) const {
+        double bound = static_cast<double>(t.fill_places);
+        for (const Block& b : plan_.blocks) {
+            const int rank = t.groups[static_cast<size_t>(b.group)].rank;
+            bound += LongRows::kFewEntries * rank * (b.every ? 1 : b.mean / static_cast<double>(plan_.shots));
+        }
+        return 2 * bound < run;
+    }
+
     // The mean time of a shot from this table, in places.
-    double table_cost(const Table& t) const {
+    double table_cost(const Table& t, bool small) const {
         const auto columns = static_cast<int64_t>(plan_.circuit.ends.size()) - 1;
         const auto q = static_cast<uint64_t>(plan_.circuit.q);
         const auto cost = [&](uint32_t set) { return static_cast<double>(LongRows::cost(q, columns, int64_t{t.ends[set + 1]} - t.ends[set])); };
         double all = 0;
         for (const Block& b : plan_.blocks) {
             const Table::Sources& sources = t.groups[static_cast<size_t>(b.group)];
+            const int64_t first = b.first * sources.rank, end = (b.first + b.count) * sources.rank;
             double places = 0;
-            for (int64_t i = b.first * sources.rank; i < (b.first + b.count) * sources.rank; ++i) places += cost(sources.sets[static_cast<size_t>(i)]);
+            // Keep exactly the same sum as the double loop, up to 2^53.
+            if (small && end - first <= (int64_t{1} << 53) / LongRows::kFewEntries) {
+                uint64_t entries = 0;
+                for (int64_t i = first; i < end; ++i) {
+                    const uint32_t set = sources.sets[static_cast<size_t>(i)];
+                    entries += t.ends[set + 1] - t.ends[set];
+                }
+                places = static_cast<double>(entries);
+            } else {
+                for (int64_t i = first; i < end; ++i) places += cost(sources.sets[static_cast<size_t>(i)]);
+            }
             all += places / static_cast<double>(b.count) * (b.every ? 1 : b.mean / static_cast<double>(plan_.shots));
         }
         for (const Table::Fill& f : t.fills) all += cost(f.reach.set);
@@ -2065,6 +2207,19 @@ private:
         };
         const int64_t q = plan_.circuit.q;
         if (count == 0) return;
+        if (first == 0 && count == 1 && !from_table && !reader && !plan_.core && !out.columns && !out.raw &&
+            (q == 2 || (out.item && plan_.fill_width % kLanes == 0))) {
+            nb::gil_scoped_release unlocked;
+            if (q == 2) {
+                Run<Bits> single(plan_, {}, start, gamma, slow_count_, kept_counts);
+                single.first_row(out);
+            } else {
+                Run<Residues<uint32_t>> single(plan_, {static_cast<uint64_t>(q), isa}, start, gamma, slow_count_, kept_counts);
+                single.first_row(out);
+            }
+            if (out.how != Write::all) write_fence();
+            return;
+        }
         if (q == 2) {
             as(Bits{});
         } else if (q == 3) {
@@ -2093,6 +2248,19 @@ private:
 
     nb::object slow_count_;
     mutable std::once_flag counted_;     // only under the GIL, so no fork of Python finds it taken
+    // The object reader has already found its quiet suffix. With flat
+    // gates, check once whether no Z component can reach any record.
+    // Then the forwards pass can also skip the initial and reset fills.
+    void mark_ready() {
+        Circuit& c = plan_.circuit;
+        if (!plan_.core && std::none_of(c.gate_runs.begin(), c.gate_runs.end(), [](const auto& run) {
+                return run.code == kH || run.code == kHInv || run.code == kMX;
+            })) {
+            plan_.quiet = 0;
+            c.only_relations = true;
+        }
+        ready_ = true;
+    }
     bool ready_ = false;
     std::shared_ptr<const CircuitCore> held_core_;      // of read_core_kinds()
 };
