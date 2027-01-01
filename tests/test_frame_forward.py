@@ -168,6 +168,27 @@ def test_the_choice_of_the_way_depends_on_the_circuit_and_the_shots(q):
     assert all((first == other).all() for other in others) and len(np.unique(first[:, 24 * 30:-1])) == q
 
 
+@pytest.mark.parametrize("q", (6, 2**30, 2147483646))
+def test_nonunit_scale_cancels_only_some_detectors(q):
+    """Twice the target's reach survives on the first detector and vanishes on the second."""
+    circuit = Circuit(2, q)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.7)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", 1)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("DETECTOR", expr=f"{q // 2}*rec[-1]")
+    plan = plan_of([circuit], 2, q)
+    gates = rows(plan, 3, 0, 65)[0]
+    assert gates[:, 0].any() and not gates[:, 1].any()
+    if plan.native is not None:
+        # Two original terms and one surviving term. The space for merging
+        # two pairs is temporary and does not count against the table limit.
+        assert not plan.native.make_table(2, 0, 16, 0)
+        assert plan.native.make_table(3, 0, 16, 0)
+    np.testing.assert_array_equal(rows(plan, 3, 0, 65, table="places")[0], gates)
+
+
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_table_that_would_be_too_large_is_left_out(q, monkeypatch):
     monkeypatch.setattr("sdim._frame_forward._TABLE_SIZE", 0)

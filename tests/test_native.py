@@ -280,7 +280,7 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
                     # column_shot takes the answer of has_fast_pext, which asks for the three too, from its caller, and
                     # record_shifts that of x86_bmi_kernel.
                     assert "x86_bmi_kernel(" in text or name in ("column_shot.cpp", "record_shifts.cpp"), (name, features)
-    assert found == {"column_shot.cpp", "dem_chain.cpp", "dem_fast.cpp", "frame_forward.cpp", "record_rows.cpp", "record_shifts.cpp"}
+    assert found == {"column_shot.cpp", "dem_chain.cpp", "dem_fast.cpp", "frame_forward.hpp", "record_rows.cpp", "record_shifts.cpp"}
     with open(os.path.join(src, "column_shot.cpp"), encoding="utf-8") as f:
         assert re.findall(r"return .*run_avx2_pext.*", f.read()) == ["return pext ? run_avx2_pext<Bmi> : run_avx2<State>;"]
     calls = []
