@@ -12,10 +12,12 @@ import json
 import os
 import pickle
 import random
+import re
 import signal
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -419,6 +421,15 @@ def test_the_parts_of_a_piece(always, monkeypatch, most, parts, calls):
         np.testing.assert_array_equal(np.concatenate([x[k] for x in got]), np.concatenate([x[k] for x in drawn]))
     np.testing.assert_array_equal(np.concatenate([np.diff(x[0]) for x in got]), np.concatenate([np.diff(x[0]) for x in drawn]))
     assert all(ptr[0] == 0 and ptr[-1] == len(det) == len(val) for ptr, det, val in got)
+
+
+def test_sdim_keeps_the_records_of_a_part():
+    """sdim frees larger records after every call. At q = 3 they have a byte and a bit for each detector."""
+    source = Path(__file__).parents[2] / "native" / "src" / "poisson_sparse.hpp"
+    if not source.exists():
+        pytest.skip("no source of sdim's native module here")
+    one, shift = re.search(r"kKeptBytes = size_t\{(\d+)\} << (\d+);", source.read_text()).groups()
+    assert _loop_task._BYTES * 9 / 8 < int(one) << int(shift)
 
 
 @native

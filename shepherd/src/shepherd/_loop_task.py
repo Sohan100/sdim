@@ -21,9 +21,11 @@ import numpy as np
 # longer with 65,000 of them, and with 8,000 the calls cost up to a quarter more (d = 3 to 9, 2,000 and 20,000 rounds, 4 cores).
 _EVENTS = 20_000
 # Rows that are drawn together take no more than so many bytes meanwhile, a bit for each detector at q = 2 and up to four bytes above.
-# With four times as many a batch took up to a third longer. A piece with more rows is drawn in several parts and decoded in one
-# call, as a call costs 0.1 ms however few events it has.
-_BYTES = 3 << 20
+# With a bit more for each detector at q > 2 that has to stay under the 8 MiB of kKeptBytes in native/src/poisson_sparse.hpp. sdim
+# frees larger records after every call and makes them anew for the next one, which took up to three times as long. With 3 MiB the
+# calls were so short at large q that the threads waited for each other. A piece with more rows is drawn in several parts and decoded
+# in one call, as a call costs 0.1 ms however few events it has.
+_BYTES = 7 << 20
 # The most parts of a piece. By then the decoder's call is a small share.
 _PARTS = 64
 # The pieces whose places in the stream are taken at a time, if each has one part.
@@ -175,7 +177,7 @@ def count_errors(sampler: Any, decoder: Any, shots: int, expected: int = 0) -> t
     Draws up to `shots` shots, decodes them, and returns how many it did and how many of them have a wrong prediction. It stops
     before the last one where the whole graph would decode them and the later ones sooner. `expected` is how many shots this
     decoder gets in all, if that is known. Each thread draws, decodes and counts a piece of the
-    shots at a time, so no rows are joined and none are held for longer than that.
+    shots at a time and holds no rows for longer than that. Only the parts of one piece are joined.
     """
     from sdim.dem import _run_tasks
 

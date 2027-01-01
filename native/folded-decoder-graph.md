@@ -583,7 +583,7 @@ independently in the written-out model too, so the law is the same. A task never
 The stream has tiles of 4,096 shots, four times those of other samplers, because one pass has few events.
 
 **The loop.** Each thread takes a piece of the batch of some 20,000 events, draws it, decodes it, counts its errors and forgets it.
-A detector takes up to 4 bytes at large q while rows are drawn, so a long piece is drawn in parts of 3 MiB. One call decodes them together. So a batch
+A detector takes up to 4 bytes at large q while rows are drawn, so a long piece is drawn in parts of 7 MiB. One call decodes them together. So a batch
 holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. The matching decoder
 makes the whole graph after 15 events for each of its edges, if that graph is not too large, because it decodes faster from there on.
 Then the task goes on as one without loops, with the sampler of the written-out model. `collect` knows the most shots that it
