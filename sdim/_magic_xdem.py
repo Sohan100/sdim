@@ -3027,7 +3027,7 @@ def _small_compatible(make):
     p, ptr = np.array(_SMALL_RATES), np.arange(lines + 1, dtype=np.int64)
     # Line i flips column i alone, so its hits are bit i of each row.
     native = _native()
-    plan = getattr(native, "_xdem_short_plan", None)
+    plan = getattr(native, "_stock_xdem_short_plan", None)
     if plan is not None and make is getattr(native, "_stock_xdem_shots", None):
         draw = plan(p, ptr, ptr[:-1], None, b"", lines, 0, 0)
     else:
