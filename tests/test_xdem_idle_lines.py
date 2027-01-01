@@ -84,7 +84,7 @@ def test_repeats_check_the_lines_that_they_skip(name, lines):
         bad[at] += change
         with pytest.raises(ValueError):
             repeats(hits, bad, 10)
-    singles = np.minimum(np.arange(lines + 1), 7)
+    singles = np.minimum(np.arange(lines + 1, dtype=np.int64), 7)
     if lines > 7:
         with pytest.raises(ValueError):
             repeats(hits, singles, 10)
