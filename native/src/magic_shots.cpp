@@ -5,6 +5,7 @@
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/unique_ptr.h>
 
 #include <algorithm>
 #include <array>
@@ -198,6 +199,26 @@ public:
             alone_ = std::make_unique<std::atomic<const Alone*>[]>(gens_.size());
             wait_ = std::make_unique<std::atomic<int64_t>[]>(gens_.size());
         }
+    }
+
+    ShotWalk(const sdim_native::TGateRows& a, const std::string& isa)
+        : isa_(isa), q_(a.q), nd_(a.nd), n_real_(a.width), batch_(sdim_walk::logs_with(isa)) {
+        if (!batch_) throw nb::value_error("MagicShotWalk: call dem_walk_tables first");
+        need(q_ >= 3 && q_ % 2 && q_ < (int64_t{1} << 31));
+        logs_ = sdim_native::walk_logs();
+        // The same constants as _chain_arrays and _packed_arrays. For the
+        // qubit walk the axes are bits, so it retains its own constructor.
+        inv2_ = (q_ + 1) / 2;
+        lam_ = q_ == 3 ? 2 : 1;
+        n_cols_ = a.gauges;
+        const auto to = axis_arrays();
+        for (size_t i = 0; i < to.size(); ++i)
+            to[i]->assign(a.axes[i].begin(), a.axes[i].end());
+        check_axes();
+        uint32_t inverse = 1;
+        for (int i = 0; i < 5; ++i) inverse *= 2 - static_cast<uint32_t>(q_) * inverse;
+        read_constants((uint64_t{1} << 32) % static_cast<uint64_t>(q_), uint32_t{0} - inverse);
+        read_bins(a.ptr, a.pmax, a.keep, a.info, a.always, a.pack);
     }
 
     ~ShotWalk() {
@@ -1164,12 +1185,16 @@ private:
         need(!bad);
     }
 
+    std::array<std::vector<int64_t>*, 14> axis_arrays() {
+        return {&ch_end_, &run_of_, &run_start_, &run_end_, &prefix_, &net_runs_, &run_live_,
+                &run_phase_, &img_ptr_, &img_tgt_, &img_val_, &kap_ptr_, &kap_col_, &kap_val_};
+    }
+
     void read_axes(const nb::tuple& axes) {
         n_real_ = nb::cast<int64_t>(axes[0]);
         inv2_ = nb::cast<int64_t>(axes[1]);
         lam_ = nb::cast<int64_t>(axes[2]);
-        std::vector<int64_t>* const to[14] = {&ch_end_, &run_of_, &run_start_, &run_end_, &prefix_, &net_runs_, &run_live_,
-                                              &run_phase_, &img_ptr_, &img_tgt_, &img_val_, &kap_ptr_, &kap_col_, &kap_val_};
+        const auto to = axis_arrays();
         // At q = 2 every value is 1 and is not kept.
         const auto ones = [](const I64& v, size_t size) {
             bool one = v.shape(0) == size;
@@ -1180,6 +1205,10 @@ private:
             if (q_ != 2 || (to[i] != &img_val_ && to[i] != &kap_val_)) *to[i] = copy(axes[i + 3]);
             else need(ones(nb::cast<I64>(axes[i + 3]), to[i - 1]->size()));
         n_cols_ = nb::cast<int64_t>(axes[17]);
+        check_axes();
+    }
+
+    void check_axes() const {
         const int64_t n = static_cast<int64_t>(ch_end_.size()), runs = static_cast<int64_t>(run_start_.size());
         need(nd_ >= 0 && n_real_ >= nd_ && n_real_ < (int64_t{1} << 31) && n < (int64_t{1} << 31) && n_cols_ >= 0);
         need(run_of_.size() == ch_end_.size() && prefix_.size() == ch_end_.size() + 1);
@@ -1197,10 +1226,9 @@ private:
         need_below(kap_col_, n_cols_);
     }
 
-    void read_walk(const nb::tuple& bins, const nb::tuple& walk) {
+    void read_constants(uint64_t thresh, uint64_t nprime) {
         need(q_ == 2 || (q_ >= 3 && q_ % 2 == 1 && q_ < (int64_t{1} << 31)));
-        thresh_ = nb::cast<uint64_t>(walk[2]);
-        const uint64_t nprime = nb::cast<uint64_t>(walk[3]);
+        thresh_ = thresh;
         need(thresh_ == (uint64_t{1} << 32) % static_cast<uint64_t>(q_) && nprime <= kLow32 &&
              (q_ == 2 || static_cast<uint32_t>(nprime * static_cast<uint64_t>(q_)) == ~uint32_t{0}));
         nprime_ = static_cast<uint32_t>(nprime);
@@ -1211,7 +1239,10 @@ private:
         if (q_ == 2) {
             correction_ = sdim_magic::AnyCorrection(kap_ptr_, kap_col_, n_cols_);
         }
+    }
 
+    void read_walk(const nb::tuple& bins, const nb::tuple& walk) {
+        read_constants(nb::cast<uint64_t>(walk[2]), nb::cast<uint64_t>(walk[3]));
         const auto tab_info = nb::cast<I64_2>(walk[4]);
         const auto keep = nb::cast<U64>(walk[5]);
         const auto coef = nb::cast<U64>(walk[7]);
@@ -1236,28 +1267,37 @@ private:
         const auto pmax = nb::cast<F64>(bins[1]), lk = nb::cast<F64>(bins[2]);
         const auto info = nb::cast<I64_2>(bins[3]);
         const auto always = copy(bins[5]);
-        const int64_t n_mech = static_cast<int64_t>(info.shape(0));
-        need(ptr.size() == pmax.shape(0) + 1 && lk.shape(0) == pmax.shape(0) && (n_mech == 0 || info.shape(1) == 2));
-        need(ptr[0] == 0 && std::is_sorted(ptr.begin(), ptr.end()) && ptr.back() == n_mech && n_mech < (int64_t{1} << 40));
+        need(info.shape(0) == 0 || info.shape(1) == 2);
         const auto read = [&](const auto& pack) {
-            const auto* const v = pack.data();
-            const int64_t size = static_cast<int64_t>(pack.shape(0));
-            target_.reserve(pack.shape(0) / 2);
-            value_.reserve(pack.shape(0) / 2);
-            mechs_.reserve(static_cast<size_t>(n_mech));
-            gens_.reserve(2 * static_cast<size_t>(n_mech));
-            for (int64_t k = 0; k < n_mech; ++k)
-                mechs_.push_back(mechanism(v, size, info.data()[2 * k], std::bit_cast<double>(info.data()[2 * k + 1])));
-            for (int64_t off : always) always_.push_back(mechanism(v, size, off, 1.0));
+            using T = std::remove_cv_t<std::remove_pointer_t<decltype(pack.data())>>;
+            read_bins(ptr, {pmax.data(), pmax.shape(0)}, {lk.data(), lk.shape(0)}, {info.data(), info.shape(0) * 2},
+                      always, std::span<const T>(pack.data(), pack.shape(0)));
         };
         nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> narrow;
         if (nb::try_cast(walk[0], narrow, false)) read(narrow);
         else read(nb::cast<I64>(walk[0]));
-        for (size_t b = 0; b < pmax.shape(0); ++b) {
+    }
+
+    template <typename T>
+    void read_bins(std::span<const int64_t> ptr, std::span<const double> pmax, std::span<const double> lk,
+                   std::span<const int64_t> info, std::span<const int64_t> always, std::span<const T> pack) {
+        const int64_t n_mech = static_cast<int64_t>(info.size() / 2);
+        need(info.size() % 2 == 0 && ptr.size() == pmax.size() + 1 && lk.size() == pmax.size());
+        need(ptr[0] == 0 && std::is_sorted(ptr.begin(), ptr.end()) && ptr.back() == n_mech && n_mech < (int64_t{1} << 40));
+        const auto* const v = pack.data();
+        const int64_t size = static_cast<int64_t>(pack.size());
+        target_.reserve(pack.size() / 2);
+        value_.reserve(pack.size() / 2);
+        mechs_.reserve(static_cast<size_t>(n_mech));
+        gens_.reserve(2 * static_cast<size_t>(n_mech));
+        for (int64_t k = 0; k < n_mech; ++k)
+            mechs_.push_back(mechanism(v, size, info.data()[2 * k], std::bit_cast<double>(info.data()[2 * k + 1])));
+        for (int64_t off : always) always_.push_back(mechanism(v, size, off, 1.0));
+        for (size_t b = 0; b < pmax.size(); ++b) {
             const int64_t n = ptr[b + 1] - ptr[b];
-            const double l = lk.data()[b];
+            const double l = lk[b];
             need(n > 0 && l < 0.0);
-            bins_.push_back({ptr[b], n, n * kShots, pmax.data()[b], l, 1.0 / l, 1.0 / static_cast<double>(n)});
+            bins_.push_back({ptr[b], n, n * kShots, pmax[b], l, 1.0 / l, 1.0 / static_cast<double>(n)});
             candidates_ += static_cast<double>(n * kShots) * -std::expm1(l);
         }
         keyed_ = q_ == 2 && always_.empty() && mechs_.size() <= kLow32;
@@ -1403,6 +1443,20 @@ nb::object walk_kept(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi,
 }
 
 }  // namespace
+
+nb::object sdim_native::t_gate_walk(const TGateRows& rows, const std::string& isa) {
+    return nb::cast(std::make_unique<ShotWalk>(rows, isa));
+}
+
+void sdim_native::t_gate_rows(nb::handle walk, const uint64_t* states, int64_t n, uint8_t* det, uint8_t* obs, int item) {
+    const auto& w = nb::cast<const ShotWalk&>(walk);
+    with_type(8 * item, [&](auto zero) {
+        using T = decltype(zero);
+        nb::gil_scoped_release release;
+        w.rows<T>(states, 0, n, reinterpret_cast<T*>(det), reinterpret_cast<T*>(obs));
+        return true;
+    });
+}
 
 void sdim_native::register_magic_shots(nb::module_& m) {
     nb::class_<ShotWalk::Tail>(m, "MagicWalkTail", "The kept shots of the last block of a MagicShotWalk.kept, for the next one.");

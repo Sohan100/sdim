@@ -1299,7 +1299,7 @@ def test_the_state_option_changes_only_circuits_that_need_states(path, native, m
 
 @pytest.mark.parametrize("blocks", [1, 2, 63, 64, 65, 200])
 def test_the_first_call_makes_the_states_of_its_blocks(blocks, native, monkeypatch):
-    """The extension makes them for up to 64 blocks. Longer first calls are drawn another way, with the same rows."""
+    """Short and long calls both use the compiler, also with a carry from an earlier block."""
     text = "RX 0\nX_ERROR(0.1) 0\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"
     model, drawn = magic.model(from_stim(text)), []
     call = magic.MagicSampler._first_call
@@ -1311,12 +1311,14 @@ def test_the_first_call_makes_the_states_of_its_blocks(blocks, native, monkeypat
 
     monkeypatch.setattr(magic.MagicSampler, "_first_call", counted)
     monkeypatch.setattr(magic, "_LANE_BUILD", (np.inf, 0.0, 0.0))       # no plan takes over
-    for start in (0, 100, 256):
+    for start in ((), (0,), (100,), (256,)):
         first, plain = magic.compile_sampler(from_stim(text), seed=9), magic.MagicSampler(model, seed=9)
-        for shots in (start, 256 * blocks, 256 * blocks - 7):
+        drawn.clear()
+        for shots in start + (256 * blocks, 256 * blocks - 7):
             got, want = first.sample(shots, threads=1), plain.sample(shots, threads=1)
             assert all(map(np.array_equal, got, want))
-    assert ((256 * blocks, True) in drawn) == (blocks <= 64)
+        if start != (0,):    # an empty call may have read the arrays
+            assert (256 * blocks, True) in drawn
 
 
 def test_the_call_of_a_compiled_circuit_refuses_too_many_blocks(native):
@@ -1324,6 +1326,13 @@ def test_the_call_of_a_compiled_circuit_refuses_too_many_blocks(native):
     sampler.sample(1)                               # which gives the extension its tables
     compiled = sampler._compiled
     assert compiled.held.call(1, 3, 64, 64 * 256, None, 0, 1, _backend.native_isa()) is not None
+    assert compiled.held.call(1, 3, 65, 64 * 256 + 1, None, 0, 1, _backend.native_isa()) is not None
+    with pytest.raises(ValueError, match="do not cover"):
+        compiled.held.call(1, 3, 65, 65 * 256 + 1, None, 0, 1, _backend.native_isa())
+    with pytest.raises(ValueError, match="wrong sizes"):
+        compiled.held.call(1, 3, 65, 65 * 256, None, 257, 1, _backend.native_isa())
+    with pytest.raises(ValueError, match="rows too large"):
+        compiled.held.call(1, 3, 1 << 55, (1 << 63) - 1, None, 0, 8, _backend.native_isa())
     for blocks in (-1, 65, 1 << 40):
         with pytest.raises(ValueError, match="too many blocks"):
             compiled.held.call(1, 3, blocks, 256, None, 0, 1, _backend.native_isa())

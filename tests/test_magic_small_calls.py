@@ -737,6 +737,7 @@ def test_the_calls_of_a_sampler_refuse_arrays_of_another_type(monkeypatch):
     states = sampler._stream.states(0, 1)
     args = (256, None, 0, sampler._num_detectors, 1, _backend.native_isa(), 1)
     assert len(native.magic_lane_call(plan, states, *args)) == 3
-    for wrong in (states.astype(np.int64), states[0], states.tolist(), np.asfortranarray(np.ones((3, 4), np.uint64))):
+    for wrong in (states.astype(np.int64), states.astype(states.dtype.newbyteorder("S")), states[0], states.tolist(),
+                  np.asfortranarray(np.ones((3, 4), np.uint64))):
         with pytest.raises(TypeError, match="wrong type, size or order"):
             native.magic_lane_call(plan, wrong, *args)

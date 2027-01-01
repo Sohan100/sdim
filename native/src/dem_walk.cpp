@@ -23,6 +23,8 @@
 // (expanded eight or 64 columns at a time), and other dense rows from a scratch row. Sums mod q
 // do not depend on the order of their terms, so the rows are those of the kernel.
 #include "dem_walk.hpp"
+#include "geo_skip.hpp"
+#include "magic_shots.hpp"
 #include "magic_walk.hpp"
 #include "team.hpp"
 #include "numpy_out.hpp"
@@ -93,14 +95,7 @@ using namespace nb::literals;
 namespace {
 
 // The tables of sdim._geometric and sdim.dem_fast, set once by `dem_walk_tables`.
-struct GeoTables {
-    double ln_c[256];
-    double ln_c_lo[256];
-    double inv_c[256];
-    double inv_k_hi[12];
-    double inv_k_lo[12];
-    double ln2;
-    double ln2_lo;
+struct GeoTables : sdim_geo::Tables {
     alignas(16) double pair[256][2];  // 2**63 * inv_c[i] and ln_c[i], for the vector logarithms
 };
 
@@ -3699,7 +3694,20 @@ decltype(auto) read_given(G& given) {
         std::decay_t<T> array;
         if (nb::try_cast(given, array, false)) return array;
         nb::ndarray<nb::ro> any;
-        if (nb::ndarray_check(given) && !nb::try_cast(given, any, false)) throw std::bad_alloc();
+        if (nb::ndarray_check(given) && !nb::try_cast(given, any, false)) {
+            // A byte-swapped NumPy array cannot become even the untyped DLPack view.
+            // Its buffer format distinguishes this from a failed allocation.
+            Py_buffer view{};
+            if (PyObject_GetBuffer(given.ptr(), &view, PyBUF_FORMAT | PyBUF_STRIDES) != 0) {
+                PyErr_Clear();
+                throw std::bad_alloc();
+            }
+            const char order = view.format ? view.format[0] : 0;
+            const bool swapped = view.itemsize > 1 && (std::endian::native == std::endian::little
+                                 ? (order == '>' || order == '!') : order == '<');
+            PyBuffer_Release(&view);
+            if (!swapped) throw std::bad_alloc();
+        }
         throw nb::type_error("an array has the wrong type, size or order");
     }
 }
@@ -3811,8 +3819,9 @@ std::unique_ptr<const SmallMagicRows> small_magic_rows(const Plan& plan, const K
 // The KeptPlan of a magic sampler's arrays and the masked detectors, or None when the walk does not
 // take them: a table, an always-on mechanism, more than kKeptBins bins, more than 6 generators in a
 // mechanism, more than 2**16 faults, or a model outside the bounds of magic_walk.
-nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
-                           ConstI64_1 always_off, nb::tuple axes, ConstI64_1 mask) {
+nb::object make_kept_plan(const Plan& plan, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
+                          const I64_1& always_off, const I64_1& mask, int width, std::unique_ptr<KeptPlan> kept) {
+    if (plan.max_target >= width + kept->axes.size) return nb::none();
     if (!plan.masked || plan.d != 2 || plan.pack_bits != 32 || !plan.tab_info.empty() || plan.has_zero_entry)
         return nb::none();
     const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
@@ -3824,15 +3833,6 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
         const double pmax = bin_pmax.data()[b], lk = bin_log_keep.data()[b];
         if (!(pmax > 0.0 && pmax < 1.0) || !(lk < 0.0) || !std::isfinite(lk)) return nb::none();
     }
-    auto kept = std::make_unique<KeptPlan>();
-    int width = 0;
-    ConstI64_1 positions;
-    if (axes.size() != 18 || !nb::try_cast(axes[0], width, false) || width < 0 || width > 128 ||
-        !nb::try_cast(axes[3], positions, false))
-        return nb::none();
-    kept->axes.size = 0;  // a model without axes
-    if ((positions.shape(0) && !kept->axes.read(axes, width)) || plan.max_target >= width + kept->axes.size)
-        return nb::none();
     if (!lane_bins(plan, bin_ptr.data(), bin_pmax.data(), bin_log_keep.data(), n_bins,
                    static_cast<int64_t>(always_off.shape(0)), kKeptChunk, kept->bins))
         return nb::none();
@@ -3920,6 +3920,23 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
     }
     if (!mask.shape(0)) kept->small = small_magic_rows(plan, *kept);
     return nb::cast(kept.release(), nb::rv_policy::take_ownership);
+}
+
+nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
+                           ConstI64_1 always_off, nb::tuple axes, ConstI64_1 mask) {
+    auto kept = std::make_unique<KeptPlan>();
+    int width = 0;
+    ConstI64_1 positions;
+    if (axes.size() != 18 || !nb::try_cast(axes[0], width, false) || width < 0 || width > 128 ||
+        !nb::try_cast(axes[3], positions, false))
+        return nb::none();
+    kept->axes.size = 0;  // a model without axes
+    if (positions.shape(0) && !kept->axes.read(axes, width))
+        return nb::none();
+    using sdim_walk::span_of;
+    return make_kept_plan(plan, span_of<const int64_t, 1>(bin_ptr), span_of<const double, 1>(bin_pmax),
+                          span_of<const double, 1>(bin_log_keep), span_of<const int64_t, 1>(always_off),
+                          span_of<const int64_t, 1>(mask), width, std::move(kept));
 }
 
 // The kept shots of whole blocks with these random states: (kept, at, rows), the number of kept shots,
@@ -4148,7 +4165,7 @@ nb::object whole_call(int64_t width, const sdim_walk::U64_2& states, int64_t sho
     const size_t drawn = static_cast<size_t>(done + n * kKeptChunk);
     const bool buffered = left && drawn * (ds + os) <= size_t{1} << 16;
     const size_t rows = left && !buffered ? drawn : static_cast<size_t>(shots);
-    uint8_t none = 0;  // where the rows of no observables are
+    alignas(uint64_t) uint8_t none = 0;  // where the rows of no observables are
     uint8_t *d, *o = &none;
     nb::object det, obs;
     // Small private outputs come from NumPy anyway. Take the pointers
@@ -4334,6 +4351,8 @@ bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows
 
 }  // namespace
 
+const sdim_geo::Tables& sdim_native::walk_logs() { return g_tables; }
+
 namespace sdim_walk {
 
 nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, const I64_1& always_off,
@@ -4342,6 +4361,29 @@ nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, cons
 }
 
 bool tables_set() { return g_tables_set.load(); }
+
+nb::object unmasked_plan(nb::handle walk, int width, const sdim_magic::Axes& axes, const I64_1& bin_ptr,
+                         const F64_1& bin_pmax, const F64_1& bin_log_keep, const I64_1& always_off) {
+    auto kept = std::make_unique<KeptPlan>();
+    kept->axes = axes;
+    return make_kept_plan(nb::cast<const Plan&>(walk), bin_ptr, bin_pmax, bin_log_keep, always_off, {}, width,
+                          std::move(kept));
+}
+
+nb::object t_gate_call(nb::handle walk, int64_t width, const U64_2& states, int64_t shots, nb::object rest,
+                       int64_t used, int64_t nd, int item) {
+    const auto draw = [&](int64_t n, uint8_t* det, uint8_t* obs, size_t, size_t) {
+        sdim_native::t_gate_rows(walk, states.data(), n, det, obs, item);
+        return true;
+    };
+    switch (item) {
+        case 1: return whole_call<uint8_t>(width, states, shots, rest, used, nd, draw);
+        case 2: return whole_call<uint16_t>(width, states, shots, rest, used, nd, draw);
+        case 4: return whole_call<uint32_t>(width, states, shots, rest, used, nd, draw);
+        case 8: return whole_call<int64_t>(width, states, shots, rest, used, nd, draw);
+        default: return nb::none();
+    }
+}
 
 nb::object magic_call(nb::handle dem, const sdim_magic::Axes* axes, int64_t dim, int64_t width, const I64_1& bin_ptr, const F64_1& bin_pmax,
                       const F64_1& bin_log_keep, const I64_1& always_off, const Pack& pack, const U64_2& states,

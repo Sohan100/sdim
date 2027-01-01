@@ -4,6 +4,7 @@
 #include "dem_parts.hpp"
 #include "dem_walk.hpp"
 #include "magic_walk.hpp"
+#include "magic_shots.hpp"
 #include "numpy_out.hpp"
 #include "qubit_sweep.hpp"
 #include "stage_arrays.hpp"
@@ -2486,7 +2487,7 @@ struct Layout {
 
 using Records = std::tuple<I64, I64, I64, I64, I64, I64, I64>;
 
-constexpr int64_t kCallBlocks = 64;     // the most of a Compiled::call, whose states are on the stack
+constexpr int64_t kStackBlocks = 64;     // longer calls keep the block states on the heap
 
 // The model of a circuit as the stages above make it.  A MagicSampler draws from it, and its arrays are made for Python
 // when somebody reads them.
@@ -2512,12 +2513,16 @@ struct Compiled {
     std::vector<double> keep;
     double cost = 0;
     // For its first calls, made by the first one.
-    nb::object walk;
+    bool turns = false;
+    nb::object walk, qudit;
     std::unique_ptr<sdim_magic::Axes> chain;
 
     int64_t n_real() const { return store.n_det + store.n_obs; }
     size_t n_mech() const { return std::get<0>(rest->model).size(); }
     bool prepare(nb::handle cache, nb::handle log_keep);
+    bool prepare_walk();
+    nb::object lane_info() const;
+    nb::object lanes();
     nb::object call(uint64_t base, uint64_t gamma, int64_t blocks, int64_t shots, nb::object rest, int64_t used, int item,
                     const std::string& isa);
 };
@@ -2852,8 +2857,58 @@ bool Compiled::prepare(nb::handle cache, nb::handle log_keep) {
     look_for_signals();
     keep = bins_keep(made->bin_pmax.data(), made->bin_pmax.size(), cache, log_keep);
     cost = static_cast<double>(made->always_work) + made->binned + made->turns;
+    const I64& target = std::get<1>(made->rows);
+    turns = std::any_of(target.begin(), target.end(), [this](int64_t t) { return t >= n_real(); });
     layout = std::move(made);
     return true;
+}
+
+template <typename T, typename Alloc>
+sdim_walk::Span<const T, 1> view(const std::vector<T, Alloc>& x) {
+    return {x.data(), {x.size()}};
+}
+
+// The walk and the positions of its rotations also serve the qubit sampler in lanes.
+bool Compiled::prepare_walk() {
+    if (turns && n_real() > 128) return false;
+    if (!walk.is_valid()) {
+        const Layout& a = *layout;
+        const sdim_walk::I64_1 always = view(a.always_off), bin_ptr = view(a.bin_ptr);
+        const sdim_walk::Pack pack{a.pack.data(), {a.pack.size()}, nb::dtype<int32_t>()};
+        std::unique_ptr<sdim_magic::Axes> made;
+        if (turns) {
+            const Chains& ch = rest->chains;
+            const In tables[17] = {In(), In(), In(), ch[3], ch[4], ch[5], ch[6], ch[7], ch[8], ch[9], ch[11], ch[12],
+                                   ch[13], ch[14], ch[15], ch[16], ch[17]};
+            made = std::make_unique<sdim_magic::Axes>();
+            if (!made->read(tables, static_cast<int64_t>(std::get<10>(rest->gauge).size()), static_cast<int>(n_real())))
+                return false;
+        }
+        walk = sdim_walk::plan({a.info.data(), {a.info.size() / 2, 2}}, pack, {a.info.data(), {0, 5}}, always, bin_ptr, d);
+        chain = std::move(made);
+    }
+    return !walk.is_none();
+}
+
+// The counts used by MagicSampler._lane_costs and _draw_cost before it has Python arrays.
+nb::object Compiled::lane_info() const {
+    if (!layout) return nb::none();
+    const I64& ptr = std::get<1>(rest->model);
+    uint64_t entries = 0;
+    for (size_t i = 1; i < ptr.size(); ++i)
+        entries += uint64_t{1} << std::min<int64_t>(ptr[i] - ptr[i - 1], 20);
+    const Layout& a = *layout;
+    double work = 0;
+    for (size_t b = 0; b < a.bin_pmax.size(); ++b)
+        work += a.bin_pmax[b] * static_cast<double>(a.bin_ptr[b + 1] - a.bin_ptr[b]);
+    return nb::make_tuple(entries, work, a.always_off.size());
+}
+
+nb::object Compiled::lanes() {
+    if (!layout || d != 2 || !turns || !prepare_walk()) return nb::none();
+    const Layout& a = *layout;
+    return sdim_walk::unmasked_plan(walk, static_cast<int>(n_real()), *chain, view(a.bin_ptr), view(a.bin_pmax),
+                                    view(keep), view(a.always_off));
 }
 
 // The next rows of a sampler, see sdim_walk::magic_call, or None for a model that is not for magic_walk.  The states of the
@@ -2862,8 +2917,21 @@ bool Compiled::prepare(nb::handle cache, nb::handle log_keep) {
 nb::object Compiled::call(uint64_t base, uint64_t gamma, int64_t blocks, int64_t shots, nb::object before, int64_t used,
                           int item, const std::string& isa) {
     if (!layout) return nb::none();
-    if (blocks < 0 || blocks > kCallBlocks) throw nb::value_error("MagicCompiled.call: too many blocks");
-    uint64_t states[4 * kCallBlocks];
+    // A carry from the last call only reduces the number of new blocks.
+    if (blocks < 0 || shots < 1 || blocks > 1 + (shots - 1) / 256)
+        throw nb::value_error("MagicCompiled.call: too many blocks");
+    if (used < 0 || used > 256) throw nb::value_error("MagicCompiled.call: wrong sizes");
+    const int64_t done = before.is_none() ? 0 : std::min(shots, 256 - used);
+    if (shots > done && blocks < 1 + (shots - done - 1) / 256)
+        throw nb::value_error("MagicCompiled.call: the states do not cover the blocks");
+    if ((item != 1 && item != 2 && item != 4 && item != 8) || (item < 4 && d > (int64_t{1} << (item * 8))))
+        return nb::none();
+    if (n_real() <= 0 || shots > INT64_MAX / item / n_real() - 256)
+        throw nb::value_error("MagicCompiled.call: rows too large");
+    uint64_t small[4 * kStackBlocks];
+    std::unique_ptr<uint64_t[]> more;
+    if (blocks > kStackBlocks) more.reset(new uint64_t[4 * at(blocks)]);
+    auto* const states = more ? more.get() : small;
     for (size_t k = 0; k < 4 * at(blocks); ++k) {
         uint64_t z = base + static_cast<uint64_t>(k) * gamma;
         z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
@@ -2871,26 +2939,22 @@ nb::object Compiled::call(uint64_t base, uint64_t gamma, int64_t blocks, int64_t
         states[k] = z ^ (z >> 31);
     }
     const Layout& a = *layout;
-    const auto view = [](const auto& x) {
-        using T = typename std::decay_t<decltype(x)>::value_type;
-        return sdim_walk::Span<const T, 1>{x.data(), {x.size()}};
-    };
+    if (turns && d != 2) {
+        if (!qudit.is_valid()) {
+            // _chain_arrays leaves out the ordering, live-prefix and run-weight columns.
+            const Chains& ch = rest->chains;
+            const TGateRows rows{d, store.n_det, n_real(), static_cast<int64_t>(std::get<10>(rest->gauge).size()),
+                                 {ch[3], ch[4], ch[5], ch[6], ch[7], ch[8], ch[9], ch[11], ch[12], ch[13],
+                                  ch[14], ch[15], ch[16], ch[17]},
+                                 a.bin_ptr, a.info, a.always_off, a.bin_pmax, keep, a.pack};
+            qudit = t_gate_walk(rows, isa);
+        }
+        return sdim_walk::t_gate_call(qudit, n_real(), {states, {at(blocks), 4}}, shots, std::move(before),
+                                      used, store.n_det, item);
+    }
+    if (!prepare_walk()) return nb::none();
     const sdim_walk::I64_1 always = view(a.always_off), bin_ptr = view(a.bin_ptr);
     const sdim_walk::Pack pack{a.pack.data(), {a.pack.size()}, nb::dtype<int32_t>()};
-    const I64& target = std::get<1>(a.rows);
-    const bool turns = std::any_of(target.begin(), target.end(), [this](int64_t t) { return t >= n_real(); });
-    if (turns && (d != 2 || n_real() > 128)) return nb::none();
-    if (!walk.is_valid()) {
-        const Chains& ch = rest->chains;
-        const In tables[17] = {In(), In(), In(), ch[3], ch[4], ch[5], ch[6], ch[7], ch[8], ch[9], ch[11], ch[12], ch[13], ch[14],
-                               ch[15], ch[16], ch[17]};
-        auto made = std::make_unique<sdim_magic::Axes>();
-        if (turns && !made->read(tables, static_cast<int64_t>(std::get<10>(rest->gauge).size()), static_cast<int>(n_real())))
-            return nb::none();
-        walk = sdim_walk::plan({a.info.data(), {a.info.size() / 2, 2}}, pack, {a.info.data(), {0, 5}}, always, bin_ptr, d);
-        if (turns) chain = std::move(made);
-    }
-    if (walk.is_none()) return nb::none();
     return sdim_walk::magic_call(walk, chain.get(), d, n_real(), bin_ptr, view(a.bin_pmax), view(keep), always, pack,
                                  sdim_walk::U64_2{states, {at(blocks), 4}}, shots, std::move(before), used, store.n_det, item, isa);
 }
@@ -2908,6 +2972,9 @@ void bind_magic_compile(nb::module_& m) {
     nb::class_<Compiled>(m, "MagicCompiled")
         .def("arrays", &python_compiled)
         .def("prepare", &Compiled::prepare)
+        .def("lane_info", &Compiled::lane_info)
+        .def("lanes", &Compiled::lanes)
+        .def_prop_ro("qudit_walk", [](const Compiled& c) { return c.qudit.is_valid() ? c.qudit : nb::none(); })
         .def("layout", [](nb::object c) { return python_layout(*nb::cast<const Compiled&>(c).layout, Lent(c)); })
         .def("call", &Compiled::call, "base"_a, "gamma"_a, "blocks"_a, "shots"_a, "rest"_a.none(), "used"_a,
              "item"_a, "isa"_a)
@@ -2915,9 +2982,8 @@ void bind_magic_compile(nb::module_& m) {
             // (detectors, observables, mechanisms, work per shot, bins, whether a row reaches a chain, rows of the fault
             // table, chain positions)
             const Layout& a = *c.layout;
-            const I64& tgt = std::get<1>(a.rows);
             return nb::make_tuple(c.store.n_det, c.store.n_obs, c.n_mech(), c.cost, a.bin_pmax.size(),
-                                  std::any_of(tgt.begin(), tgt.end(), [&](int64_t t) { return t >= c.n_real(); }),
+                                  c.turns,
                                   std::get<10>(c.rest->model).size(), c.rest->chains[3].size());
         })
         .def_prop_ro("complete", [](const Compiled& c) { return c.rest.has_value(); });
