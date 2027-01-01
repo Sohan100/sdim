@@ -28,7 +28,8 @@ def compiled(dem):
     return Decoder.create("pymatching").compile_decoder_for_dem(dem)
 
 def loaded():
-    return "pymatching" in sys.modules
+    loader = sys.modules.get("shepherd.decoders._matching_core")
+    return "pymatching" in sys.modules or getattr(loader, "_core", None) is not None
 
 def sparse(decoder, shots):
     rows, columns = np.nonzero(shots)
@@ -99,6 +100,20 @@ decoder = compiled(dem)
 assert not loaded()
 found = call(decoder, shots)
 assert loaded()
+graph = vars(decoder)["_matching"]._matching_graph
+saved = pickle.dumps(decoder)
+loader = sys.modules.get("shepherd.decoders._matching_core")
+core = getattr(loader, "_core", None)
+if core is not None:
+    assert "pymatching" not in sys.modules
+    assert not {{"scipy", "matplotlib", "networkx"}} & set(sys.modules)
+import pymatching
+if core is not None:
+    assert pymatching._cpp_pymatching is core is sys.modules["pymatching._cpp_pymatching"]
+assert type(decoder._matching) is pymatching.Matching
+assert decoder._matching._matching_graph is graph
+assert np.array_equal(found, call(pickle.loads(saved), shots))
+assert np.array_equal(found, call(decoder, shots))
 want = compiled(dem)
 assert "_matching" in want.__dict__
 assert np.array_equal(found, want.decode_shots(shots))
@@ -175,6 +190,10 @@ dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chance(i), [{i: 1, i + 1: 1}])
                          + [ErrorMechanism(chance(i), [{i: 1, **({n: 1} if i % 4 < 2 else {})}]) for i in range(n)])
 shots = (rng.random((2000, n)) < share).astype(np.uint8)
 decoder = compiled(dem)
+# The decision to time both ways depends on the fraction of ties.
+# Make building the tables pay immediately, independent of the time
+# spent loading the package on this machine.
+decoder._build_cost = lambda cob: 0.0
 found = [decoder.decode_shots(shots) for _ in range(3)]
 packed = decoder._packed[0]
 assert decoder._local.weights == 3 and (packed.share > 0.02) == leaves
@@ -360,3 +379,56 @@ assert np.array_equal(late[6].decode_shots(shots), want)
 @pytest.mark.parametrize("q, weights", ((2, "(0.01, 0.013, 0.017)"), (2, "(0.01,)"), (3, "(0.01, 0.013)")))
 def test_a_late_package_changes_no_prediction(q, weights):
     _run(_COMPARED.replace("Q", str(q)).replace("WEIGHTS", weights))
+
+
+@native
+@pytest.mark.skipif(not sys.platform.startswith("linux") or sys.implementation.name != "cpython", reason="CPython fork")
+def test_fork_during_the_first_graph():
+    # Keep the import open longer than the fork handler's one-second wait.
+    # The other thread will be gone in the child. Its module lock must not
+    # be needed to finish the child's decode.
+    _run("""
+import _imp, os, signal, threading, warnings
+from concurrent.futures import ThreadPoolExecutor
+d = compiled(model(3, (0.01,), 11))
+tie = np.zeros((1, 11), dtype=np.int64)
+tie[0, 5] = 1
+entered, release = threading.Event(), threading.Event()
+owner = os.getpid()
+original = _imp.create_dynamic
+created = []
+
+def delayed(spec, *args, **kwargs):
+    if spec.name != "pymatching._cpp_pymatching":
+        return original(spec, *args, **kwargs)
+    if os.getpid() == owner:
+        entered.set()
+        release.wait(1.5)
+    created.append(original(spec, *args, **kwargs))
+    return created[-1]
+
+_imp.create_dynamic = delayed
+with ThreadPoolExecutor(max_workers=1) as pool:
+    work = pool.submit(d.decode_shots, tie)
+    try:
+        assert entered.wait(30)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            pid = os.fork()
+        if pid == 0:
+            signal.alarm(20)
+            try:
+                result = d.decode_shots(tie)
+                assert result.shape == (1, 1) and result[0, 0] in range(3)
+            except BaseException:
+                os._exit(9)
+            os._exit(0)
+    finally:
+        release.set()
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    first = work.result()
+import pymatching
+assert len(created) == 1 and created[0] is pymatching._cpp_pymatching
+assert type(d._matching) is pymatching.Matching
+assert np.array_equal(first, d.decode_shots(tie))
+""")

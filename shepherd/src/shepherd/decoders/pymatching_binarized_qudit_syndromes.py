@@ -94,7 +94,7 @@ import numpy as np
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder, _aligned_contiguous, _reduce_uint64, checked_sparse_rows
-from shepherd.decoders import _clock, _matching_edges, _threads
+from shepherd.decoders import _clock, _matching_core, _matching_edges, _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -254,7 +254,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             # PyMatching wants syndromes of exactly its own length, which ends at the last
             # detector that has an edge. Detectors without edges can never be matched, so they
             # are left out.
-            self._num_nodes = self._matching.num_detectors
+            self._num_nodes = self._graph().num_detectors
             has_edge = np.zeros(self.num_detectors, dtype=bool)
             has_edge[self.edge_u] = True
             has_edge[self.edge_v[self.edge_v >= 0]] = True
@@ -276,7 +276,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._lift_rows = None, None
         # A graph supplied by a caller may have the same type but different weights.
         if not self._batch and "_matching" in self.__dict__:
-            self._original_matching = self._matching, getattr(self._matching, "_matching_graph", None)
+            self._original_matching = self._graph(), getattr(self._graph(), "_matching_graph", None)
         # The seconds of `_decode_batch` at which a call of a few shots next asks `_certifies`.
         self._few_due = 0.0
         # Seconds per shot of the last blocks decoded by `_decode_certified` and by
@@ -362,7 +362,43 @@ class CompiledMatchingDecoder(CompiledDecoder):
             matching.ensure_num_fault_ids(no if self.fast else max(no, _BATCH_MIN_FAULT_IDS))
         return matching
 
-    def _load_matching(self) -> pymatching.Matching:
+    def _graph(self):
+        """The graph used for decoding, with its Python interface only after it was requested."""
+        try:
+            return self.__dict__["_matching"]
+        except KeyError:
+            pass
+        return self._load_matching()
+
+    @property
+    def _matching(self):
+        """Explicit access always gives PyMatching's own object, over the same graph."""
+        if "_matching" not in self.__dict__ and "_num_nodes" not in self.__dict__:
+            raise AttributeError("_matching")
+        graph = self._graph()
+        if type(graph) is not _FirstMatching:
+            return graph
+        # The import can let another thread finish this promotion or replace the graph.
+        cls = _pymatching().Matching
+        made = cls.__new__(cls)
+        made._matching_graph = graph._matching_graph
+        public = graph.__dict__.setdefault("public", made)
+        if self.__dict__.get("_matching") is graph:
+            key = self.__dict__.get("_original_matching")
+            if key is not None and key[0] is graph:
+                self._original_matching = public, key[1]
+            self.__dict__["_matching"] = public
+        return public
+
+    @_matching.setter
+    def _matching(self, graph):
+        self.__dict__["_matching"] = graph
+
+    @_matching.deleter
+    def _matching(self):
+        del self.__dict__["_matching"]
+
+    def _load_matching(self):
         """
         The PyMatching graph of a decoder that `_load_native` left without one. Threads that need
         it at the same time may each make one, and all of them use the one that is kept.
@@ -374,8 +410,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             edges = object.__new__(CompiledMatchingDecoder)
             edges.__dict__.update(self.__dict__, edge_u=fixed[0], edge_v=fixed[1], edge_weight=fixed[2],
                                   dimension=fixed[3])
-        found = edges._native_columns()
-        made = _matching_graph(edges) if found is None else edges._columns_matching(found)
+        made = _first_matching(edges)
+        if made is None:
+            found = edges._native_columns()
+            made = _matching_graph(edges) if found is None else edges._columns_matching(found)
         graph = self.__dict__.setdefault("_matching", made)
         if graph is made and not self._batch:
             self._original_matching = graph, getattr(graph, "_matching_graph", None)
@@ -418,7 +456,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
     @property
     def _rows_graph(self):
         """What `MatchRows` calls `decode_batch` of for the shots it leaves: `_matching`, behind its guard if it has one."""
-        matching = self._matching
+        matching = self._graph()
         return _GuardedRows(self) if self._guard() else matching
 
     def _by_guard(self, fired: np.ndarray, graph) -> np.ndarray:
@@ -440,8 +478,6 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def __getattr__(self, name: str):
         # Only called for a missing attribute: the lift's arrays and a large decoder's graph
         # before their first use.
-        if name == "_matching" and "_num_nodes" in self.__dict__:
-            return self._load_matching()
         if name in _LIFT:
             # Not from the attributes, which `_certifies` may drop on another thread.
             return self._build_lift()[name]
@@ -538,6 +574,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         fixed = state.get("_fixed_edges")
         if fixed is not None:
             state.update(edge_u=fixed[0], edge_v=fixed[1], edge_weight=fixed[2], dimension=fixed[3])
+        if type(self) is CompiledMatchingDecoder and "_coef_u" in state and not self._batch:
+            # Once a lift has read caller-owned arrays it uses its own
+            # residues. Preserve the original spelling unless the caller
+            # has since changed what those arrays mean.
+            for name, lifted in (("edge_cu", "_coef_u"), ("edge_cv", "_coef_v"), ("edge_obs", "_obs")):
+                raw = np.asarray(state[name], dtype=np.int64)
+                values = state[lifted]
+                if raw.size != values.size or not np.array_equal(raw.reshape(values.shape) % state["dimension"], values):
+                    state[name] = values
         for k in _DERIVED:
             state.pop(k, None)
         if type(self) is CompiledMatchingDecoder:
@@ -561,11 +606,17 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return
         nd = self.num_detectors
         edge_u, edge_v, _, _ = self._lift_graph()
-        obs_rows = np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables)
+        # A lift and its recorded lines must name the same edges,
+        # including when the caller reused the arrays after decoding.
+        if type(self) is CompiledMatchingDecoder and "_coef_u" in self.__dict__ and not self._batch:
+            cu_rows, cv_rows, obs_rows = self._coef_u, self._coef_v, self._obs
+        else:
+            cu_rows, cv_rows = self.edge_cu, self.edge_cv
+            obs_rows = np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables)
         keys = [tuple(sorted([(u, cu)] + ([(v, cv)] if v >= 0 else [])
                              + [(nd + o, c) for o, c in enumerate(obs) if c]))
                 for u, cu, v, cv, obs in zip(*(np.asarray(a, dtype=np.int64).tolist() for a in (
-                    edge_u, self.edge_cu, edge_v, self.edge_cv)), obs_rows.tolist())]
+                    edge_u, cu_rows, edge_v, cv_rows)), obs_rows.tolist())]
         line, scale = edge_sources(dem, keys)
         # Threads may make the first call together. Each one that still sees the model reads the
         # same lines, `edge_line` is set after `edge_line_scale` (a reader that sees it sees both),
@@ -818,19 +869,28 @@ class CompiledMatchingDecoder(CompiledDecoder):
             # Before making the solver, a loaded graph can see many entirely empty batches.
             # With no key, the cached function only tests for zeros, on any graph.
             quiet = lift
-            if (quiet is None and type(self) is CompiledMatchingDecoder
-                    and self.__dict__.get("_lines_model") is not None and self.dimension > 2):
+            if (quiet is None and type(self) is CompiledMatchingDecoder and type(self.dimension) is int
+                    and 2 < self.dimension < 1 << 31 and type(self.matching_passes) is int and self.matching_passes > 0):
                 quiet = getattr(getattr(_sdim_native(), "LiftRows", None), "_quiet", None)
+                if quiet is not None and self.__dict__.get("_lines_model") is None:
+                    graph = self.__dict__.get("_matching")
+                    if (not self._original_graph(graph, getattr(graph, "_matching_graph", None))
+                            or self._guard() or not self._num_nodes or not self.num_observables):
+                        quiet = None
             if quiet is not None:
                 answer = quiet(detections, self.num_detectors, self.num_observables)
                 if answer is not None:
                     if lift is None:
                         self.__dict__.setdefault("_fixed_edges", (np.array(self.edge_u), np.array(self.edge_v),
                                                                   np.array(self.edge_weight), self.dimension))
+                        if self.__dict__.get("_lines_model") is None:
+                            # A caller can still own the arrays of a hand-built graph.
+                            # Validate and freeze its coefficients as an ordinary lift would.
+                            _ = self._adj_start
                         self._lift_rows = None, quiet
                     return answer
         # A short call with the same graphs as the last one needs no more checks (see `_row_lift`).
-        if (large or key is None or lift is None or key[0] is not self._matching
+        if (large or key is None or lift is None or key[0] is not self.__dict__.get("_matching")
                 or key[1] is not getattr(key[0], "_matching_graph", None)):
             # Before the first graph is loaded, try the answer that needs no PyMatching.
             if key is None and "_matching" not in self.__dict__ and self._can_start():
@@ -866,7 +926,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                             if bounded:
                                 self._row_lift(False)
                             else:
-                                _ = self._matching
+                                _ = self._graph()
             if not bounded:
                 return None
             lift = self._row_lift(large)
@@ -1017,7 +1077,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """The native solver with its graph. Large batches are for equal weights only."""
         key, lift = self._lift_rows
         if large and key is not None:
-            matching = self._matching
+            matching = self._graph()
             graph = getattr(matching, "_matching_graph", None)
             if key[0] is matching and key[1] is graph:
                 return lift if getattr(lift, "_uniform", False) else None
@@ -1036,7 +1096,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return lift if getattr(lift, "_uniform", False) else None
         # LiftRows holds a bound method. Either its owner or the outer
         # matching object can change while the other one stays in place.
-        matching = self._matching
+        matching = self._graph()
         graph = getattr(matching, "_matching_graph", None)
         if key is None or key[0] is not matching or key[1] is not graph:
             lift = None if self._guard() else _lift_rows(self)      # it calls PyMatching itself
@@ -1215,15 +1275,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
         if self._guard():
             return self._by_guard(np.unpackbits(packed, axis=1, count=self._num_nodes, bitorder="little"),
-                                  self._matching)
+                                  self._graph())
         try:
-            return self._matching.decode_batch(packed, bit_packed_shots=True)[:, :self.num_observables]
+            return self._graph().decode_batch(packed, bit_packed_shots=True)[:, :self.num_observables]
         except ValueError:
             # Odd parity in a component without a boundary predicts no shift.
             predictions = np.zeros((len(packed), self.num_observables), dtype=np.int64)
             for i, row in enumerate(packed):
                 try:
-                    result = self._matching.decode_batch(row[None, :], bit_packed_shots=True)
+                    result = self._graph().decode_batch(row[None, :], bit_packed_shots=True)
                     predictions[i] = result[0, :self.num_observables]
                 except ValueError:
                     pass
@@ -1392,16 +1452,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         no = self.num_observables
         if self._guard():
-            out[:] = self._by_guard(fired, self._matching)
+            out[:] = self._by_guard(fired, self._graph())
             return True
         try:
-            predictions = self._matching.decode_batch(fired)
+            predictions = self._graph().decode_batch(fired)
         except ValueError:
             if not self.fast:
                 return False
             for s in np.flatnonzero(fired.any(axis=1)).tolist():
                 try:
-                    out[s] = self._matching.decode(fired[s])[:no]
+                    out[s] = self._graph().decode(fired[s])[:no]
                 except ValueError:
                     pass
             return True
@@ -1648,7 +1708,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         again = few = 0
         if left and self._guard():
             rows = np.unpackbits(packed[:left].view(np.uint8), axis=1, count=n, bitorder="little")
-            predicted[rest[:left]] = self._by_guard(rows, self._matching)
+            predicted[rest[:left]] = self._by_guard(rows, self._graph())
             few, left = left, 0
         elif left and masks is None:
             if self._near is not None and left <= _RETRY_FRACTION * shots:
@@ -1675,7 +1735,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             redo = np.flatnonzero(~ok)
             again = redo.size
             if again:
-                predictions[redo] = self._matching.decode_batch(matched[redo], bit_packed_shots=True)[:, :no]
+                predictions[redo] = self._graph().decode_batch(matched[redo], bit_packed_shots=True)[:, :no]
             predicted[rest[:left]] = predictions[:, :no]
         self._certified[2] = max(again, few) / max(1, shots)
         out[:] = predicted
@@ -1753,10 +1813,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """Optional mask for unguarded predictions. Any row sent to PyMatching keeps every event."""
         if type(self) is not CompiledMatchingDecoder:
             return ()
-        matching = self._matching
+        matching = self._graph()
         graph = getattr(matching, "_matching_graph", None)
-        if (not self._original_graph(matching, graph) or type(matching) is not _pymatching().Matching
-                or type(graph) is not getattr(_cpp_pymatching(), "MatchingGraph", None)):
+        if not self._original_graph(matching, graph) or not _native_graph(matching, graph):
             return ()
         known = self.__dict__.get("_unread")
         if known is not None:
@@ -1807,7 +1866,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             KeyError: PyMatching matched a pair of nodes that no edge joins.
             ValueError: an edge coefficient has no inverse mod q (q is not prime).
         """
-        decode = _edges_call(self._matching)
+        decode = _edges_call(self._graph())
         q = self._lift_graph()[3]
         guard = self._guard()
         if guard:
@@ -2032,6 +2091,62 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     return [None, found, 0.0, stats, keep]
 
 
+# At 100,000 edges these calls take 69-74 ms on one core. At larger
+# sizes use the check-matrix loader, which makes all edges at once.
+_FIRST_GRAPH_EDGES = 100_000
+
+
+class _FirstMatching:
+    """Only the operations of Matching used inside this decoder, on its compiled graph."""
+
+    def __init__(self, module):
+        self._matching_graph = module.MatchingGraph()
+        self.graph_type = module.MatchingGraph
+
+    @property
+    def num_detectors(self):
+        return self._matching_graph.get_num_detectors()
+
+    def decode_batch(self, shots, *, bit_packed_shots=False, return_weights=False):
+        decoded = self._matching_graph.decode_batch(shots, bit_packed_shots=bit_packed_shots)
+        return decoded if return_weights else decoded[0]
+
+    def decode(self, row):
+        return self._matching_graph.decode(np.flatnonzero(row).astype(np.uint64))[0]
+
+
+def _native_graph(matching, graph):
+    if type(matching) is _FirstMatching:
+        return type(graph) is matching.graph_type
+    return type(matching) is _pymatching().Matching and type(graph) is getattr(_cpp_pymatching(), "MatchingGraph", None)
+
+
+def _first_matching(decoder, masks=False):
+    """A first graph that does not require the Python package or SciPy."""
+    if (_is_loaded() or type(decoder) is not CompiledMatchingDecoder
+            or not 0 < len(decoder.edge_u) <= _FIRST_GRAPH_EDGES):
+        return None
+    core = _matching_core.graph_module()
+    if core is None:
+        return None
+    graph_type = getattr(core, "MatchingGraph", None)
+    if not all(hasattr(graph_type, method) for method in (
+        "get_num_detectors", "add_edge", "add_boundary_edge", "set_min_num_observables", "decode_to_edges_array",
+        "decode_batch", "decode",
+    )):
+        return None
+    matching = _FirstMatching(core)
+    fault_ids = None
+    if decoder._batch:
+        obs = np.asarray(decoder.edge_obs, dtype=np.int64).reshape(len(decoder.edge_u), -1)
+        fault_ids = np.nonzero(obs % 2)
+    _add_edges(matching, decoder, fault_ids)
+    if decoder._batch:
+        no = decoder.num_observables
+        matching._matching_graph.set_min_num_observables(no if decoder.fast or masks else max(no, _BATCH_MIN_FAULT_IDS))
+    return matching
+
+
 def _masks_graph(decoder: CompiledMatchingDecoder) -> pymatching.Matching:
     """
     `_matching_graph(decoder, masks=True)`, from the matrices of sdim._native's `graph_columns`
@@ -2040,6 +2155,9 @@ def _masks_graph(decoder: CompiledMatchingDecoder) -> pymatching.Matching:
     `_matching_graph`. With the native module the certified tables so load no numba kernel:
     loading `_check_columns` takes some 60 ms of a process's first build.
     """
+    short = _first_matching(decoder, masks=True)
+    if short is not None:
+        return short
     found = decoder._native_columns()
     if found is None or found[0] != decoder._batch:
         return _matching_graph(decoder, masks=True)
@@ -2071,7 +2189,9 @@ def _matching_graph(decoder: CompiledMatchingDecoder, masks: bool = False) -> py
     numba by `_graph_from_columns` (some 17 us, the time of some 36 `add_edge` calls), else with
     numpy by `_graph_from_check_matrix` (about 20 us), and edge by edge otherwise.
     """
-    matching = None
+    matching = _first_matching(decoder, masks)
+    if matching is not None:
+        return matching
     if len(decoder.edge_u) >= _COLUMNS_MIN_EDGES:
         matching = _graph_from_columns(decoder, decoder._batch)
     if matching is None:
@@ -2099,6 +2219,12 @@ def _graph_edge_by_edge(decoder: CompiledMatchingDecoder, fault_ids) -> pymatchi
             fault id ids[i]. Most edges carry none and get None.
     """
     matching = _pymatching().Matching()
+    _add_edges(matching, decoder, fault_ids)
+    return matching
+
+
+def _add_edges(matching, decoder, fault_ids):
+    """The same edges, in the same order, with either Python interface."""
     obs_ids = [None] * len(decoder.edge_u)
     if fault_ids is not None:
         for k, o in zip(fault_ids[0].tolist(), fault_ids[1].tolist()):
@@ -2118,7 +2244,6 @@ def _graph_edge_by_edge(decoder: CompiledMatchingDecoder, fault_ids) -> pymatchi
             add_boundary_edge(u, none if f is None else f, w, -1.0, "disallow")
         else:
             add_edge(u, v, none if f is None else f, w, -1.0, "disallow")
-    return matching
 
 
 def _graph_from_check_matrix(decoder: CompiledMatchingDecoder, fault_ids) -> pymatching.Matching | None:
@@ -2360,7 +2485,7 @@ def _lift_rows(decoder: CompiledMatchingDecoder, *, direct=False):
         return None
     if direct and not hasattr(make, "_direct_only"):
         return None
-    graph = None if direct else decoder._matching
+    graph = None if direct else decoder._graph()
     decode = None if direct else _edges_call(graph)
     _, _, weight, dimension = decoder._lift_graph()
     made = make(decode, decoder._matchable, decoder.num_detectors, decoder.num_observables,
@@ -2374,8 +2499,7 @@ def _lift_rows(decoder: CompiledMatchingDecoder, *, direct=False):
     if (type(decoder) is CompiledMatchingDecoder and decoder.__dict__.get("_unread") is not None
             and hasattr(made, "_uniform_edges")
             and decoder._original_graph(graph, getattr(decode, "__self__", None))
-            and type(graph) is _pymatching().Matching
-            and type(getattr(decode, "__self__", None)) is getattr(_cpp_pymatching(), "MatchingGraph", None)
+            and _native_graph(graph, getattr(decode, "__self__", None))
             and type(getattr(decode, "__func__", decode)) is BuiltinFunctionType):
         made._uniform_edges(np.ascontiguousarray(weight))
     return made

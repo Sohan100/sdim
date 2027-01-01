@@ -24,6 +24,7 @@ can pass the limit, it takes the first step alone.
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -91,6 +92,33 @@ def _reach(n: int, u: np.ndarray, v: np.ndarray, size: np.ndarray, limit: int) -
     return int(reach), int(half), part.astype(np.int64), closed
 
 
+def _stays_near(n, u, v, weight, limit):
+    """The hop bound of match_stays_near, before importing SciPy.
+
+    A retained edge costs at most 2 * (2**24 - 1) units. Crossing at
+    most limit // 2**25 edges to the boundary is therefore safe.
+    Each pass advances exactly one hop from the previous frontier.
+    A disconnected component or an edge PyMatching might drop still
+    needs the full check.
+    """
+    if (not 0 < n <= 1 << 20 or u.ndim != 1 or not 0 < len(u) <= 100_000 or u.shape != v.shape
+            or u.shape != weight.shape or u.min() < 0 or v.min() < -1 or u.max() >= n or v.max() >= n
+            or not (np.abs(np.asarray(weight, dtype=np.float64)) <= _LONGEST).all()):
+        return False
+    # Bare nodes have no event to match. Store the boundary in slot -1.
+    seen = np.ones(n + 1, dtype=bool)
+    seen[u] = seen[v] = False
+    seen[-1] = True
+    for _ in range(limit >> 25):
+        crossing = seen[u] != seen[v]
+        if not crossing.any():
+            return False
+        seen[u[crossing]] = seen[v[crossing]] = True
+        if seen.all():
+            return True
+    return False
+
+
 def guard(n: int, u: np.ndarray, v: np.ndarray, weight: np.ndarray):
     """
     The `Guard` of a PyMatching graph, or None when every shot stays below the limit.
@@ -104,6 +132,8 @@ def guard(n: int, u: np.ndarray, v: np.ndarray, weight: np.ndarray):
         return None
     from shepherd.decoders.pymatching_binarized_qudit_syndromes import _sdim_native
     near = getattr(_sdim_native(), "match_stays_near", None)
+    if near is None and "scipy.sparse.csgraph" not in sys.modules:
+        near = _stays_near
     if near is not None and near(n, np.ascontiguousarray(u, dtype=np.int64), np.ascontiguousarray(v, dtype=np.int64),
                                  np.ascontiguousarray(weight, dtype=np.float64), LIMIT):
         return None

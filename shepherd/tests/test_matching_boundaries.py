@@ -1,4 +1,6 @@
 """Equal-weight boundary matches must leave two-edge ties to PyMatching."""
+import pickle
+
 import numpy as np
 import pytest
 
@@ -201,6 +203,25 @@ def test_loaded_empty_prefix_then_an_event(q):
     np.testing.assert_array_equal(decoder.decode_shots(rows[::-1]), expected[::-1])
 
 
+@pytest.mark.parametrize("q", [3, 65537, 2147483647])
+def test_loaded_first_event_keeps_lift_on_pickle(q):
+    build = _uniform_model(q)
+    reference, decoder = build(), build()
+    _ = decoder._matching
+    edge = np.flatnonzero((reference.edge_v < 0) & reference.edge_obs.any(axis=1))[0]
+    rows = np.zeros((64, reference.num_detectors), np.int64)
+    rows[0, reference.edge_u[edge]] = reference.edge_cu[edge]
+    want = reference.decode_shots_with_lines(rows)
+    assert want[0].any()
+    np.testing.assert_array_equal(decoder.decode_shots(rows), want[0])
+    decoder.edge_obs[:] = 0
+    decoder.edge_cu[:] = 0
+    decoder.edge_cv[:] = 0
+    for restored in (pickle.loads(pickle.dumps(decoder)), decoder):
+        for got, expected in zip(restored.decode_shots_with_lines(rows), want):
+            np.testing.assert_array_equal(got, expected)
+
+
 def test_empty_lift_limits():
     quiet = getattr(matching._sdim_native().LiftRows, "_quiet", None)
     if quiet is None:
@@ -264,6 +285,10 @@ def test_quiet_call_fixes_the_boundary_ends(q, monkeypatch):
     decoder._load_matching()
     np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
     np.testing.assert_array_equal(decoder._decode_blocks(rows), expected)
+    assert "_coef_u" in vars(decoder)
+    decoder.edge_obs[:] = 0
+    decoder.edge_cu[:] = 0
+    decoder.edge_cv[:] = 0
     for got, want in zip(decoder.decode_shots_with_lines(rows), reference.decode_shots_with_lines(rows)):
         np.testing.assert_array_equal(got, want)
 
@@ -278,7 +303,6 @@ def test_quiet_call_fixes_the_boundary_ends(q, monkeypatch):
             decoder.decode_shots(rows)
     assert "_matching" not in vars(decoder)
     np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
-    import pickle
 
     for recovered in (decoder, pickle.loads(pickle.dumps(decoder))):
         for got, want in zip(recovered.decode_shots_with_lines(rows), reference.decode_shots_with_lines(rows)):
@@ -371,3 +395,31 @@ def test_second_pass_can_still_require_the_graph(q):
     assert active
     np.testing.assert_array_equal(answer, _chain(q)._decode_blocks(rows))
     assert solver(rows, 2) is None
+
+
+@pytest.mark.parametrize("q", [3, 6, 65536, 2147483646, 2147483647])
+def test_hand_built_quiet_prefix_keeps_the_lift(q):
+    if not hasattr(matching._sdim_native().LiftRows, "_quiet"):
+        pytest.skip("requires the quiet batch check")
+    decoder = _chain(q)
+    _ = decoder._matching
+    rows = np.zeros((64, 4), dtype=np.uint32)
+    assert not decoder.decode_shots(rows).any()
+    assert decoder._lift_rows[0] is None
+    assert not np.shares_memory(decoder.edge_u, decoder._edge_u)
+    assert not np.shares_memory(decoder.edge_v, decoder._edge_v)
+    decoder.edge_u[[0, 3]] = decoder.edge_u[[3, 0]]
+    decoder.edge_v[[1, 2]] = decoder.edge_v[[2, 1]]
+    decoder.edge_obs[:] = 0
+    decoder.edge_cu[:] = 0
+    decoder.edge_cv[:] = 0
+    rows[0, 0] = q - 1
+    expected = _chain(q)._decode_blocks(rows)
+    assert expected.any()
+    restored = pickle.loads(pickle.dumps(decoder))
+    for field in ("edge_cu", "edge_cv", "edge_obs"):
+        np.testing.assert_array_equal(getattr(restored, field), getattr(_chain(q), field))
+    np.testing.assert_array_equal(restored.decode_shots(rows), expected)
+    np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
+    decoder._forget_graphs()
+    np.testing.assert_array_equal(decoder.decode_shots(rows), expected)

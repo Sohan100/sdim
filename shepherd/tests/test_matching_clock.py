@@ -224,8 +224,10 @@ def test_the_quick_check_clears_no_graph_with_a_guard(monkeypatch):
     for made in graphs:
         args = made.num_detectors, made.edge_u, made.edge_v, made.edge_weight
         quick = near(*args, _clock.LIMIT)
+        assert _clock._stays_near(*args, _clock.LIMIT) == quick
         with monkeypatch.context() as without:
             without.setattr(matching, "_sdim_native", lambda: None)
+            without.setattr(_clock, "_stays_near", lambda *a: False)
             exact = _clock.guard(*args) is None
         assert exact or not quick
         assert (_clock.guard(*args) is None) == exact
@@ -485,3 +487,22 @@ def test_the_kernel_predicts_no_shot_past_the_limit():
             assert np.all(kinds[solved] == _clock.RETURNS)
             seen.add((len(solved) > 0, bool((kinds == _clock.PAST).any())))
     assert (True, True) in seen
+
+
+@pytest.mark.parametrize("hops", [1, 2, 31, 63, 64, 65, 66])
+def test_hop_bound_before_scipy(hops):
+    u = np.arange(hops, dtype=np.int64)
+    v = u - 1
+    weight = np.ones(hops)
+    # Reversed edge order and bare nodes must not change the distance.
+    checks = [_clock._stays_near]
+    native = getattr(matching._sdim_native(), "match_stays_near", None)
+    if native is not None:
+        checks.append(native)
+    for check in checks:
+        for order in (slice(None), slice(None, None, -1)):
+            assert check(hops + 3, u[order].copy(), v[order].copy(), weight, _clock.LIMIT) == (hops <= 64)
+        assert not check(hops, u, v, weight, (hops << 25) - 1)
+        assert check(hops, u, v, weight, hops << 25)
+        assert not check(hops, u, v, weight * (2 ** 24), _clock.LIMIT)
+        assert not check(hops + 2, np.r_[u, hops], np.r_[v, hops + 1], np.r_[weight, 1.], _clock.LIMIT)
