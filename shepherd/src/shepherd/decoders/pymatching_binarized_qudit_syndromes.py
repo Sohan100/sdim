@@ -364,7 +364,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def _forget_graphs(self) -> None:
         """Drops PyMatching's graphs. The next call that needs one makes it again."""
         self.__dict__.pop("_matching", None)
-        self._near = self._few = self._clock = self._shots_tables = None
+        self._near = self._few = self._clock = self._shots_tables = self._local = None
         if type(self) is CompiledMatchingDecoder:
             self._unread = None
         self._lift_rows = None, None
@@ -686,7 +686,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 return None
             self._packed = made = _few_rows(self, tables), True
         packed, local = made        # another thread may drop `_packed`
-        if packed is None or not local or self._local.weights <= 2:
+        tables = self._local       # a concurrent recovery can drop it
+        if packed is None or not local or tables is None or tables.weights <= 2:
             return None
         parts = []
         step = max(1, _BLOCK_ENTRIES // detections.shape[1])

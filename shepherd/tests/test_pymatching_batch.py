@@ -187,6 +187,7 @@ def test_low_memory_recovery_does_not_rebuild_optional_tables(monkeypatch):
     expected = reference_decode(compiled, rows, PASSES)[0][PASSES - 1]
     assert compiled._batch
     compiled._shots_tables = (object(), object())
+    compiled._local = object()
 
     def no_memory(*args):
         raise MemoryError
@@ -196,6 +197,7 @@ def test_low_memory_recovery_does_not_rebuild_optional_tables(monkeypatch):
         with pytest.raises(MemoryError):
             compiled.decode_shots(rows)
     assert compiled._shots_tables is None
+    assert compiled._local is None
 
     def unexpected(*args, **kwargs):
         pytest.fail("optional table construction during memory recovery")
