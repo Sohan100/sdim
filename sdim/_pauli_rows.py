@@ -70,9 +70,11 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
 def _run_parts(module, run, arrays, inverse, start, count, tile, threads):
     """`run_tiles` on at most this many threads, for arrays = x, z, phase and letters or None."""
     given = [array for array in arrays if array is not None]
-    if threads > 1 and not all(a.flags.aligned for a in given) and all(a.flags.writeable for a in given):
+    if (threads > 1 and not all(a.flags.aligned for a in given)
+            and all(a.flags.writeable and a.flags.c_contiguous for a in given)):
         # The extension copies all of an array that isn't aligned, and back, at each call. Threads that share the array
         # would then undo the work of each other, so they get one aligned copy.
+        # Arrays that it refuses go to it as they are.
         copies = [None if array is None else array.copy() for array in arrays]
         try:
             _run_parts(module, run, copies, inverse, start, count, tile, threads)

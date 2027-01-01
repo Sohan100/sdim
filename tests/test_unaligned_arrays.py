@@ -119,11 +119,13 @@ def test_threads_that_fill_the_letters_of_generators(q, by):
 
 @needs_native
 @pytest.mark.parametrize("threads", [1, 4])
-def test_letters_that_are_read_only_leave_the_strings(threads):
+def test_letters_that_are_read_only_or_strided_leave_the_strings(threads):
     run, count = PauliRun(layered(5, 3)), 3000
     arrays = [shifted(np.ones((count, 5), _state_type(3)), 1) for _ in "xz"] + [shifted(np.zeros(count, np.int64), 1)]
-    with pytest.raises(TypeError):
-        run_rows(run, *arrays, threads=threads, letters=shifted(np.zeros(count, np.int64), 1, writeable=False))
+    zeros = np.zeros(2 * count, np.int64)
+    for letters in (shifted(zeros[:count], 1, writeable=False), shifted(zeros, 1)[::2]):
+        with pytest.raises(TypeError):
+            run_rows(run, *arrays, threads=threads, letters=letters)
     assert (arrays[0] == 1).all() and (arrays[1] == 1).all() and (arrays[2] == 0).all()
 
 
