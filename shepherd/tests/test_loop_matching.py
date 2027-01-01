@@ -409,3 +409,124 @@ OBSERVABLE_INCLUDE(0) rec[-1]"""
     for model in (compiled, pickle.loads(saved)):
         for a, b in zip(model.decode_shots_with_lines(rows), expected, strict=True):
             np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("q", (3, 65537, 2147483647))
+def test_one_longer_region(q, monkeypatch):
+    """One long region, unmodified ends, and an eventual shot needing the whole graph."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    decoder = Decoder.create("pymatching")
+
+    def build(k):
+        return decoder.compile_decoder_for_dem(equal_weights("repetition", 5, q, k))
+
+    short = _folded._LoopMatching(build, 1600, 12, 96, as_whole=True)
+    full = build(short.passes)
+    rows = np.zeros((8, full.num_detectors), dtype=np.int64)
+    s = short.period.detectors
+    pattern = np.arange(0, 142 * s, max(1, short._radius - 1))
+    for i, left in enumerate((0, 1, 440 * s, rows.shape[1] - 142 * s)):
+        rows[i, left + pattern] = np.arange(pattern.size) % (q - 1) + 1
+        rows[i + 4, left + pattern] = q - rows[i, left + pattern]
+    expected = full.decode_shots(rows)
+    before = len(pickle.dumps(short))
+
+    def interrupted(k):
+        assert short._levels[0].passes < k <= short.passes // 3
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(short, "_compiled", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            short.decode_shots(rows)
+    assert short._whole is None and len(short._levels) == 1
+
+    # Build the extra window both on a cold graph and from independent threads.
+    with monkeypatch.context() as patch:
+        patch.setattr(_folded.matching, "_is_loaded", lambda: False)
+        with ThreadPoolExecutor(3) as pool:
+            parts = list(pool.map(short.decode_shots, np.array_split(rows, 3)))
+    np.testing.assert_array_equal(np.concatenate(parts), expected)
+    assert short._whole is None and len(short._levels) == 2
+    assert short._levels[1].passes <= short.passes // 3
+    assert len(pickle.dumps(short)) <= before + 64
+    saved = pickle.loads(pickle.dumps(short))
+    assert saved._whole is None and len(saved._levels) == 1
+    for dec in (short, saved):
+        np.testing.assert_array_equal(dec.decode_shots(rows[::-1]), expected[::-1])
+        assert dec._whole is None and len(dec._levels) == 2
+        ptr, det, val = sdim_native().fired_detectors(rows, q)
+        np.testing.assert_array_equal(dec.decode_shots_sparse(ptr, det, val), expected)
+        assert len(dec._levels) == 2
+    long = np.zeros_like(rows[:1])
+    long[:, ::short._radius] = 1
+    np.testing.assert_array_equal(short.decode_shots(long), full.decode_shots(long))
+    assert len(short._levels) == 1 and short._whole is not None
+    for got, want in zip(saved.decode_shots_with_lines(rows), full.decode_shots_with_lines(rows), strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert len(saved._levels) == 1 and saved._whole is not None
+
+    # When the source lines have no single period, naming takes the supplied full
+    # graph instead of expanding the short one. Release the extra window there too.
+    def flat():
+        assert len(other._levels) == 1
+        return full
+
+    other = _folded._LoopMatching(build, 1600, 12, 96, as_whole=True, flat=flat)
+    np.testing.assert_array_equal(other.decode_shots(rows), expected)
+    assert len(other._levels) == 2
+    other._find_lines()
+    other._lines = False
+    for got, want in zip(other.decode_shots_with_lines(rows), full.decode_shots_with_lines(rows), strict=True):
+        np.testing.assert_array_equal(got, want)
+    assert len(other._levels) == 1 and other._whole is full
+
+
+def test_one_more_pass_at_the_tail():
+    """Reaching the true tail on the last affordable pass needs no padding on the right."""
+    decoder = Decoder.create("pymatching")
+
+    def build(k):
+        return decoder.compile_decoder_for_dem(equal_weights("repetition", 5, 3, k))
+
+    short = _folded._LoopMatching(build, 1200, 12, 96, as_whole=True)
+    level = short._levels[0]
+    budget = (level.passes + 1) * short.period.edges * _folded._BYTES_PER_EDGE
+    first = level.lo + (short.passes - level.passes - 1) * short.period.detectors + short._radius
+    row = np.zeros((1, short.num_detectors), dtype=np.int64)
+    row[0, first::short._radius] = 1
+    row[0, -1] = 2
+    short._most_memory = budget - 1
+    with pytest.raises(_folded.TooLong):
+        short.decode_shots(row)
+    assert short._whole is None and len(short._levels) == 1
+    short._most_memory = budget
+    np.testing.assert_array_equal(short.decode_shots(row), build(short.passes).decode_shots(row))
+    assert short._whole is None and short._levels[1].passes == level.passes + 1
+
+
+def test_first_edges_in_the_larger_window(monkeypatch):
+    """Nearby pairs all have one forced edge. The bounds of their window can be reused."""
+    decoder = Decoder.create("pymatching")
+
+    def build(k):
+        return decoder.compile_decoder_for_dem(equal_weights("repetition", 5, 3, k))
+
+    short = _folded._LoopMatching(build, 1200, 12, 96, as_whole=True)
+    full = build(short.passes)
+    s = short.period.detectors
+    inner = (full.edge_v >= 0) & (np.abs(full.edge_u - full.edge_v) == 1)
+    k = np.flatnonzero(inner & (full.edge_u // s == 100))[0]
+    offset = np.arange(0, 143, 4) * s
+    row = np.zeros((1, full.num_detectors), dtype=np.int64)
+    row[0, full.edge_u[k] + offset] = full.edge_cu[k]
+    row[0, full.edge_v[k] + offset] = full.edge_cv[k]
+    expected = full.decode_shots(row)
+    monkeypatch.setattr(_folded.matching, "_is_loaded", lambda: False)
+    np.testing.assert_array_equal(short.decode_shots(row), expected)
+    longer = short._levels[1].compiled
+    bounds = longer._first_bounds[0]
+    assert bounds is not None
+    np.testing.assert_array_equal(short.decode_shots(row), expected)
+    assert longer._first_bounds[0] is bounds and "_matching" not in vars(longer)

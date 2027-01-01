@@ -1040,12 +1040,16 @@ class FoldedMatching(_Folded):
         # of the full search. Sorting the edges of each shot can change that order.
         self._find_lines()
         if self._flat is not None and (self._lines is None or self._lines is False):
+            if self._keeps_lifts:
+                self._levels = self._levels[:1]
             compiled = self._flat()
             compiled._find_edge_lines()
             if compiled.edge_line is not None:
                 self._lines = (np.asarray(compiled.edge_line, dtype=np.int64),
                                np.asarray(compiled.edge_line_scale, dtype=np.int64), None)
                 self._whole = compiled
+                if self._keeps_lifts:     # another caller may have built a larger window in the meantime
+                    self._levels = self._levels[:1]
             return compiled.decode_shots_with_lines(detections)
         if not self.num_observables and self._lines is not None:
             # The full decoder peels no edges in this case, even for nonempty rows.
@@ -1423,6 +1427,50 @@ class _LoopMatching(FoldedMatching):
         # A switch here would write out the sampler too.
         return False
 
+    def _place_regions(self, first, last):
+        """A short graph and the number of passes to move each region, or None for the whole graph."""
+        levels = self._levels
+        level = levels[-1]
+        s = self.period.detectors
+        while True:
+            further = self.passes - level.passes
+            move = np.clip((first - self._radius - level.lo) // s, 0, further)
+            stop = last - move * s + self._radius
+            if ((stop < level.hi) | (move == further)).all():
+                return level, move
+            if level is not levels[0]:
+                return None
+            # Each extra pass moves the upper end by s or brings the true tail into
+            # view. Leave room for later shots, but build at most one larger window.
+            extra = np.minimum((stop - level.hi) // s + 1, further - move)
+            needed = level.passes + int(extra.max())
+            passes = min(2 * needed, 8 * level.passes, self.passes // 3)
+            if passes < needed:
+                return None
+            try:
+                self._afford(passes)
+            except TooLong:
+                passes = needed
+            try:
+                if passes == needed:
+                    self._afford(passes)
+                level = self._level(self._compiled(passes), passes)
+            except (NotFolded, TooLong):
+                return None
+            if self._levels is levels and self._whole is None:
+                self._levels = [*levels, level]
+                if self._whole is not None:          # a full graph was published at the same time
+                    self._levels = levels
+
+    def _whole_graph(self):
+        # Release our larger window before allocating the whole graph. A reader that
+        # is using it keeps its own reference. Pickles only keep the first graph.
+        if self._whole is None:
+            self._levels = self._levels[:1]
+            super()._whole_graph()
+            self._levels = self._levels[:1]
+        return self._whole
+
     def _decode(self, ptr, det, val, record: list | None = None) -> tuple:
         shots = ptr.size - 1
         self._shots += shots
@@ -1433,21 +1481,23 @@ class _LoopMatching(FoldedMatching):
         if record is not None:
             return self._decode_whole(np.arange(shots), ptr, det, val, record), counts
         if self._whole is None and det.size < 1 << 31:
-            level = self._levels[0]
-            s = self.period.detectors
-            further = self.passes - level.passes
             # Split only between disjoint reaches, including those of every later lifting pass.
             # Keep each region's detector order. In a tie even the order of edges of one tree matters.
             cut = np.empty(det.size + 1, dtype=bool)
             np.greater(np.diff(det), 2 * self._radius, out=cut[1:-1])
             cut[ptr] = True
             at = np.flatnonzero(cut).astype(np.int64, copy=False)
-            move = np.clip((det[at[:-1]] - self._radius - level.lo) // s, 0, further)
-            stop = det[at[1:] - 1] - move * s + self._radius
-            if ((stop < level.hi) | (move == further)).all():
+            placed = self._place_regions(det[at[:-1]], det[at[1:] - 1])
+            if placed is not None:
+                level, move = placed
                 row = np.searchsorted(ptr, at[:-1], side="right") - 1
-                here = det - np.repeat(move * s, np.diff(at))
-                found = None if matching._is_loaded() else self._first_lift(at, here, val)
+                here = det - np.repeat(move * self.period.detectors, np.diff(at))
+                if level is self._levels[0]:
+                    found = None if matching._is_loaded() else self._first_lift(at, here, val)
+                elif "_matching" not in level.compiled.__dict__ and level.compiled._can_start():
+                    found = level.compiled._first_edges(at, here, val)
+                else:
+                    found = None
                 if found is None:
                     found = level.compiled._lift_sparse(at, here, val)
                 np.add.at(out, row, found)

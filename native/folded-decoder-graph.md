@@ -614,8 +614,16 @@ that PyMatching can see at the edge of a search.
 
 Only a gap wider than twice this distance separates two regions. Each region moves by a whole number of
 passes into the part of the short graph with the same edges, keeping detector order and either end of the
-circuit when needed. We add the predictions of the regions of each shot mod q. If a single region does
-not fit, that piece and subsequent calls on the same decoder use the whole graph, still with the loop sampler.
+circuit when needed. We add the predictions of the regions of each shot mod q.
+
+When a region first outgrows the short graph, the decoder tries one larger graph. Each extra pass adds
+one period of detectors at the right or brings the real end of the circuit into view. Take the smaller
+number of extra passes for each region, then the largest of those counts for the batch. Allow up to twice
+the required length for later shots, capped at eight times the initial length and a third of the whole
+graph. If memory is tight, try just the required length. Check the placement again on the actual graph.
+
+If any region still falls outside, that piece and later calls use the whole graph with the same loop
+sampler. The decoder drops the extra graph when it switches. A pickle keeps only the initial graph.
 
 Before loading PyMatching we can sometimes prove the first pass already solves the row. Try disjoint edges
 between events that are each other's only adjacent event, and edges to the boundary for single events at least
@@ -625,7 +633,7 @@ and another event costs at least 4L, and a path from a paired event to the bound
 cost exceeds the shares of its ends. A longer route for one chosen edge costs at least 2L too. We take the
 prediction only when the powers agree at both ends of every pair and leave no residual.
 
-We checked 1,560,000 shots of distance 9 repetition and distance 5 surface codes at 2,048 rounds, q = 3, 101
+Before adding the larger window we checked 1,560,000 shots of distance 9 repetition and distance 5 surface codes at 2,048 rounds, q = 3, 101
 and 2147483647. The predictions agreed shot for shot with those of the whole graph on the same events.
 The short graph handled 1,150,432 of them. The tests in `shepherd/tests/test_loop_matching.py` also put
 equal-cost alternatives on either side of a gap, at the cutoff and one detector beyond it.
