@@ -736,14 +736,19 @@ class CompiledMatchingDecoder(CompiledDecoder):
         equal-weight solver may take larger, sparse batches too. It returns
         None when the general way must decode them.
         """
-        matching, lift = self._lift_rows
-        if len(detections) > _LIFT_SHOTS:
-            if lift is None or matching is not self._matching or not getattr(lift, "_uniform", False):
+        key, lift = self._lift_rows
+        large = len(detections) > _LIFT_SHOTS
+        if large and (lift is None or not getattr(lift, "_uniform", False)):
+            return None
+        # LiftRows holds a bound method. Either its owner or the outer
+        # matching object can change while the other one stays in place.
+        matching = self._matching
+        graph = getattr(matching, "_matching_graph", None)
+        if key is None or key[0] is not matching or key[1] is not graph:
+            if large:
                 return None
-            return lift(detections, self.matching_passes)
-        if matching is not self._matching:
             lift = None if self._guard() else _lift_rows(self)      # it calls PyMatching itself
-            self._lift_rows = self._matching, lift
+            self._lift_rows = (matching, graph), lift
         return None if lift is None else lift(detections, self.matching_passes)
 
     # The native dense sampler is faster than sample_sparse on the matching
@@ -1434,6 +1439,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def _lift_unread(self) -> tuple:
         """Optional mask for unguarded predictions. Any row sent to PyMatching keeps every event."""
         if type(self) is not CompiledMatchingDecoder:
+            return ()
+        matching = self._matching
+        graph = getattr(matching, "_matching_graph", None)
+        if (type(matching) is not _pymatching().Matching
+                or type(graph) is not getattr(_cpp_pymatching(), "MatchingGraph", None)):
             return ()
         known = self.__dict__.get("_unread")
         if known is not None:

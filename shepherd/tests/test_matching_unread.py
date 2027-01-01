@@ -187,6 +187,39 @@ def test_uniform_lift_does_not_bypass_a_replaced_graph(monkeypatch):
             decoder.decode_shots(data)
 
 
+@pytest.mark.skipif(not hasattr(matching._sdim_native(), "LiftRows"), reason="needs native lifted matching")
+@pytest.mark.parametrize("shots", [1, 65])
+def test_replaced_graph_sees_unread_events_after_warming(monkeypatch, shots):
+    # A boundary on each component. Only the second component is read.
+    ones = np.ones(2, np.int64)
+    decoder = matching.CompiledMatchingDecoder(
+        dimension=3, num_detectors=2, num_observables=1,
+        edge_u=np.arange(2, dtype=np.int64), edge_v=-ones,
+        edge_cu=ones, edge_cv=np.zeros_like(ones), edge_weight=np.ones(2),
+        edge_obs=np.array([[0], [1]], np.int64))
+    graph = decoder._matching
+    if not hasattr(graph, "_matching_graph"):
+        pytest.skip("PyMatching uses its public method")
+
+    class Wrapped:
+        def decode_to_edges_array(self, events):
+            assert events.tolist() == [0]
+            raise KeyboardInterrupt
+
+    data = np.array([[1, 0]], np.int64)
+    assert not decoder.decode_shots(data).any()
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_matching_graph", Wrapped())
+        with pytest.raises(KeyboardInterrupt):
+            if shots == 1:
+                decoder.decode_shots(data)
+            else:
+                offsets = np.ones(shots + 1, np.int64)
+                offsets[0] = 0
+                decoder.decode_shots_sparse(offsets, np.array([0], np.int64), np.array([1], np.int64))
+    assert not decoder.decode_shots(data).any()
+
+
 @pytest.mark.skipif(not hasattr(getattr(matching._sdim_native(), "LiftRows", None), "_uniform_edges"),
                     reason="needs native equal-weight matching")
 def test_uniform_pairs_only_take_unique_short_matchings():
