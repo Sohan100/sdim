@@ -1387,23 +1387,24 @@ void scan(const V* rows, int64_t shots, int64_t nd, int64_t q, Sparse& out, bool
             }
             out.det.resize(at);
             out.val.resize(at);
+        } else if constexpr (sizeof(V) > 1) {
+            // Reuse the few-shot reader for wide entries. It scans whole
+            // 64-byte groups and handles the tail in 64-bit words.
+            sdim_native::nonzero_residues(row, false, nd, q, [&](int64_t t, int64_t value) {
+                out.det.push_back(t);
+                out.val.push_back(value);
+            });
         } else {
             for (int64_t start = 0; start < nd; start += kChunk) {
                 int64_t count = std::min(kChunk, nd - start);
                 uint64_t mask = 0;
-                if constexpr (sizeof(V) == 1) {
-                    static constexpr uint8_t zero[64]{};
-                    if (count == kChunk) {
-                        if (std::memcmp(row + start, zero, sizeof(zero)) == 0) continue;
-                        mask = sdim_native::nonzero_mask(row + start);
-                        if (mask == ~uint64_t{0}) mask = 0;
-                    } else if (std::memcmp(row + start, zero, static_cast<std::size_t>(count)) == 0) {
-                        continue;
-                    }
-                } else if (count == kChunk) {
-                    V any = 0;
-                    for (int64_t k = 0; k < kChunk; ++k) any = static_cast<V>(any | row[start + k]);
-                    if (any == 0) continue;
+                static constexpr uint8_t zero[64]{};
+                if (count == kChunk) {
+                    if (std::memcmp(row + start, zero, sizeof(zero)) == 0) continue;
+                    mask = sdim_native::nonzero_mask(row + start);
+                    if (mask == ~uint64_t{0}) mask = 0;
+                } else if (std::memcmp(row + start, zero, static_cast<std::size_t>(count)) == 0) {
+                    continue;
                 }
                 // One emission loop for full and partial blocks. A sparse byte
                 // mask jumps directly to each nonzero entry, in ascending order.
