@@ -1,4 +1,4 @@
-"""The first `sample_measurements(1)` of a program, which takes its row from one shot and not from a plan."""
+"""The first `sample_measurements(1)` of a program, which takes its row from a shot or from the relations, before there is a plan."""
 import copy
 import pickle
 import random
@@ -58,6 +58,21 @@ def chain_code(q: int, checks: int, rounds: int, fresh: bool = False) -> Circuit
     return circuit
 
 
+def layered_code(q: int, checks: int, gates: int, rounds: int) -> Circuit:
+    """Checks on so many neighbours of a line, in layers of gates as the circuits of codes have them."""
+    circuit = Circuit(2 * checks + gates, q)
+    for _ in range(rounds):
+        circuit.add_gate("RESET", list(range(checks)))
+        for a in range(checks, 2 * checks + gates):
+            circuit.add_gate("N1", a, prob=0.02, noise_channel="d")
+        for k in range(gates):
+            for i in range(checks):
+                circuit.add_gate("CNOT_INV" if k % 2 else "CNOT", checks + i + k, i)
+        circuit.add_gate("M", list(range(checks)))
+    circuit.add_gate("M", list(range(checks, 2 * checks + gates)))
+    return circuit
+
+
 def gauge_code(q: int, checks: int, rounds: int) -> Circuit:
     """Checks of two kinds in turn that don't commute, so that they are random in every round."""
     circuit = Circuit(2 * checks, q)
@@ -78,8 +93,17 @@ def gauge_code(q: int, checks: int, rounds: int) -> Circuit:
 
 
 def ways(monkeypatch) -> list:
-    """Notes for each later `shot_row` whether it gave a row, or "seed" if it stopped."""
-    native, found = _backend._native(), []
+    """Notes for each later first call where its row came from: "shot" for the tableau, "search" for the relations or "plan"."""
+    from sdim import _measurement_records as records
+
+    found, own = [], records.first_row
+
+    def first_row(*args):
+        row = own(*args)
+        found.append("plan" if row is None else "search")
+        return row
+
+    native = _backend._native()
 
     class Seen:
         def __getattr__(self, name):
@@ -88,20 +112,21 @@ def ways(monkeypatch) -> list:
         @staticmethod
         def shot_row(*args):
             row = native.shot_row(*args)
-            found.append("seed" if type(row) is int else row is not None)
+            if row is not None:
+                found.append("shot")
             return row
 
-    seen = Seen()
-    own = _object_shot._backend
+    backend = _object_shot._backend
 
     class Backend:
         def __getattr__(self, name):
-            return getattr(own, name)
+            return getattr(backend, name)
 
         @staticmethod
         def _native():
-            return seen
+            return Seen()
 
+    monkeypatch.setattr(records, "first_row", first_row)
     monkeypatch.setattr(_object_shot, "_backend", Backend())
     return found
 
@@ -140,7 +165,8 @@ def test_the_row_is_that_of_the_plan(q, reset_columns, monkeypatch):
         types = [{}, {"dtype": "auto"}, {"dtype": np.uint32}] + [{"bit_packed": True}, {"dtype": np.uint8}] * (q == 2)
         for options in types:
             same(*both_ways(make, seed, _reset_columns=reset_columns, **options))
-    assert used.count(True) > len(used) // 4      # large rates are left to a plan
+    assert "search" in used and used.count("plan") < len(used) * 3 // 4       # large rates are left to a plan
+    assert ("shot" in used) == (q == 2 and not reset_columns)
 
 
 TEXTS = ("R 0 1\nH 0\nCX 0 1\nM 0 1\nR 1", "M 0\nR 0", "R 0 1 2", "H 0\nX_ERROR(0.5) 0", "MR 0 1\nH 0\nMR 0\nDEPOLARIZE1(0.3) 0\nM 0 1",
@@ -170,63 +196,91 @@ def test_texts(text, reset_columns):
     same(outcome(False), wanted)
 
 
-@pytest.mark.parametrize("q", [2, 3, LARGE])
-def test_codes_take_one_shot_and_long_dense_circuits_a_plan(q, monkeypatch):
-    used = ways(monkeypatch)
-    for make, asked in ((partial(chain_code, q, 8, 90), [True]), (partial(chain_code, q, 8, 90, True), [True]),
-                        (partial(random_circuit, q, 20, 3000, 1, 0.0), [False]), (partial(chain_code, q, 40, 200), [])):
-        del used[:]
-        same(*both_ways(make, 3, _reset_columns=False))
-        assert used == asked
-
-
 @pytest.mark.parametrize("reset_columns", [True, False])
 @pytest.mark.parametrize("q", [2, 3, LARGE])
-def test_a_shot_with_many_random_outcomes_stops(q, reset_columns, monkeypatch):
-    """The plan then gives the row for the same draw, and the whole shot does if there is no plan."""
+def test_small_codes_on_qubits_take_a_shot_and_others_a_search(q, reset_columns, monkeypatch):
+    """A search leaves its relations to the next call, which makes the plan from them in the layout that it asks for."""
     from sdim import _measurement_records as records
 
-    used, make = ways(monkeypatch), partial(gauge_code, q, 20, 8)
-    for options in [{}, {"dtype": "auto"}, {"dtype": np.uint32}] + [{"bit_packed": True}] * (q == 2):
-        same(*both_ways(make, 4, _reset_columns=reset_columns, **options))
-    assert used == ["seed"] * len(used) and used
-    del used[:]
-    monkeypatch.setattr(records, "_kept_plan", lambda *args, **kwargs: None)
-    seeded(4)
-    program = Program(make())
-    row = program.sample_measurements(1, _reset_columns=reset_columns)
-    after, left = (random.random(), np.random.random()), str(program.measurement_results)
-    monkeypatch.undo()
-    assert used == ["seed", True]
-    program = Program(make())
-    program.__dict__["_first_row"] = True
-    seeded(4)
-    same((row, after, left), (program.sample_measurements(1, _reset_columns=reset_columns), (random.random(), np.random.random()),
-                              str(program.measurement_results)))
+    used, searches, own = ways(monkeypatch), [], records._search
+    monkeypatch.setattr(records, "_search", lambda *args: searches.append(1) or own(*args))
+    made = [(partial(layered_code, q, 8, 4, 12), True), (partial(layered_code, q, 8, 2, 12), not reset_columns),
+            (partial(layered_code, q, 8, 4, 80), False), (partial(chain_code, q, 8, 200), False), (partial(gauge_code, q, 40, 30), False)]
+    for make, shot in made:
+        del used[:]
+        same(*both_ways(make, 3, _reset_columns=reset_columns))
+        assert used == ["shot" if shot and q == 2 else "search"]
+        if used == ["search"]:
+            del searches[:]
+            program, later = Program(make()), Program(make())
+            seeded(5)
+            program.sample_measurements(1, _reset_columns=reset_columns)
+            rows = program.sample_measurements(3, _reset_columns=reset_columns)
+            assert len(searches) == 1 and "_record_search" not in program.__dict__
+            later.__dict__["_first_row"] = True
+            seeded(5)
+            later.sample_measurements(1, _reset_columns=reset_columns)
+            np.testing.assert_array_equal(later.sample_measurements(3, _reset_columns=reset_columns), rows)
+
+
+@pytest.mark.parametrize("q", [2, 3, LARGE])
+def test_the_layouts_in_turn_after_a_search(q):
+    for first in True, False:
+        for make in partial(gauge_code, q, 40, 30), partial(chain_code, q, 3, 5):
+            program, planned = Program(make()), Program(make())
+            planned.__dict__["_first_row"] = True
+            for one in program, planned:
+                seeded(6)
+                one.rows = [one.sample_measurements(1 + k % 2, _reset_columns=first ^ (k % 3 == 1)) for k in range(6)]
+            for a, b in zip(program.rows, planned.rows):
+                np.testing.assert_array_equal(a, b)
 
 
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("text", [True, False])
-def test_a_change_after_a_shot_has_stopped(q, text, monkeypatch, tmp_path):
-    """The row is that of the circuit from before, as if the change came after the call."""
-    def make():
-        if not text:
-            return gauge_code(q, 20, 8)
-        write_circuit(gauge_code(q, 20, 8), str(tmp_path / "c.chp"))
-        return read_circuit(str(tmp_path / "c.chp"))
-
-    seeded(4)
-    wanted = Program(make()).sample_measurements(1), random.random(), np.random.random()
-    circuit, own = make(), _object_shot.planned_row
+def test_a_change_after_a_search(q, text, tmp_path):
+    """The next call has the rows of the circuit as it is then, and a copy of the program searches for itself."""
+    circuit = gauge_code(q, 40, 30)
+    if text:
+        write_circuit(circuit, str(tmp_path / "c.chp"))
+        circuit = read_circuit(str(tmp_path / "c.chp"))
     program = Program(circuit)
+    program.sample_measurements(1)
+    assert "_record_search" in program.__dict__
+    for twin in copy.copy(program), copy.deepcopy(program), pickle.loads(pickle.dumps(program)):
+        assert "_record_search" not in twin.__dict__
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    seeded(7)
+    rows = program.sample_measurements(5)
+    seeded(7)
+    np.testing.assert_array_equal(Program(circuit).sample_measurements(5), rows)
 
-    def change(*args):
-        circuit.add_gate("M", 0)
-        return own(*args)
-    monkeypatch.setattr(_object_shot, "planned_row", change)
-    seeded(4)
-    same((program.sample_measurements(1), random.random(), np.random.random()), wanted)
-    assert program.sample_measurements(1).shape[1] == wanted[0].shape[1] + 1
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_table_of_noise_that_changes_after_a_search(q):
+    probs = canonical_pauli_probs({"X": 0.4}, q, 1)
+    circuit = gauge_code(q, 40, 30)
+    circuit.add_gate("N1", 0, pauli_probs=probs)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    program.sample_measurements(1)
+    for key in list(probs):
+        probs[key] = 1.0 / len(probs)
+    seeded(8)
+    rows = program.sample_measurements(50)
+    seeded(8)
+    np.testing.assert_array_equal(Program(circuit).sample_measurements(50), rows)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_long_loops_take_a_plan(q, monkeypatch):
+    used = ways(monkeypatch)
+    for rounds, way in (600, "search"), (9000, "plan"):
+        del used[:]
+        text = f"R 0 1 2\nREPEAT {rounds} {{\n DEPOLARIZE1(0.01) 0 2\n CX 0 1\n CX 2 1\n MR 1\n}}\nM 0 1 2"
+        same(*both_ways(lambda: from_stim(text, dimension=q), 9))
+        assert used == [way]
 
 
 def test_noise_with_a_table_takes_a_plan(monkeypatch):
@@ -238,7 +292,7 @@ def test_noise_with_a_table_takes_a_plan(monkeypatch):
         circuit.add_gate("M", [0, 1])
         return circuit
     same(*both_ways(make, 2))
-    assert used == [False]
+    assert used == ["plan"]
 
 
 @pytest.mark.parametrize("q", [2, 3, LARGE])

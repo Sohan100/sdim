@@ -51,10 +51,10 @@ class PlannedRecords {
 public:
     // `ways` has _plain_rate, _slow_count, the digits of a word, the width of a fill and MAX_BLOCK_WORK.
     // `known` has the relations of all records of this circuit, if an earlier search has found them.
-    PlannedRecords(const CircuitCore& core, nb::object frame, RecordFrame* made, const Limits& limits, nb::tuple ways, bool resets, const Relations* known)
+    PlannedRecords(const CircuitCore& core, nb::object frame, RecordFrame* made, const Limits& limits, nb::tuple ways, bool resets, const Relations* known, bool only_search)
         : frame_(std::move(frame)), ways_(std::move(ways)), made_(made), n_(core.qudits()), q_(core.dimension()),
           records_(core.totals().records), limits_(limits), per_word_(nb::cast<I64>(ways_[2])), width_(nb::cast<I64>(ways_[3])),
-          most_work_(nb::cast<I64>(ways_[4])), resets_(resets), known_(known) {
+          most_work_(nb::cast<I64>(ways_[4])), resets_(resets), known_(known), searches_(only_search) {
         made_->ask_for_counts(ways_[1]);
     }
 
@@ -69,6 +69,21 @@ public:
         if (!made_->read_gates_kinds(core, kind_of)) return false;
         without_gil([&] { search(); });
         return true;
+    }
+
+    // For one that only searched: what is left of the plan, with the columns of a call. After "found" it is ready.
+    void finish_plan(bool resets) {
+        if (!searches_) throw nb::value_error("the plan isn't one of a search");
+        searches_ = false;
+        resets_ = resets;
+        if (state_ == std::string("found")) without_gil([&] { finish(); });
+    }
+    // The first row of a call after "found", see related_row. None if the noise needs tables.
+    nb::object first_row(nb::handle object, nb::handle draw, bool wide, bool resets) const {
+        if (state_ != std::string("found") || kinds_) return nb::none();
+        const std::shared_ptr<const CircuitCore> core = core_of(object);
+        if (core->totals().records != records_ || core->qudits() != n_ || core->dimension() != q_) throw nb::value_error("the plan is of another circuit");
+        return related_row(core, relations_, ways_, draw, wide, resets);
     }
 
     // After "costly": the relations that the forms gave, or without them those of a search with no limit on what it clears.
@@ -117,7 +132,14 @@ public:
     }
     // Of the records that have a slot.
     nb::tuple relations() {
-        const Relations all = slots_.all() ? whole() : kept_relations(relations_, slots_);
+        Relations all = rows().is_none() ? Relations{} : relations_of(rows_);
+        if (!slots_.all()) {        // those have slots in the place of records
+            std::vector<std::int32_t> record(static_cast<size_t>(slots_.count));
+            for (size_t i = 0; i < slots_.of.size(); ++i) {
+                if (slots_.of[i] >= 0) record[static_cast<size_t>(slots_.of[i])] = static_cast<std::int32_t>(i);
+            }
+            for (sum_texts::Term& term : all.terms) term.row = record.at(static_cast<size_t>(term.row));
+        }
         return nb::make_tuple(column(all.ends), column(all.terms, &sum_texts::Term::row), column(all.terms, &sum_texts::Term::coef),
                               column(all.constants));
     }
@@ -125,11 +147,9 @@ public:
     bool reset_columns() const { return resets_; }
     I64 columns() const { return slots_.all() ? records_ : slots_.columns; }
     nb::object slots() const { return slots_.all() ? nb::none() : column(slots_.of); }
-    // Of all records.
-    Relations whole() {
-        if (!slots_.all()) return relations_;
-        return rows().is_none() ? Relations{} : relations_of(rows_);
-    }
+    // Whether it still has the relations of all records, and not only those of its columns.
+    bool has_all() const { return slots_.all(); }
+    Relations whole() { return rows().is_none() ? Relations{} : relations_of(rows_); }
 
 private:
     // None of these needs the GIL.
@@ -152,7 +172,9 @@ private:
     void look(const SearchLimits& most) {
         const SearchEnd end = find_relations(n_, q_, made_->gate_list(), made_->gate_factors().data(), records_, most, relations_);
         state_ = end == SearchEnd::costly ? "costly" : "stopped";
-        if (end == SearchEnd::found) finish();
+        if (end != SearchEnd::found) return;
+        if (searches_) state_ = "found";
+        else finish();
     }
     void finish() {
         if (!resets_) slots_ = measured_slots(made_->gate_list(), records_, relations_);
@@ -166,6 +188,7 @@ private:
             rows_made_ = make_record_rows(q_, records_, width_, kept, slots_);
             detectors_ = static_cast<I64>(kept.constants.size());
             made_->take(std::move(kept));
+            relations_ = {};        // they take about 1 MB for a d = 21 surface code
         }
         if (!kinds_) expected_ = made_->get_ready(per_word_, width_, most_work_);
         state_ = "ready";
@@ -179,8 +202,9 @@ private:
     I64 per_word_, width_, most_work_;
     bool resets_;                   // whether a RESET has a column
     const Relations* known_;        // only valid while the object is made
+    bool searches_;                 // whether it stops after the search, until finish_plan()
     RecordSlots slots_;
-    Relations relations_;           // of all records, if some have no slot
+    Relations relations_;           // until the plan is ready
     RowsPointer rows_made_;
     const char* state_ = "stopped";
     bool kinds_ = false;        // ForwardPlan makes the tables of the noise
@@ -188,16 +212,17 @@ private:
 };
 
 // The PlannedRecords of a circuit object at prime q for qudits that start in |0>, with a column for each RESET or without. `known` is one of
-// the same circuit with the other columns, or None. It spares the search. kind_of is for noise that _plain_rate leaves out, see
-// FrameForward::read_core_kinds. None for a circuit that the way through the arrays has to take, such as one with a detector that isn't a
+// the same circuit with the other columns, or None. It spares the search if it has a column for each record. kind_of is for noise that _plain_rate leaves out, see
+// FrameForward::read_core_kinds. With `only_search` it stops after the search, as "found". None for a circuit that the way through the arrays has to take, such as one with a detector that isn't a
 // sum of records, whose error that way words.
 nb::object planned_records(nb::handle object, nb::tuple ways, const std::tuple<I64, I64, I64, I64, I64, I64, I64, I64, I64, I64>& limits,
-                           nb::handle kind_of, bool resets, nb::handle other) {
+                           nb::handle kind_of, bool resets, nb::handle other, bool only_search) {
     const std::shared_ptr<const CircuitCore> core = core_of(object);
     if (core->in_loop()) return nb::none();
     const auto& [usual, for_gate, for_record, solving, clearing, clearing_for_gate, reached, fewest, probed, probed_per] = limits;
     const Limits all{usual, for_gate, for_record, solving, clearing, clearing_for_gate, reached, fewest, probed, probed_per};
     Relations known;
+    if (!other.is_none() && !nb::cast<PlannedRecords&>(other).has_all()) other = nb::none();
     if (!other.is_none()) {
         known = nb::cast<PlannedRecords&>(other).whole();
         if (known.ends.back() && known.terms.back().row >= core->totals().records) throw nb::value_error("the relations are of another circuit");
@@ -205,7 +230,7 @@ nb::object planned_records(nb::handle object, nb::tuple ways, const std::tuple<I
     const auto fresh = [&] {
         RecordFrame* frame = nullptr;
         nb::object made = new_record_frame(core->qudits(), core->dimension(), frame);
-        return std::make_unique<PlannedRecords>(*core, std::move(made), frame, all, ways, resets, other.is_none() ? nullptr : &known);
+        return std::make_unique<PlannedRecords>(*core, std::move(made), frame, all, ways, resets, other.is_none() ? nullptr : &known, only_search && other.is_none());
     };
     auto made = fresh();
     bool listed = false, read = false;
@@ -293,9 +318,11 @@ void bind_core_records(nb::module_& m) {
         .def_prop_ro("columns", &PlannedRecords::columns)
         .def_prop_ro("slots", &PlannedRecords::slots)
         .def("relations", &PlannedRecords::relations)
+        .def("finish", &PlannedRecords::finish_plan, nb::arg("reset_columns"))
+        .def("first_row", &PlannedRecords::first_row, nb::arg("core"), nb::arg("draw"), nb::arg("wide"), nb::arg("reset_columns"))
         .def("go_on", &PlannedRecords::go_on, nb::arg("found").none());
     m.def("planned_records", &planned_records, nb::arg("core"), nb::arg("ways"), nb::arg("limits"), nb::arg("kind_of"),
-          nb::arg("reset_columns") = true, nb::arg("known").none() = nb::none());
+          nb::arg("reset_columns") = true, nb::arg("known").none() = nb::none(), nb::arg("only_search") = false);
 }
 
 }  // namespace sdim_native

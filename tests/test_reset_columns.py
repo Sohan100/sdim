@@ -231,9 +231,9 @@ def test_both_plans_are_kept(q, monkeypatch):
     circuit, columns = surface_like(q, 3, 3), len(measured([surface_like(q, 3, 3)]))    # reading the operations would close the store
     program, made, way = Program(circuit), [], records._core_plan
 
-    def core_plan(circuit, n, dimension, reset_columns, known, locked):
+    def core_plan(circuit, n, dimension, reset_columns, known, *rest):
         made.append((reset_columns, known is not None))
-        return way(circuit, n, dimension, reset_columns, known, locked)
+        return way(circuit, n, dimension, reset_columns, known, *rest)
 
     monkeypatch.setattr(records, "_core_plan", core_plan)
     plans = set()

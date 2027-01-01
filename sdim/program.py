@@ -6008,7 +6008,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_first_row", "_record_refused", "_added_up", "_event_sums"):
+                     "_forward_plan", "_record_plan", "_first_row", "_record_search", "_record_refused", "_added_up", "_event_sums"):
             state.pop(name, None)
         return state
 
@@ -6701,10 +6701,8 @@ class Program:
                 or _chain() is not None or _own_shots(self)):
             return None
         if _unread_store(self.circuits) is not None:
-            row = _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
-        else:
-            row = _under_loaded(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
-        return _under_program(self, _object_shot.planned_row, self, *row, dtype, bit_packed, reset_columns) if type(row) is tuple else row
+            return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
+        return _under_loaded(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
 
     def _draw_measurements(self, shots, chunk_size, dtype, bit_packed, method, reference, _reset_columns, records):
         if reference != "tableau":

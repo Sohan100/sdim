@@ -49,14 +49,19 @@ def told(program, calls, change=None):
 
 def counted(monkeypatch):
     """The plans that come from an object from now on."""
-    plans, way = [], records._core_plan
+    plans, way, core_plan = [], records.CoreRecordPlan, records._core_plan
 
     def plan(*args):
-        found = way(*args)
-        if found is not None:
+        plans.append(way(*args))
+        return plans[-1]
+
+    def refused(*args):
+        found = core_plan(*args)
+        if found is not None and found[1] is records.STOPPED:
             plans.append(found[1])
         return found
-    monkeypatch.setattr(records, "_core_plan", plan)
+    monkeypatch.setattr(records, "CoreRecordPlan", plan)
+    monkeypatch.setattr(records, "_core_plan", refused)
     return plans
 
 
@@ -199,7 +204,7 @@ def test_a_search_that_clears_too_much(forms_serve, monkeypatch):
     want = by_arrays(monkeypatch, lambda: Program(from_stim(text, 2)), CALLS)
     plans = counted(monkeypatch)
     assert told(Program(from_stim(text, 2)), CALLS) == want
-    assert type(plans[0]) is records.CoreRecordPlan
+    assert type(plans[0]).__name__ == "CoreRecordPlan"
     with pytest.raises(ValueError, match="didn't stop"):
         plans[0].made.go_on(None)
 
@@ -241,7 +246,7 @@ def test_circuits_built_in_python(q, tables, rounds, monkeypatch):
         with monkeypatch.context() as patch:
             plans = counted(patch)
             assert told(make(), CALLS, change) == want, name
-        assert type(plans[0]) is records.CoreRecordPlan
+        assert type(plans[0]).__name__ == "CoreRecordPlan"
         if change is None:
             assert len(plans) == 1
 

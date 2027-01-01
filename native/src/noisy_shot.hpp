@@ -7,7 +7,6 @@
 
 #include <bit>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -144,8 +143,6 @@ private:
 // and for random outcome f of the circuit fill f of docs/design/measurement-records.md. So the shot is row 0 of a batch with this key.
 class CounterDraws {
 public:
-    // What ends a shot that has more random outcomes than `stop_after` allows.
-    struct TooRandom {};
     // `words` hold the 64 values of a fill at q > 2.
     CounterDraws(std::vector<CoreRecords::Error> errors, std::uint64_t start, std::uint64_t gamma, std::int64_t words)
         : errors_(std::move(errors)), start_(start), gamma_(gamma), steps_(words / kLanes) {}
@@ -167,15 +164,9 @@ public:
     }
     ShotError error(const Rate&, std::uint32_t) { return errors_[next_++].error; }
     std::uint32_t outcome(std::uint32_t q);
-    // A shot ends with more than `again` random outcomes on qudits that had a measurement or a random outcome before.
-    void stop_after(std::int64_t again) { again_ = again; }
-    void count_again() {
-        if (--again_ < 0) throw TooRandom{};
-    }
 
 private:
     static constexpr int kLanes = 8, kBlock = 1024;
-    std::int64_t again_ = std::numeric_limits<std::int64_t>::max();
     void seed(std::uint64_t block);
     std::vector<CoreRecords::Error> errors_;
     std::size_t next_ = 0;
@@ -191,5 +182,10 @@ template <class Draws>
 bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs = nullptr, std::uint32_t part = 0);
 extern template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&, const CoreRuns*, std::uint32_t);
 extern template bool noisy_records<CounterDraws>(Isa, CounterDraws&, CoreRecords&, const CoreRuns*, std::uint32_t);
+
+// The shot of out.core at a prime q from the relations of all its records, for errors and random outcomes from `draws`. It is the shot
+// that noisy_records gives, without a tableau.
+struct Relations;
+void related_records(const Relations& relations, CounterDraws& draws, CoreRecords& out, const CoreRuns& runs);
 
 }  // namespace sdim_native

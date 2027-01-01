@@ -13,7 +13,7 @@ import copy
 import itertools
 import random
 import threading
-from functools import partial
+from functools import lru_cache, partial
 
 import numpy as np
 
@@ -564,9 +564,9 @@ class RecordShots:
         plan.fill(self.key, first, out, packed, stream)
 
 
-def _seed_key(seed: int | None = None) -> tuple:
-    """The key of the stream of a seed, or of the next draw."""
-    seed = frame._draw_seed() if seed is None else seed
+def _seed_key() -> tuple:
+    """The key of the stream of the next draw."""
+    seed = frame._draw_seed()
     native = _backend._native()
     key = native.seed_stream_key(seed) if native is not None else None
     if key is None:
@@ -806,13 +806,13 @@ def _tables_of(store, objects: list) -> list | None:
     return tables if all([id(value) in known for value in store.params if type(value) is dict]) else None
 
 
-def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, locked: bool = False):
+def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, locked: bool = False, found=None):
     """
     (key, plan) for an open circuit, with the plan of `_first_plan` made from its object (sdim._circuit_core), and the key that
-    `_is_core` takes. `known` is a kept (key, plan, ..) for the same circuit with the other columns, which spares the search. A
-    text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the place of the plan if
-    the relations are over the limit. None for a circuit that the way through the arrays has to take. That is also so for one
-    without noise that forms may serve. `locked` is that of `held_core`.
+    `_is_core` takes. `known` is a kept (key, plan, ..) for the same circuit with the other columns, which spares the search, and
+    `found` is what `first_row` has kept. A text that nobody has read into arrays stays unread, and loops stay folded in the
+    store. STOPPED in the place of the plan if the relations are over the limit. None for a circuit that the way through the
+    arrays has to take. That is also so for one without noise that forms may serve. `locked` is that of `held_core`.
     """
     native = _backend._native()
     store = operations_of(circuit)
@@ -832,8 +832,41 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, 
         held = unread[1]
     if held is None or held[0].num_qudits != n or held[0].dimension != q:
         return None
+    core = held[0]
+    if found is not None and found[0] is core and found[1] == size and (found[2] is None or all(a == b for a, b in found[2][2])):
+        searched = found[2]
+        if searched is None:
+            return None
+        searched[0].finish(reset_columns)
+    else:
+        searched = _search(native, store, held, size, known, reset_columns)
+        if searched is None:
+            return None
+    made, kinds, tables = searched
+    if made.state == "costly":
+        from ._form_shots import relations_of_gates
+
+        gates, factors = made.frame.gate_rows(), np.array(made.frame.factors(), dtype=np.int64)
+        relations = relations_of_gates(n, q, gates, factors, made.most_terms)
+        made.go_on(tuple(np.ascontiguousarray(part, dtype=np.int64) for part in relations) if relations else None)
+    key = "core", core, n, q, size
+    if made.state != "ready":
+        return (key, STOPPED) if q > 2 or core.has_gate(_NOISE_BYTES) else None      # at q = 2 forms may still serve it
+    return key, CoreRecordPlan(n, q, made, kinds, tables)
+
+
+@lru_cache(maxsize=64)
+def ways_of(q: int) -> tuple:
+    return frame._plain_rate, frame._slow_count, *frame._digits(q), frame.rules.MAX_BLOCK_WORK
+
+
+def _search(native, store, held, size, known, reset_columns: bool, only: bool = False):
+    """
+    (_PlannedRecords, the kinds of noise, the tables of noise) for the object `held` of a store, or None if `_core_plan` is None for it.
+    With `only` the first stops after the search.
+    """
     core, objects = held[:2]
-    noisy = core.has_gate(_NOISE_BYTES)
+    n, q, noisy = core.num_qudits, core.dimension, core.has_gate(_NOISE_BYTES)
     if q == 2 and not noisy and _has_forms(noisy, core.totals(), n):
         return None
     tables = [] if size is None else _tables_of(store, objects)
@@ -844,30 +877,41 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, 
     usual = 0
     if for_gate is None:
         usual, for_gate, for_record = _MOST_TERMS[0], 0, _MOST_TERMS[1]
-    ways = frame._plain_rate, frame._slow_count, *frame._digits(q), frame.rules.MAX_BLOCK_WORK
     kinds = frame._Kinds(q)
 
     def kind_of(gate, channel, p, slot):
         return kinds.noise(objects[slot] if channel == "t" else {"prob": p, "noise_channel": channel}, gate == _N2)
 
     try:
-        made = native.planned_records(core, ways, (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING,
+        made = native.planned_records(core, ways_of(q), (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING,
                                                    _MOST_REACHED, _FEWEST_QUDITS, _PROBED, _PROBED_PER), kind_of, reset_columns,
-                                      known[1].made if known is not None and known[0][0] == "core" and known[0][1] is core else None)
+                                      known[1].made if known is not None and known[0][0] == "core" and known[0][1] is core else None, only)
     except frame._Unusual:
         return None
-    if made is None:
-        return None
-    if made.state == "costly":
-        from ._form_shots import relations_of_gates
+    return None if made is None else (made, kinds, tables)
 
-        gates, factors = made.frame.gate_rows(), np.array(made.frame.factors(), dtype=np.int64)
-        found = relations_of_gates(n, q, gates, factors, made.most_terms)
-        made.go_on(tuple(np.ascontiguousarray(part, dtype=np.int64) for part in found) if found else None)
-    key = "core", core, n, q, size
-    if made.state != "ready":
-        return (key, STOPPED) if noisy or q > 2 else None      # at q = 2 forms may still serve it
-    return key, CoreRecordPlan(n, q, made, kinds, tables)
+
+def first_row(program, store, held, unread: bool, wide: bool, reset_columns: bool):
+    """
+    The row of `few_records` for one shot and the next draw, as int64 or uint8, without the plan for many shots, from the object
+    `held` of a store. The search for the relations is made here, and the plan of the next call goes on from it. None for a circuit
+    whose plan `_core_plan` has to make now. Then nothing has been drawn, and what was found out is kept as well.
+    """
+    size = None if unread else len(store.params)
+    searched = _search(_backend._native(), store, held, size, None, reset_columns, True)
+    core = held[0]
+    row = None if searched is None else searched[0].first_row(core, frame._draw_seed, wide, reset_columns)
+    if row is None or core.totals()[0] > _SMALL_PLAN:
+        program.__dict__["_record_search"] = core, size, searched
+    else:
+        searched[0].finish(reset_columns)
+        n, q = core.num_qudits, core.dimension
+        program.__dict__["_record_plan"] = ("core", core, n, q, size), CoreRecordPlan(n, q, *searched)
+    return row
+
+
+# A first call for one shot finishes the plan of a circuit with at most this many operations, which takes some us.
+_SMALL_PLAN = 1 << 12
 
 
 def _has_forms(noisy: bool, counts: tuple | None, n: int) -> bool:
@@ -965,7 +1009,9 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         if frame.is_long(circuits):
             return None
         # A circuit that is compared with a copy has something that the object leaves out.
-        found = _core_plan(circuits[0], n, q, reset_columns, same, locked) if kept is None or kept[0][0] != "copy" else None
+        searched = program.__dict__.pop("_record_search", None)
+        found = (_core_plan(circuits[0], n, q, reset_columns, same, locked, searched) if kept is None or kept[0][0] != "copy"
+                 else None)
         if found is not None:
             key, plan = found
             if plan is not STOPPED:

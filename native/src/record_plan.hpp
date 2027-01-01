@@ -72,6 +72,12 @@ RowsPointer make_record_rows(std::int64_t q, std::int64_t records, std::int64_t 
 nanobind::object own_rows(RowsPointer rows);
 Relations relations_of(nanobind::handle rows);
 
+// text_shot.cpp: the first row of a call as uint8 or int64 (`wide`), at a prime q, from the relations of all records and no plan. It is the
+// row that the plan gives for the seed of `draw`. `ways` are those of planned_records. The noise has to be that of read_gates. None, with
+// nothing drawn, for loops that would take long to write out.
+nanobind::object related_row(const std::shared_ptr<const CircuitCore>& core, const Relations& relations, const nanobind::tuple& ways,
+                             nanobind::handle draw, bool wide, bool resets);
+
 // The part of FrameForward (frame_forward.cpp) that the records of a circuit object use. Only what takes an object of Python needs the GIL,
 // but read_gates() can ask rate_of without it.
 class RecordFrame {

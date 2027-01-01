@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, _streams
-from sdim import _form_shots
+from sdim import _form_shots, _object_shot
 from sdim import _measurement_records as records
 from sdim._symbol_run import SymbolRun, stream_key
 
@@ -114,6 +114,7 @@ def test_more_random_records_than_a_fill_block(q):
 def test_programs_give_the_same_and_leave_the_same_generators(q, monkeypatch):
     monkeypatch.setattr(_streams, "EVENTS", True)
     monkeypatch.setattr(records, "_core_plan", lambda *args: None)      # it comes before first_plan
+    monkeypatch.setattr(_object_shot, "first_row", lambda *args: None)
     rng = np.random.default_rng(q)
     for case in range(4):
         circuit = random_records(rng, 5, q, 150, 0.3)
