@@ -759,7 +759,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     # A tie or a residual needs the ordinary passes. Load the graph before
                     # the first large block holds its dense int64 copy through the import.
                     if len(detections) > _LIFT_SHOTS and not self._guard():
-                        _ = self._matching
+                        # A first shot sent to PyMatching would have built the equal-weight
+                        # solver too. Keep it available without caching more paths than
+                        # one ordinary block can hold.
+                        if min(len(detections), _FEW_SHOTS) * self.num_detectors <= _BLOCK_ENTRIES:
+                            self._row_lift(False)
+                        else:
+                            _ = self._matching
         lift = self._row_lift(len(detections) > _LIFT_SHOTS)
         return None if lift is None else lift(detections, self.matching_passes)
 

@@ -122,6 +122,10 @@ def test_long_paths_keep_the_block_limit(monkeypatch):
 
     monkeypatch.setattr(decoder, "_row_lift", bounded)
     np.testing.assert_array_equal(decoder.decode_shots_sparse(ptr, idx, val), expected)
+    decoder = build()
+    lift = decoder._row_lift
+    monkeypatch.setattr(decoder, "_row_lift", bounded)
+    np.testing.assert_array_equal(decoder.decode_shots(np.tile(rows, (8, 1))), np.tile(expected, (8, 1)))
 
 
 def test_few_events_can_still_mean_a_large_result(monkeypatch):
@@ -163,3 +167,18 @@ def test_graph_loaded_while_checking_pairs(monkeypatch):
     monkeypatch.setattr(matching, "_is_loaded", lambda: loaded() is None)
     assert not compiled._can_start()
     assert "_matching" in vars(compiled) and "_first_bounds" not in vars(compiled)
+
+
+def test_first_residual_can_use_equal_weight_solver(monkeypatch):
+    """An empty first shot must not send the following sparse batch to dense residuals."""
+    if not hasattr(getattr(sdim_native(), "LiftRows", None), "_uniform"):
+        pytest.skip("needs the equal-weight solver")
+    rows = np.zeros((1000, 2), dtype=np.int64)
+    rows[7] = 1
+    expected = path(3)._decode_blocks(rows)
+    monkeypatch.setattr(matching, "_is_loaded", lambda: False)
+    compiled = path(3)
+    np.testing.assert_array_equal(compiled.decode_shots(rows[:1]), expected[:1])
+    assert "_matching" not in vars(compiled)
+    np.testing.assert_array_equal(compiled.decode_shots(rows), expected)
+    assert compiled._lift_rows[1]._uniform
