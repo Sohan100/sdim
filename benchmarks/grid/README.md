@@ -25,8 +25,8 @@ it there and pass `--sdim-repo`.
 A cell is (circuit, step, batch, output).
 
 - Steps: `build` (operation list to circuit object), `read` and `loop_dem` (text that keeps
-  `REPEAT`), `dem`, `frame_setup`, `frame_first`, `frame_sample`, `measure_sample`, `dem_setup`,
-  `dem_first`, `dem_sample`,
+  `REPEAT`), `dem`, `frame_setup`, `frame_first`, `frame_sample`, `measure_first`, `measure_sample`,
+  `dem_setup`, `dem_first`, `dem_sample`,
   `decoder_setup`, `decode`, `one_shot` and `one_shot_again`.
 - Batches of the shot steps: 1, 64, 1,024, 65,536 and 1,048,576 shots, or `--batches grown`, the
   batch of the first 2.1 measurements.
@@ -34,6 +34,9 @@ A cell is (circuit, step, batch, output).
   the circuit or model object, at 1, 1,024 and 65,536 shots, bit-packed only. One tool may compile
   less and leave that work to the first sample, and only the sum compares them. They are shot steps,
   so the time is per shot. Run them with `--mode first` for a new process each time.
+- `measure_first` times the measurement sampler and its first batch together. It takes the usual
+  batch sizes and output forms. Use `--steps measure_first,measure_sample` to see the cost of
+  starting a sampler and the cost of drawing from a prepared one side by side.
 - Output: `default` is one value per detector in the smallest type the tool has (sdim's
   `dtype="auto"`, Stim's bool), `packed` is bit-packed. `int64` is what sdim returns when asked
   for nothing. Only sdim runs it.
@@ -63,6 +66,10 @@ A cell is (circuit, step, batch, output).
 
 - `dem_setup` and `decoder_setup` get a model made anew before every call. Stim and PyMatching
   parse it from text, sdim builds it from a circuit.
+- `measure_first` starts from a fresh circuit for each call. The clock includes making the
+  sdim program or Stim sampler and returning the records. QuickQudits builds its tableau in the
+  timed call. Each worker loads NumPy and the tool before timing. A separate process collects
+  versions so that asking for them cannot prepare a sampler in the timed process.
 - `frame_setup` and `one_shot` get a circuit made anew before every call, parsed from text for Stim
   and built from the operation list for sdim and QuickQudits.
 - xtim takes text only, so its `frame_setup` and `dem_setup` parse inside the clock. That counts
@@ -75,13 +82,14 @@ A cell is (circuit, step, batch, output).
   own sampler and saves them in `GRID_ROWS_DIR` (by default a folder of the temporary directory),
   and later runs load them. Compare two versions of sdim with the same folder, or the win table
   marks the rows as different shots.
-- A shot step at 1 shot is timed call by call over 20,000 calls (`--one-shot-calls`), because some
-  samplers draw ahead. The mean decides the verdict, and the win table marks a row where the
-  median call gives another one.
+- In warm mode, a one-shot step without a separate preparation function is timed call by call
+  over 20,000 calls (`--one-shot-calls`), because some samplers draw ahead. The mean decides
+  the verdict. Steps with per-call preparation use the ordinary repetitions, keeping that
+  preparation outside the clock.
 - A first call is timed with the rival's packages loaded for both sides or for neither. Both
   `decoder_setup` cells import `pymatching` before the clock.
-- `measure_sample` and `one_shot` do not hand back equal outputs. sdim writes a column for every
-  RESET as well as every M, Stim for every M only.
+- For `measure_first`, `measure_sample` and `one_shot`, sdim writes a column for every RESET
+  as well as every M. Stim writes one for every M only.
   `wins.py --reference sdim_measured` makes the table of sdim without the RESET columns, where the
   commit has that option, beside the default table with every column.
 - `script` is a whole small script in a new process, timed from outside, Python's start included:
