@@ -355,8 +355,7 @@ class DecisionModel:
         found = self._of_frame.get(key)
         if found is None:
             try:
-                with _gc_paused():
-                    found = _decision_model(*self._source, frame=frame)
+                found = _gc_paused().call(lambda: _decision_model(*self._source, frame=frame))
             except MagicCircuitError:
                 self._refuse(frame)
             if not found._serves(frame):
@@ -783,8 +782,7 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, comp
         ValueError: If a decision expression refers to a record that does not exist.
     """
     circuit = one_added_up(circuit)
-    with _gc_paused():
-        return _decision_model(circuit, decisions, merge, (), compress)
+    return _gc_paused().call(_decision_model, circuit, decisions, merge, (), compress)
 
 
 def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True,

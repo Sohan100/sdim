@@ -26,7 +26,25 @@ class _gc_paused:
     A class and not a generator function: entering it costs a model of a small
     circuit a measurable part of its build.
     """
-    __slots__ = ("was_enabled",)
+    __slots__ = ("was_enabled", "_previous_owner")
+
+    def call(self, function, *args):
+        """Call function(*args) with collection paused, restoring it even on an interrupted exit."""
+        self.was_enabled = False
+        try:
+            try:
+                under_lock(_lock, self._off)
+                result = function(*args)
+            finally:
+                if self.was_enabled:
+                    under_lock(_lock, self._on)
+        except BaseException:
+            # A signal can interrupt the cleanup itself. Retry only our own switch,
+            # checking again inside the lock in case another pause has started.
+            if self.was_enabled and _paused_by == get_ident():
+                under_lock(_lock, self._on)
+            raise
+        return result
 
     def __enter__(self):
         self.was_enabled = False
@@ -38,16 +56,22 @@ class _gc_paused:
 
     def _off(self):
         global _paused_by
+        # A signal handler may pause again between recording the owner and disabling collection.
+        self._previous_owner = _paused_by
         self.was_enabled = gc.isenabled()
         if self.was_enabled:
             _paused_by = get_ident()
         gc.disable()
 
-    def _on(self, only_mine=False):
+    def _on(self):
         global _paused_by
-        gc.enable()
-        if not only_mine or _paused_by == get_ident():
-            _paused_by = None
+        # An interrupted entry may have released the lock before it switched off.
+        # A later pause can now own the switch.
+        if _paused_by == get_ident():
+            gc.enable()
+            # Keep a surrounding pause of this thread. A different thread may have finished.
+            if self._previous_owner != _paused_by:
+                _paused_by = None
 
     def __exit__(self, *exc):
         if self.was_enabled:
@@ -56,7 +80,7 @@ class _gc_paused:
             try:
                 under_lock(_lock, self._on)
             except BaseException:
-                under_lock(_lock, self._on, True)
+                under_lock(_lock, self._on)
                 raise
         return False
 

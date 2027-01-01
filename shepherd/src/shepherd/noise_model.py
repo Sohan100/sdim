@@ -929,8 +929,7 @@ class NoiseModel:
         if circuit.dimension != self.dimension:
             raise NoiseModelError(f"model is for dimension {self.dimension}, circuit has "
                                   f"dimension {circuit.dimension}")
-        with _gc_paused():
-            return self._apply(circuit)
+        return _gc_paused().call(lambda: self._apply(circuit))
 
     def _apply(self, circuit: Circuit) -> Circuit:
         """The body of `apply`, which has checked the dimension."""

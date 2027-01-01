@@ -1152,9 +1152,11 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
         name, table, width = _read_table_line(line, number, tables, has_mechanisms, dimension[0])
         return name, table, table.probability, width
 
-    with _gc_paused():
-        out = native.read_dem(text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
-                              cls is DetectorErrorModel)
+    def read_model():
+        return native.read_dem(text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
+                               cls is DetectorErrorModel)
+
+    out = _gc_paused().call(read_model)
     return None if out is None else _model_read(cls, text.split("\n", 1)[0], out)
 
 
@@ -1177,8 +1179,7 @@ def _read_dem_file(cls, file, check_dimension_prime: bool):
         return None
     out = None
     try:
-        with _gc_paused():
-            out = read(file.buffer, _dimension_check(check_dimension_prime, []))
+        out = _gc_paused().call(lambda: read(file.buffer, _dimension_check(check_dimension_prime, [])))
     except ValueError:                     # the text may have an earlier error
         pass
     if out is None:
@@ -1362,7 +1363,8 @@ class DetectorErrorModel:
         d = circuit.dimension
         if check_dimension_prime and not _is_prime(d):
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
-        with _gc_paused():
+
+        def build_model():
             direct = cls is DetectorErrorModel and type(circuit) is Circuit and type(merge) is bool
             try:
                 compiled = _shared_compile(circuit, merge if direct else None)
@@ -1397,7 +1399,9 @@ class DetectorErrorModel:
             # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
             # calling merge_lines(), but built from flat arrays.
             dem.mechanisms = compiled.mechanisms(merge, cls is DetectorErrorModel)
-        return dem
+            return dem
+
+        return _gc_paused().call(build_model)
 
     def __getstate__(self):
         # Pickles and copies hold the lists of mechanisms and labels.
@@ -1441,7 +1445,8 @@ class DetectorErrorModel:
         sources: dict = {}
         lines: list = []
         others: list = []
-        with _gc_paused():
+
+        def merge_mechanisms():
             for mech in self.mechanisms:
                 (lines if len(mech.generators) == 1 and mech.table is None else others).append(mech)
             # Mechanisms added after the constructor may hold NumPy integers, which overflow here.
@@ -1469,6 +1474,8 @@ class DetectorErrorModel:
             for key, parts in sources.items():
                 merged[key].source = "+".join(parts)
             self.mechanisms = list(merged.values()) + others
+
+        _gc_paused().call(merge_mechanisms)
 
     # -------------------------------------------------------- decorrelation
     def to_lines(self, max_lines_per_mechanism: int = 10 ** 6, *, approximate: bool = False) -> "DetectorErrorModel":
@@ -1555,7 +1562,8 @@ class DetectorErrorModel:
                 out.mechanisms = store
                 return out
             mechs, pls = list(self.mechanisms), pls.tolist()
-        with _gc_paused():
+
+        def expand():
             lines = _lines_from_arrays(mechs, pls, d)
             if lines is not None:
                 out.mechanisms = lines
@@ -1574,7 +1582,9 @@ class DetectorErrorModel:
                     if combined:
                         out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
             out.merge_lines()
-        return out
+            return out
+
+        return _gc_paused().call(expand)
 
     def _line_inputs(self, max_lines_per_mechanism: int, approximate: bool) -> tuple:
         """
@@ -1607,7 +1617,8 @@ class DetectorErrorModel:
             pls = _subgroup_line_probabilities(self.mechanisms, d, max_lines_per_mechanism)
             if pls is not None:
                 return d, has_tables, list(self.mechanisms), pls
-        with _gc_paused():
+
+        def expand():
             # The checks and line probabilities, mechanism by mechanism. A table mechanism is
             # replaced by its first-order lines, whose probabilities are used as they are.
             mechs = []
@@ -1628,7 +1639,9 @@ class DetectorErrorModel:
                     raise ValueError(f"{num_lines} lines for one mechanism; use the compact form for this dimension")
                 mechs.append(mech)
                 pls.append(line_probability(mech.probability, d, k))
-        return d, has_tables, mechs, pls
+            return d, has_tables, mechs, pls
+
+        return _gc_paused().call(expand)
 
     def _line_arrays(self, approximate: bool = False):
         """
@@ -1786,19 +1799,21 @@ class DetectorErrorModel:
             mechs = self.mechanisms
             line_mechanism = line_mech.tolist()
             starts, tgt, val = lptr.tolist(), ltgt.tolist(), lval.tolist()
-            with _gc_paused():
-                mechanisms = [ErrorMechanism(mechs[i].probability,
-                                             [dict(zip(tgt[starts[l]:starts[l + 1]], val[starts[l]:starts[l + 1]]))],
-                                             mechs[i].source)
-                              for l, i in enumerate(line_mechanism)]
+
+            def make_lines():
+                return [ErrorMechanism(mechs[i].probability,
+                                       [dict(zip(tgt[starts[l]:starts[l + 1]], val[starts[l]:starts[l + 1]]))],
+                                       mechs[i].source)
+                        for l, i in enumerate(line_mechanism)]
+
+            mechanisms = _gc_paused().call(make_lines)
             model = GeneratorLineModel(d, self.num_detectors, self.num_observables, [],
                                        list(self.detector_labels), list(self.observable_labels),
                                        approximate=bool(self.approximate) or replaced,
                                        line_mechanism=line_mechanism)
             model.mechanisms = mechanisms
             return model
-        with _gc_paused():
-            mechanisms, line_mechanism, replaced = _generator_lines(self.mechanisms, d, nd)
+        mechanisms, line_mechanism, replaced = _gc_paused().call(lambda: _generator_lines(self.mechanisms, d, nd))
         return GeneratorLineModel(d, self.num_detectors, self.num_observables, mechanisms,
                                   list(self.detector_labels), list(self.observable_labels),
                                   approximate=bool(self.approximate) or replaced, line_mechanism=line_mechanism)
@@ -7855,7 +7870,8 @@ def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel
     circuit = one_added_up(circuit)
     if not _is_prime(circuit.dimension):
         raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
-    with _gc_paused():
+
+    def build_model():
         compiled = _compile_parts(circuit, True) if has_parts(circuit) else _compile(circuit, gauges=True)
         mechanisms = compiled.mechanisms(merge)
         return DetectorErrorModel(
@@ -7863,6 +7879,8 @@ def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel
             num_observables=_plain_int(compiled.num_observables),
             mechanisms=[ErrorMechanism(1.0, [dict(row)], _GAUGE_SOURCE) for row in compiled.gauges] + mechanisms,
             detector_labels=list(compiled.detector_labels), observable_labels=list(compiled.observable_labels))
+
+    return _gc_paused().call(build_model)
 
 
 # The last _compile of a circuit held as a store (see sdim.program._FrameCache): (the snapshot
@@ -7955,10 +7973,13 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
         IndexError: If a gate acts on a qudit outside the circuit.
     """
     circuit = one_added_up(circuit)
-    with _gc_paused():
+
+    def compile_responses():
         compiled = _compile_parts(circuit) if has_parts(circuit) else _compile(circuit)
         return CompiledResponses(compiled.num_detectors, compiled.num_observables, compiled.detector_labels,
                                  compiled.observable_labels, compiled.locations())
+
+    return _gc_paused().call(compile_responses)
 
 
 def _split_responses(out, n_probes: int) -> tuple:

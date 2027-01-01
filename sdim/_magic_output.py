@@ -1281,9 +1281,12 @@ def _circuit_extended_model(out: _Output, merge: bool = True, independent: tuple
     n_o = rows.n_o
     ext, sources, first = _extended_circuit(out, correction=True, independent=independent)
     # The zero-probability correction rows must stay separate from physical faults.
-    with m._gc_paused():
+    def build_model():
         analysis, faults = m._analyze(ext, compress=True, noise=True)
         model = m._build_model(analysis, faults, merge, merge_before=first)
+        return model
+
+    model = m._gc_paused().call(build_model)
     dem = model.to_dem()
     corr = np.full((n_o, 2), -1, dtype=np.int64)
     position = {q: i for i, q in enumerate(rows.output)}

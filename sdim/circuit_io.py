@@ -404,8 +404,8 @@ def read_circuit(filename):
             not arithmetic on the records, or a gate line is not a valid gate (Circuit.add_gate
             rejects it).
     """
-    with _gc_paused():     # many small objects and no reference cycles
-        return _read_circuit(filename)
+    # Many small objects and no reference cycles.
+    return _gc_paused().call(_read_circuit, filename)
 
 
 _ADD_GATE = Circuit.add_gate
@@ -526,13 +526,16 @@ def _read_native(native, data: bytes, filename) -> Circuit:
 
     def store_in_full(gate_data) -> _OperationStore:
         """The store of the circuit whose gate table is `gate_data`, which its instructions have too."""
-        with _gc_paused():
+
+        def make_store():
             fresh = GateData(dimension)
             if gate_data == fresh:
                 return in_full(gate_data).__dict__["operations"]
             # Somebody has changed the table since. The text is read as it was read then.
             store = in_full(fresh).__dict__["operations"]
             return store._with_table(fresh, gate_data)
+
+        return _gc_paused().call(make_store)
 
     if ((len(data) >= _SMALL_TEXT or _streams.EVENTS) and Circuit.add_gate is _ADD_GATE
             and circuit_module._make_instructions is circuit_module._new_instructions):
@@ -907,7 +910,8 @@ class Snapshot:
         made: dict = {}
         if not _DICT_TYPE.issuperset(map(type, held)):
             return {id(value): _own_value(value, made) for value in held}
-        with _gc_paused():
+
+        def copy_params(made):
             copies = dict(zip(map(id, held), map(dict.copy, held)))
             inner = [value for value in chain.from_iterable(map(dict.values, copies.values()))
                      if type(value) not in _PLAIN_TYPES]
@@ -919,7 +923,9 @@ class Snapshot:
             else:
                 for value in inner:
                     _own_value(value, made)
-        return copies, made
+            return copies, made
+
+        return _gc_paused().call(copy_params, made)
 
     def circuit(self) -> Circuit:
         """

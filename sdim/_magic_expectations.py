@@ -783,9 +783,12 @@ def expectation_model(circuit: Circuit, expectations=None) -> ExpectationModel:
     circuit = one_added_up(circuit)
     if not isinstance(circuit, Circuit):
         raise TypeError(f"expectation_model takes an sdim Circuit, not {type(circuit).__name__}")
-    with _gc_paused():
+
+    def build_model():
         plain, decl = _declarations(circuit, expectations)
         kept = Snapshot(plain)
         out = ExpectationModel(plain, decl)
         out._source = kept                      # `to_dem` reads the circuit again
         return out
+
+    return _gc_paused().call(build_model)

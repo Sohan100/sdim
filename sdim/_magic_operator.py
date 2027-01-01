@@ -469,7 +469,8 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
     if isinstance(circuit, XdemModel):
         return _from_xdem(circuit)
     from .magic import _analyze, _build_model, _expand
-    with _gc_paused():
+
+    def build_operator():
         analysis, faults = _analyze(circuit, compress, noise=True)
         parsed, row_ptr, row_tgt, row_val, shift = faults
         sweep = analysis._sweep
@@ -514,6 +515,8 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
             strict.append(row)
         op = _reduce(model, strict, sweep)
         return op._replace(**_timing(circuit, model, sweep))
+
+    return _gc_paused().call(build_operator)
 
 
 def _virtual_gate_sides(xm) -> list:

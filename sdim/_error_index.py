@@ -123,12 +123,15 @@ class ExplainedErrors(Sequence):
 
     def _read(self, maker, first: int, end: int) -> list:
         """The objects first .. end - 1.  Threads that read one at the same time get the same object."""
-        with _gc_paused():
+
+        def read_objects():
             made = maker.objects(first, end)
             if self._info is not None:
                 self._add_coordinates(made)
             keep = self._made.setdefault
             return [keep(i, error) for i, error in enumerate(made, first)]
+
+        return _gc_paused().call(read_objects)
 
     def _add_coordinates(self, errors: list) -> None:
         at_qudit, at_detector, boundary = self._info

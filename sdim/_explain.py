@@ -311,7 +311,8 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
         raise ValueError(f"explaining errors needs a prime dimension, not {q}")
     if errors is not None and not isinstance(errors, DetectorErrorModel):
         errors = list(errors)
-    with _gc_paused():
+
+    def find_errors():
         # The object has each line of an observable of joined circuits as one of its own.
         if _backend._native() is not None and not repeat([circuit]):
             from ._error_index import explain
@@ -320,6 +321,8 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
             if found is not None:
                 return found
         return _explain(circuit, q, errors, one_location, info)
+
+    return _gc_paused().call(find_errors)
 
 
 def _location(gate: _Gate, powers: list, basis: list, q: int, at_qudit, paulis: dict) -> FaultLocation:

@@ -461,7 +461,8 @@ def compile_sampler_from_carried_state(consumer: Circuit, state: CarriedState, i
         MagicCircuitError: As `decision_model` for the composite circuit, except for the reasons above, and
             STATE_TOO_LARGE when the state vector of one shot needs too much memory or work.
     """
-    with _gc_paused():
+
+    def build_model(decisions):
         comp, ports = _compose(state, consumer, input_qudits)
         decisions = None if decisions is None else tuple(decisions)
         try:
@@ -470,12 +471,18 @@ def compile_sampler_from_carried_state(consumer: Circuit, state: CarriedState, i
             if error.code not in ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES"):
                 raise
             model = JoinedState(comp, error.with_traceback(None), decisions, tuple(ports))
+        return model
+
+    model = _gc_paused().call(build_model, decisions)
     return _sampler_of(model, seed, dtype)
 
 
 def carried_model(consumer: Circuit, state: CarriedState, input_qudits: Sequence[int], decisions=None, *,
                   merge: bool = True) -> DecisionModel:
     """The exact model of a consumer on a carried state; `law(faults, frame=...)` gives the law of one frame."""
-    with _gc_paused():
+
+    def build_model():
         comp, ports = _compose(state, consumer, input_qudits)
         return _decision_model(comp, decisions, merge, tuple(ports))
+
+    return _gc_paused().call(build_model)

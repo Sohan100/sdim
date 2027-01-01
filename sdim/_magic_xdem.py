@@ -1741,7 +1741,7 @@ class _Reader:
         expand = getattr(_native(), "plain_xdem_lines", None)
         # These plain lines cannot form cycles. Avoid repeatedly
         # tracing the growing list while constructing its objects.
-        with _gc_paused():
+        def make_lines():
             if expand is not None:
                 def make_line(p, targets):
                     # A constructor can replace XdemLine for the next row.
@@ -1754,6 +1754,8 @@ class _Reader:
                 for prob, stop in zip(p, ptr):
                     self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
                     start = stop
+
+        _gc_paused().call(make_lines)
         self.n_lines = len(self.lines)
         if not self.ext:
             return XdemModel(self.nd, self.no, tc=self.n_lines, lines=self.lines, extended=False,
@@ -2533,16 +2535,22 @@ def _make_axes(make, packed):
     """sdim._native's xdem_axes: the list of `XdemAxis`."""
     from ._gc import _gc_paused
 
-    with _gc_paused():
-        return make(packed, _PLAIN[2])
+    return _gc_paused().call(_build_axes, make, packed)
+
+
+def _build_axes(make, packed):
+    return make(packed, _PLAIN[2])
 
 
 def _make_lines(make, p, ptr, idx, special, every):
     """sdim._native's xdem_lines: every line in a list, or only the special ones in a dict."""
     from ._gc import _gc_paused
 
-    with _gc_paused():
-        return make(p, ptr, idx, special, _PLAIN[0], every)
+    return _gc_paused().call(_build_lines, make, p, ptr, idx, special, every)
+
+
+def _build_lines(make, p, ptr, idx, special, every):
+    return make(p, ptr, idx, special, _PLAIN[0], every)
 
 
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -2823,13 +2831,15 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
         # A constructor can replace XdemLine for the next row.
         return XdemLine(p, targets, x, rot, late)
 
+    def read_batch(batch):
+        return reader._error.model_batch(
+            batch, reader.nd, reader.no, len(reader.axes),
+            reader._compact_line if reader.compact else make_line,
+            reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0,
+        )
+
     while batch := tuple(itertools.islice(lines, 4096)):
-        with _gc_paused():
-            result = reader._error.model_batch(
-                batch, reader.nd, reader.no, len(reader.axes),
-                reader._compact_line if reader.compact else make_line,
-                reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0,
-            )
+        result = _gc_paused().call(read_batch, batch)
         if result is None:
             return _read_flat(reader, itertools.chain(batch, lines), start)
         records, _, p, ends, idx = result

@@ -393,8 +393,7 @@ class LogicalErrorRate(Experiment, name="ler"):
                 MAX_REPEAT_GATES gates. That check runs before any gate array is allocated.
         """
         self._check(code)
-        with _gc_paused():
-            return self._build(code)
+        return _gc_paused().call(lambda: self._build(code))
 
     def _build(self, code: CSSCode) -> Circuit:
         """The body of `build`, which has checked the code."""

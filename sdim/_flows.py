@@ -808,8 +808,7 @@ def flow_generators(circuit: Circuit) -> list:
     Returns:
         list[Flow]: The generators.  Their inputs carry no phase.
     """
-    with _gc_paused():
-        found = _native(circuit, "flow_generators", Flow, Pauli)
+    found = _gc_paused().call(_native, circuit, "flow_generators", Flow, Pauli)
     return _flow_generators(circuit) if found is None else found
 
 

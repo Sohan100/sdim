@@ -1202,9 +1202,12 @@ def _read_arrays(native, text: str, dimension: int, most: tuple, make, want_info
         # The first append sets up the store's C++ side.
         circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
     tables, ids = _read_tables()
-    with _gc_paused():
+
+    def read_arrays():
         return native.read_stim(text, dimension, tables, ids, *most, make, circuit_module._reuse_or_canonical,
                                 gatedata.parse_pauli_product, want_info)
+
+    return _gc_paused().call(read_arrays)
 
 
 def _store_of_text(native, core, text: str, dimension: int, most: tuple, gate_data):
@@ -1214,8 +1217,11 @@ def _store_of_text(native, core, text: str, dimension: int, most: tuple, gate_da
         return Circuit(num_qudits, dimension, None, gate_data)
 
     if circuit_module._append_known is not circuit_module._first_append_known:
-        with _gc_paused():
-            circuit = native.read_core_arrays(core, *_read_tables(), make, circuit_module._reuse_or_canonical, gatedata.parse_pauli_product)
+        def read_core():
+            return native.read_core_arrays(core, *_read_tables(), make, circuit_module._reuse_or_canonical,
+                                           gatedata.parse_pauli_product)
+
+        circuit = _gc_paused().call(read_core)
         if circuit is not None:
             return circuit.__dict__["operations"]
     read = _read_arrays(native, text, dimension, most, make, False)

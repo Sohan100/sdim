@@ -114,8 +114,7 @@ class ModelStore:
             if len(self.probability) < _FEW:
                 made = self._list(cls)
             else:
-                with _gc_paused():
-                    made = self._list(cls)
+                made = _gc_paused().call(lambda: self._list(cls))
             made = self.made.setdefault("list", made)
         # In one step: another thread can assign `mechanisms`, and its list stays.
         from . import _native

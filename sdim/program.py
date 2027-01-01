@@ -3889,6 +3889,45 @@ def _fill_results(results: list, measured: dict, ops: np.ndarray, values: np.nda
     return [rounds[0] for per_qudit in results for rounds in per_qudit]
 
 
+def _append_measurements(program, n_qudits, qudit_column, deterministic_column, value_column) -> None:
+    """Append the structured frame results, one list per measurement round."""
+    for qudit_index in range(n_qudits):
+        # It may be that len(program.measurement_results[qudit_index]) equals the number of rounds.
+        num_rounds = len(program.measurement_results[qudit_index])
+        for meas_round in range(num_rounds):
+            # Extend the already-existing list for this measurement round
+            program.measurement_results[qudit_index][meas_round].extend(map(
+                MeasurementResult,
+                qudit_column[qudit_index, meas_round].tolist(),
+                deterministic_column[qudit_index, meas_round].tolist(),
+                value_column[qudit_index, meas_round].tolist(),
+            ))
+
+
+def _append_native_results(extend, results, places, of_reference, frame_run, dimension) -> bool:
+    """Append the frame shots with the native extension when it accepts these records."""
+    return bool(extend(MeasurementResult, results, *(place.astype(np.int64) for place in places),
+                       of_reference['deterministic'].astype(bool),
+                       of_reference['measurement_value'].astype(np.int64) % dimension,
+                       np.ascontiguousarray(frame_run.records), dimension))
+
+
+def _append_records(frame_run, reference_results, dimension, results, values, shots) -> None:
+    """Append the frame shots one record at a time."""
+    for r in range(frame_run.records.shape[0]):
+        q = int(frame_run.record_qudit[r])
+        m = int(frame_run.record_round[r])
+        if m >= len(results[q]):
+            continue
+        # The int64 loop: NumPy 1.x would add the int32 records to the reference value in int32.
+        np.add(frame_run.records[r], reference_results[q, m]['measurement_value'], out=values, dtype=np.int64)
+        np.remainder(values, dimension, out=values)
+        deterministic = bool(reference_results[q, m]['deterministic'])
+        results[q][m].extend(map(
+            MeasurementResult, repeat(q, shots), repeat(deterministic, shots), values.tolist()
+        ))
+
+
 def _fast_result_class(cls) -> bool:
     """
     Whether sdim._native may make `cls`'s results as the unchanged dataclass's __init__ makes them
@@ -8637,18 +8676,7 @@ class Program:
         qudit_column = frame_results['qudit_index']
         deterministic_column = frame_results['deterministic']
         value_column = frame_results['measurement_value']
-        with _gc_paused():
-            for qudit_index in range(n_qudits):
-                # It may be that len(self.measurement_results[qudit_index]) equals the number of rounds.
-                num_rounds = len(self.measurement_results[qudit_index])
-                for meas_round in range(num_rounds):
-                    # Extend the already-existing list for this measurement round
-                    self.measurement_results[qudit_index][meas_round].extend(map(
-                        MeasurementResult,
-                        qudit_column[qudit_index, meas_round].tolist(),
-                        deterministic_column[qudit_index, meas_round].tolist(),
-                        value_column[qudit_index, meas_round].tolist(),
-                    ))
+        _gc_paused().call(_append_measurements, self, n_qudits, qudit_column, deterministic_column, value_column)
         return self.measurement_results
 
     def _combine_frame_run(self, frame_run: _FrameRun, reference_results: np.ndarray, dimension: int) -> list:
@@ -8669,25 +8697,10 @@ class Program:
             places = frame_run.record_qudit, frame_run.record_round
             if not len(places[0]) or places[1].max() < reference_results.shape[1]:
                 of_reference = reference_results[places]
-                with _gc_paused():
-                    if extend(MeasurementResult, results, *(place.astype(np.int64) for place in places),
-                              of_reference['deterministic'].astype(bool),
-                              of_reference['measurement_value'].astype(np.int64) % dimension,
-                              np.ascontiguousarray(frame_run.records), dimension):
-                        return results
-        with _gc_paused():
-            for r in range(frame_run.records.shape[0]):
-                q = int(frame_run.record_qudit[r])
-                m = int(frame_run.record_round[r])
-                if m >= len(results[q]):
-                    continue
-                # The int64 loop: NumPy 1.x would add the int32 records to the reference value in int32.
-                np.add(frame_run.records[r], reference_results[q, m]['measurement_value'], out=values, dtype=np.int64)
-                np.remainder(values, dimension, out=values)
-                deterministic = bool(reference_results[q, m]['deterministic'])
-                results[q][m].extend(map(
-                    MeasurementResult, repeat(q, shots), repeat(deterministic, shots), values.tolist()
-                ))
+                if _gc_paused().call(_append_native_results, extend, results, places, of_reference,
+                                     frame_run, dimension):
+                    return results
+        _gc_paused().call(_append_records, frame_run, reference_results, dimension, results, values, shots)
         return results
 
     def _combine_detector_results(self, info : DetectorData, raw_results : DetectorResults, raw_detector_output : bool = False) -> dict[str, list(dict[str, str | np.ndarray])] | tuple[np.array, np.array]:
