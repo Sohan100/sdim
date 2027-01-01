@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 11:00 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 11:28 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -97,7 +97,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] First measurements on `faster-first-measurements` c158b134, merged on Dec 31. 38 of 160 cells were not won, now all are ahead of Stim, with the columns of RESET in our rows, one of them only with 41 runs. One shot, milliseconds before, now and Stim, d = 5 .481, .341, .445, d = 11 1.030, .750, .864, d = 81 of the repetition code 1.374, .948, 1.119
 - [~] With loss 11. First measurements in the default 64 bit integers from 64 shots on, 12 of 18 cells tried are behind Stim, d = 11 with 1,024 shots 8.6 against 4.2 ms. The 160 cells above use dtype="auto" and packed rows
 - [ ] `Program(circuit).simulate(1)` in a new process still loses to TableauSimulator, see loss 9. On small texts reading alone takes longer than the whole call of Stim. At d = 21 the gap is 4 to 6 %
-- [ ] First detector samples of a circuit in a new process, .69 ms for one shot at d = 3 on afedc046, still behind Stim. `first-detector-samples`, Codex, after the next merge. A plain circuit does not need the circuit core where the arrays are as fast
+- [ ] First detector samples of a circuit in a new process, .69 ms for one shot at d = 3 on afedc046, still behind Stim. `first-detector-samples`, Codex, after the next merge. Loading the circuit core alone took .41 ms on another machine, and a plain circuit does not need it where the arrays are as fast
 - [ ] Set-up of small circuits, up to 2 times Stim
 - [ ] Small T gate circuits, 10 of 220 cells behind Clifft
 
@@ -141,7 +141,7 @@ The large branch goes in as three pieces, so that the five branches on top of it
 The owner asked for it on Dec 31. Several of the newest speedups were built against Stim and only take q = 2. The table is free to take on afedc046, matching at q > 2 is in work, the rest of the code comes after loss 11 and the split of `program.py`, all of it before the full grid of part 7.
 
 - [ ] A table of every fast way at q = 2, 3, 5, 101, 65537, 2147483647 and at 4, 6, 36 and 2147483646, first and later calls
-- [ ] One noiseless shot and the default first shot of a text at q > 2. Since afedc046 `simulate(1)` and the tableau method have it at every prime q and the command line at prime q under 128, the default `sample_measurements(1)` has it at every prime q on `measurement-columns-first-shot`. Left are the shot by columns at q > 2 and the default first shot at composite q, where the pilot found over 40 times the time at q = 4 and 6, Codex after that merge
+- [ ] One noiseless shot and the default first shot of a text at q > 2. Since afedc046 `simulate(1)` and the tableau method have it at every prime q and the command line at prime q under 128, the default `sample_measurements(1)` has it at every prime q on `measurement-columns-first-shot`. Left are the shot by columns at q > 2 and the default first shot at composite q, where the pilot found over 40 times the time at q = 4 and 6, Codex after that merge. In a trial 3,774 seeded comparisons at 17 composite q are equal
 - [ ] First measurements at q > 2, the newest step of `faster-first-measurements` takes q = 2 only
 - [ ] One shot of detectors at q > 2 on `single-frame-shot`, Codex. Trial at d = 9 from 9.27 to 1.54 ms at q = 2147483647 and from 2.11 to 1.41 at q = 3. A call of 65 shots after it, the first 3 and first 10 calls and 14 single shots before 65 are all level or faster in the trial, later calls are being timed again
 - [ ] First shot of an extended error model with T gates at q > 2, Codex, after the work above. `_first_call` in sdim/magic.py takes rotating axes only at q = 2, so the first shot takes 139 µs there, 371 at q = 3 and 405 at 2147483647. With it the limit of 16,384 shots and the TypeError for arrays of byte order `>u8`
