@@ -1,5 +1,8 @@
 # Benchmarks
 
+[First and later calls at ten dimensions](EVERY_Q.md) compares the paths taken by circuit,
+measurement, frame, DEM, xDEM and decoder calls, including large and composite q.
+
 `bench_sampling.py` measures the time and peak memory of sdim's detector error model (DEM) build,
 DEM sampler, tableau simulator and frame simulator, and of shepherd's decoders, on surface-code
 memory circuits. It runs two sweeps and fits the exponent of each row against the swept variable:
