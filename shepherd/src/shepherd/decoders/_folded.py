@@ -1459,56 +1459,9 @@ class _LoopMatching(FoldedMatching):
         return state
 
     def _first_lift(self, ptr, det, val):
-        """A unique correction by disjoint edges, before loading PyMatching, or None.
-
-        Write L for the least edge length. Two events that are each other's only neighbour
-        get half the length of their edge each. A single event gets the length of its edge
-        to the boundary. Every chosen edge must be shorter than 2L.
-
-        The sum of these shares is a strict lower bound on every other matching. A different
-        pair of paired events needs at least two edges and has shares below 2L. A single is
-        at least four edges from every other event, and the two shares are below 4L. A path
-        to the boundary from a paired event costs at least L, more than its share. Check that
-        peeling the chosen edges leaves no residual, so later passes have nothing to do.
-        """
+        """Try the same forced edges as on a graph without a loop."""
         graph = self._levels[0].compiled
-        n, q = graph.num_detectors, self.dimension
-        if det.size > 4096 or n * ptr.size >= 1 << 62:
-            return None
-        # Look up the neighbours of every event in the ordered list of (row, detector).
-        # The extra place between rows keeps a boundary (-1) from finding a detector.
-        row = np.repeat(np.arange(ptr.size - 1, dtype=np.int64), np.diff(ptr))
-        base = row * (n + 1)
-        keys = base + det
-        first = graph._adj_start[det]
-        sizes = graph._adj_start[det + 1] - first
-        if sizes.sum() > 1 << 16:
-            return None
-        event = np.repeat(np.arange(det.size), sizes)
-        adj = (first - np.cumsum(sizes) + sizes)[event] + np.arange(event.size)
-        other = graph._adj_other[adj]
-        want = base[event] + other
-        at = np.searchsorted(keys, want)
-        paired = keys[np.minimum(at, det.size - 1)] == want
-        pair = event[paired]
-        if (np.diff(pair) == 0).any():
-            return None
-        single = np.ones(det.size, dtype=bool)
-        single[pair] = False
-        if single.any():
-            close = (row[1:] == row[:-1]) & (np.diff(det) <= 3 * self._reach)
-            if (close & (single[1:] | single[:-1])).any():
-                return None
-        edge = graph._adj_edge[adj[paired | (single[event] & (other == -1))]]
-        if edge.size != det.size or not self._short_edges[edge].all():
-            return None
-        left = graph._edge_u[edge] == det
-        power = (val % q) * np.where(left, graph._inv_u[edge], graph._inv_v[edge]) % q
-        if not power.all() or (power[pair] != power[at[paired]]).any():
-            return None
-        out = np.zeros((ptr.size - 1, self.num_observables), dtype=np.int64)
-        np.add.at(out, row[left], power[left, None] * graph._obs[edge[left]] % q)
-        return out % q
+        return graph._disjoint_lift(ptr, det, val, self._short_edges, self._reach)
 
 
 @matching._mends_graphs
