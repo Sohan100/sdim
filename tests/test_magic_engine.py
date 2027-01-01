@@ -261,6 +261,30 @@ def test_the_rows_do_not_depend_on_what_shots_share(name):
     np.testing.assert_array_equal(np.hstack(parts), want[300:9300])
 
 
+@native_only
+@pytest.mark.parametrize("seed", [1, 2])
+@pytest.mark.parametrize("small_first", [0, 1024, 4097])
+def test_sharing_survives_changes_in_the_space_for_tables(seed, small_first):
+    """Keep the worker across calls that change its budget, including a cut inside a block."""
+    circuit = _wide(f"random-12-40-60-{seed}")
+    worker = engine.prepare(circuit).engine
+    rows, _, _, _ = worker.fault_columns()
+    outputs = rows - len(worker.fault_rows)
+    rng = np.random.default_rng(118)
+    after = rng.integers(1 << 64, size=(48, 4), dtype=np.uint64, endpoint=False)
+    want = _rows(engine.prepare(circuit).engine, 2, after, None, 0, 12288, outputs, 0, True)
+    large, small = 1 << 23, 1 << 19
+    if small_first:
+        got = _rows(worker, 2, after, None, 0, small_first, outputs, small - 1, False)
+        np.testing.assert_array_equal(got, want[:small_first])
+    for first, last, cache, tight in (
+            (0, 1023, large, False), (1023, 1024, large, False), (1024, 1025, large, False),
+            (1025, 4901, large, False), (4901, 7449, small - 1, False), (7449, 9099, small, False),
+            (9099, 9999, 0, True), (9999, 12288, large, False), (0, 12288, large, False)):
+        got = _rows(worker, 2, after, None, first, last, outputs, cache, tight)
+        np.testing.assert_array_equal(got, want[first:last])
+
+
 def test_the_rows_follow_the_law(version):
     for q, seed in ((2, 0), (2, 1), (2, 2), (3, 0), (3, 1)):
         rng = np.random.default_rng([q, seed, 9])

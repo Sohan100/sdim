@@ -928,6 +928,12 @@ public:
             kept_ = kept;
             spare_ = numbers - kept;
         }
+        // The full tables and the shared prefix count different work.
+        // Start a fresh window when a new budget switches between them.
+        if (settles_ && ((!tight && numbers >= 8 * kKnown) != (!tight_ && cap_ >= 8 * kKnown))) {
+            reset_counts();
+            window_ = 4 * kShots;
+        }
         cap_ = numbers;
         tight_ = tight;
     }
@@ -1172,6 +1178,7 @@ private:
         std::fill(at, at + kShots, L ? entries(0, begin()) : 0);
         for (int l = 0; l < L; l++) {
             const Level& v = p_.levels[l];
+            const size_t before = node_state_.size();
             const bool some = keys(v, first, last);
             zero_.assign(v.words + 1, 0);
             const uint64_t* key = some ? key_.data() : zero_.data();
@@ -1192,14 +1199,62 @@ private:
                 entry_[j].t = threshold_[node];
                 entry_[j].to[m] = to;
             }
+            made_[l] += node_state_.size() - before;
             if (entry_.size() > kKnown || held() > cap_) {
+                reset_counts();
                 settles_ = false;
                 forget_entries();
                 outcome_.assign(outcome_.size(), 0);
                 return false;
             }
         }
+        visits_ += static_cast<uint64_t>(last - first);
+        if (visits_ >= window_) {
+            // A quarter of the smallest working budget for these tables.
+            const size_t cut = held() > 2 * kKnown ? sparse_tail() : p_.levels.size();
+            reset_counts();
+            if (cut < p_.levels.size()) {
+                // Allow the prefix to fill before shortening it again.
+                // This window measured every level, even if a smaller
+                // budget had shared only a shorter prefix.
+                shared_ = cut;
+                window_ *= 8;
+                settles_ = false;
+                forget_entries();
+            }
+        }
         return true;
+    }
+
+    // Nodes which most shots use only once cost more to store than to
+    // compute. Avoid growing tables for a run of such levels. Give a
+    // single busy level time to fill its table, and leave the tables
+    // intact if later levels save enough work when the shots meet again.
+    size_t sparse_tail() const {
+        const size_t end = p_.levels.size();
+        size_t cut = end;
+        double stored = 0, separate = 0;
+        bool sparse = false;
+        for (size_t l = end; l-- > 0;) {
+            // Bound the draws of the tail by the size of the old table.
+            if (end - l > entry_.size() / kShots) break;
+            const double work = level_work(p_.levels[l]);
+            stored += work * static_cast<double>(made_[l]);
+            separate += work * static_cast<double>(visits_);
+            const bool missing = 20 * made_[l] > 19 * visits_;
+            if (sparse && missing && 3 * stored > separate) cut = l;
+            sparse = missing;
+        }
+        return cut;
+    }
+
+    double level_work(const Level& v) const {
+        return static_cast<double>(v_.length(v.open)) * static_cast<double>(v.turns.size() + 2) + 64;
+    }
+
+    void reset_counts() {
+        std::fill(made_.begin(), made_.end(), 0);
+        visits_ = 0;
     }
 
     // -------------------------------------------------- what is kept
@@ -1621,8 +1676,7 @@ private:
         double best = 0, cost = 0;
         size_t at = std::min(shared_, p_.levels.size());
         for (size_t l = at; l-- > 0;) {
-            const Level& v = p_.levels[l];
-            const double work = static_cast<double>(v_.length(v.open)) * static_cast<double>(v.turns.size() + 2) + 64;
+            const double work = level_work(p_.levels[l]);
             cost += work * (1.5 * static_cast<double>(made_[l]) - static_cast<double>(visits_));
             if (cost > best) {
                 best = cost;
@@ -1630,9 +1684,8 @@ private:
             }
         }
         if (at < shared_ && at < p_.levels.size()) shared_ = at;
-        std::fill(made_.begin(), made_.end(), 0);
+        reset_counts();
         window_ = std::min<uint64_t>(2 * window_, uint64_t(1) << 40);
-        visits_ = 0;
     }
 
     // Writes outputs from .. from + width - 1 of the shots to rows of that width.
