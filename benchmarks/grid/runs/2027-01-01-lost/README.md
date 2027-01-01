@@ -519,8 +519,8 @@ Ranked with NumPy loaded for both.
 - `scripts/` has the work lists, the driver and the analysis. To repeat a run, check out the
   grid at `1d031c92` with `grid.patch`, set the interpreters as in `env.sh`, and run
   these from this folder, with `GRID_DIR` and `GRID_REPO` pointing at the grid and the built
-  sdim. First `WORKLIST=scripts/worklist-extra.json PREFIX=x- python scripts/driver.py OUTDIR`, then
-  `WORKLIST=scripts/worklist.json python scripts/driver.py OUTDIR`. Then the same work list under
+  sdim. First `WORKLIST=scripts/worklist-extra.json PREFIX=x- python scripts/driver.py OUTDIR/main`, then
+  `WORKLIST=scripts/worklist.json python scripts/driver.py OUTDIR/main`. Then the same work list under
   `GRID_NO_NUMPY=1` with `python scripts/driver.py OUTDIR/asis --asis`, and once more with
   `WORKLIST=scripts/worklist-asis-extra.json PREFIX=x-`. `python scripts/analyze.py OUTDIR` writes
   `comparisons.csv` and the tables, and reads `OUTDIR/main/` and `OUTDIR/asis/`.
