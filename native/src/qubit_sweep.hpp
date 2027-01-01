@@ -105,7 +105,7 @@ struct SparsePhase {
     }
 };
 
-using Vec = View<int64_t>;
+using Vec = View<int64_t, int64_t, as_given>;
 
 template <size_t Words>
 inline Made<Ints, Ints, Ints, Ints, Ints> sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,

@@ -1,6 +1,7 @@
 // Shots that follow a point of phase space, the native twin of sdim/_phase_space.py: the same plans,
 // draws and records as its numba kernels, which say what every step does.  Rows of integers are
 // uint32 here, and at q = 3 the 512 shots of a block are two planes of eight words.
+#include "aligned_copy.hpp"
 #include "compile.hpp"
 #include "frame_events_shared.hpp"
 #include "lengths.hpp"
@@ -9,6 +10,8 @@
 
 #include <algorithm>
 #include <memory>
+#include <new>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -374,6 +377,7 @@ struct RecordsOut {
     char* data = nullptr;
     int64_t stride = 0;
     int itemsize = 0;
+    std::optional<AlignedCopy> copy;        // of records that are not aligned
 
     // The integer array of this shape, whose rows are contiguous.
     void open(nb::handle array, int64_t rows, int64_t cols) {
@@ -387,8 +391,14 @@ struct RecordsOut {
             throw std::invalid_argument("the records need a writeable integer array with contiguous rows");
         data = static_cast<char*>(view.buf);
         stride = view.strides[0];
+        if (AlignedCopy::needed(data, static_cast<size_t>(itemsize)) || stride % itemsize != 0) {
+            if (!copy.emplace().take(data, static_cast<size_t>(itemsize), 2, view.shape, view.strides, true)) throw std::bad_alloc();
+            data = static_cast<char*>(copy->data());
+            stride = cols * itemsize;
+        }
     }
     ~RecordsOut() {
+        copy.reset();
         if (held) PyBuffer_Release(&view);
     }
 };

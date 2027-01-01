@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from . import _backend
 from . import circuit as _circuit
+from ._locks import load_first
 from ._signals import raised_by_signal_handler
 from .gatedata import _held_params
 
@@ -22,11 +23,96 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
         objects.append(params)
         return "t", 0.0, 0, 0, len(objects) - 1
     if gate not in (17, 18):
-        from ._circuit_core import _other_kind
-
-        return _other_kind(gate, params, q, objects)
+        return circuit_core()._other_kind(gate, params, q, objects)
     p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
     return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
+
+
+_loaded_core = None     # sdim._circuit_core, once a call has needed it
+
+
+def circuit_core():
+    """
+    sdim._circuit_core, which is loaded when the first call needs it. A call that holds locks by then should have asked before (see
+    `load_first` of sdim._locks).
+    """
+    if _loaded_core is None:
+        load_first(_load_core)
+    return _loaded_core
+
+
+# The modules with the numba kernels of the calls of a program, which only a process without the extension needs. Numba takes about
+# 0.1 s to load.
+_KERNELS = ("_jit", "_jit_words", "_tasks", "_workers", "_poisson_draw", "_poisson_tables", "_frame_forward_kernel", "frame_packed",
+            "_measurement_records_kernel", "_phase_shots", "_matmul_mod")
+_MODEL = ("dem", "_dem_event_sampler")      # seeded outcomes come from here in Python. About 12 ms
+_ERRORS = ("_jit", "_jit_words", "_tasks", "_workers", "_poisson_draw", "_poisson_tables", "_frame_forward_kernel")
+ready = set()       # the kinds of calls whose modules are all loaded
+
+
+def load_for_calls(call: str, kind: type, composite: bool, has_noise) -> None:
+    """
+    Loads what the first call of a kind needs, before it takes a lock, and notes in `ready` that later ones on a program with this
+    type of tableau need nothing. `composite` is for a q that is not prime. `has_noise()` says whether the circuits have noise, and
+    is only asked where that changes the modules. `call` is one of
+        shot        simulate() with one shot, or with a tableau for each
+        shown       the same with an option for which the tableau runs in Python in any case
+        shots       simulate() with frames
+        tableau     sample_measurements() with this method
+        records     any other sample_measurements()
+        detectors   sample_detectors()
+    """
+    native, sampler, noise = _backend._native() is not None, call in ("records", "detectors"), True
+    if not sampler and (not native or call == "shown"):
+        try:
+            noise = has_noise()
+        except Exception:       # the call itself raises for such a circuit
+            pass
+    if native:
+        names = ("_circuit_core",) if composite == (call != "detectors") else ()
+        if composite and call == "shown":
+            names += ("_composite_shot", *(_ERRORS if noise else ()), *_MODEL)
+    elif sampler or call == "shots":
+        names = _KERNELS if call == "detectors" or not composite else ("_circuit_core", *_KERNELS)
+        if composite and call == "shots":
+            names += ("_composite_shot", *_MODEL)
+    elif composite:
+        names = ("_composite_shot", *(_ERRORS if noise else ()), *_MODEL)
+    else:
+        names = _KERNELS[:2] if noise or call == "tableau" else (*_KERNELS[:4], *_MODEL)
+    if names:
+        load_first(lambda: _load(names))
+    if native and call != "shown" or sampler or noise == composite or call == "tableau" and not composite:
+        ready.add((call, kind))         # these are all that such a call needs with or without noise
+    if native and call != "detectors":
+        ready.add(("simulate", kind))   # any call of simulate() that isn't "shown"
+
+
+def _load(names) -> None:
+    from importlib import import_module
+
+    for name in names:
+        import_module(f".{name}", __package__)
+    if "_circuit_core" in names:
+        _load_core()
+    if "_jit" in names:
+        # What numba makes and loads for its first kernel and the first array, under locks of its own.
+        import numba
+        import numpy as np
+
+        if _backend._native() is not None:
+            numba.typeof(np.empty((1, 1), dtype=np.int64))
+        if not numba.config.DISABLE_JIT:
+            from numba.core.registry import cpu_target
+            cpu_target.typing_context
+            cpu_target.target_context
+
+
+def _load_core() -> None:
+    global _loaded_core
+    from . import _circuit_core     # this waits for another thread's import
+
+    _loaded_core = _circuit_core
 
 
 def core_of_store(store, num_qudits: int, dimension: int, labels: bool = False):

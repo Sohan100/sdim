@@ -6,7 +6,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _streams
+from sdim import Circuit, Program, _backend, _circuit_core, _object_shot, _streams
 from sdim.circuit import operations_of
 
 NOISE = "N1"
@@ -154,7 +154,7 @@ def run(seed, edits, events, monkeypatch):
                 if held is not None:
                     objects += 1
                     assert held[0].totals() == want[0].totals(), (seed, trail)
-                    a, b = (_core_reference.PendingShot(x[0], 0).circuit().operations for x in (held, want))
+                    a, b = (_object_shot.PendingShot(x[0], 0).circuit().operations for x in (held, want))
                     assert a == b, (seed, trail)
             if see:
                 pair.program = pair.program or Program(pair.circuit)

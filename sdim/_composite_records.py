@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._circuit_object import circuit_core
 from ._prime_powers import prime_powers
 
 
@@ -87,12 +88,10 @@ def constants_of(circuits: list, initial, n: int, q: int, relations: tuple, reco
 
             initial = WeylTableau(n, q)      # the qudit -1 of a circuit is the last one of the tableau
     elif initial is None:
-        from ._circuit_core import composite_reference
-
         circuit = circuits[0]
         for more in circuits[1:]:
             circuit = circuit + more
-        found = composite_reference(circuit)
+        found = circuit_core().composite_reference(circuit)
     if found is None:
         values, fixed = _shot(circuits, initial, records)
     else:

@@ -44,6 +44,7 @@
 #include "xdem_shots.hpp"
 
 namespace nb = nanobind;
+using sdim_native::as_given;
 
 namespace {
 
@@ -94,9 +95,9 @@ struct BitGen {
 };
 
 // Generator.choice(shots, size=k, replace=False) into the range of each line of `bad`, one after the other.
-void xdem_redraw(nb::capsule generator, nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> hits,
-                 nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> first,
-                 nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> bad, int64_t shots) {
+void xdem_redraw(nb::capsule generator, nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given> hits,
+                 nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given> first,
+                 nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given> bad, int64_t shots) {
     if (!generator.name() || std::strcmp(generator.name(), "BitGenerator") || shots < 1 || shots >= int64_t{UINT32_MAX})
         throw nb::value_error("xdem_redraw: invalid generator or shots");
     // The draw reads both validated arrays again after releasing the GIL.
@@ -195,8 +196,8 @@ struct Binomial {
     }
 };
 
-using Probabilities = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-using Offsets = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Probabilities = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
+using Offsets = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
 
 // Immutable once published. A retained alias can still edit the probability array,
 // so compare all its bits before reusing the line IDs. Laws depend on the shot count.
@@ -412,7 +413,7 @@ nb::object pcg_bytes(int shots, Probabilities p, const RateIndex& index,
 }
 
 using ByteRows = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-using ByteIds = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using ByteIds = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
 
 // An AVX2 block needs two 32-byte loads. Visit nonempty rows in original
 // order, so the next collision consumes exactly the next NumPy choice.

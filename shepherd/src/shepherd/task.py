@@ -360,7 +360,7 @@ class Task:
             return self.dem()
         fields = self.__dict__
         loops = fields.get("_loops")
-        if loops is None and fields.get("detector_error_model") is None and not has_t_gates(self.circuit):
+        if loops is None and fields.get("detector_error_model") is None:
             found = model_of(self.circuit)
             if isinstance(found, LoopModel):
                 loops = fields.setdefault("_loops", found)

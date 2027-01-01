@@ -18,10 +18,10 @@ namespace {
 
 using U64 = std::uint64_t;
 using I64 = std::int64_t;
-using Words = nb::ndarray<const U64, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-using Rows = nb::ndarray<U64, nb::shape<2, -1>, nb::c_contig, nb::device::cpu>;
-using Labels = nb::ndarray<const I64, nb::ndim<1>, nb::device::cpu>;
-using LabelsOut = nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Words = nb::ndarray<const U64, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
+using Rows = nb::ndarray<U64, nb::shape<2, -1>, nb::c_contig, nb::device::cpu, as_given>;
+using Labels = nb::ndarray<const I64, nb::ndim<1>, nb::device::cpu, as_given>;
+using LabelsOut = nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
 
 // NumPy arrays may be misaligned, which the loops over words must not be given.
 bool aligned(const void* at) { return reinterpret_cast<std::uintptr_t>(at) % 8 == 0; }

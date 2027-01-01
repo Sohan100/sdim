@@ -10,11 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
+- The first shot without noise of a circuit that was read from a Stim text runs in one call of the C++ extension. Reading a d = 11 surface code and `Program.sample_measurements(1)` take 0.8 ms together instead of 3.7. The rows stay the same.
+- `python -m sdim sample` for one shot of a Stim text without noise takes about 20 ms instead of 115, because it no longer imports NumPy.
+- The first tableau shot of a wide text with mostly random outcomes runs by columns of the tableau. For 500 qubits and 100 layers of H, CX and M it takes 13 ms with the reading instead of 50.
 - shepherd: `Task`, `collect` and `run_batch` no longer write out the rounds of a circuit with a long `REPEAT` for `union_find` at every prime q and `pymatching` at q = 2. The ids and the predictions stay the same.
 - shepherd: the `ler` experiment and `NoiseModel.apply` keep the rounds of a memory circuit as a loop, and the decoders of a study's point share one folded error model. So a study of many rounds no longer writes them out. The operations, ids and results files stay the same.
 - shepherd: matching at q = 2 on the graph of a few rounds decodes a tie there too and no longer builds the graph of all rounds for it.
 - A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
 - `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
+- The C++ extension takes the items of an array that does not start at a multiple of their size into memory of its own, and copies them back when it fills the array. It used to read and write them where they were, which C++ does not allow.
+- The first small packed batch of an extended error model in a process takes 12 to 30 % less time, since its check of NumPy's random stream has less to draw.
 
 ## [1.0.0] - 2024-09-19
 

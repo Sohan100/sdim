@@ -30,7 +30,9 @@
 #include <Python.h>
 #include <structmember.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <new>
 #include <vector>
 #include "signals.hpp"
@@ -73,6 +75,7 @@ PyObject* s_num_gates = nullptr;
 PyObject* s_get_gate_name = nullptr;
 PyObject* s_get_gate_id = nullptr;
 PyObject* empty_tuple = nullptr;
+bool known_changed = false;             // whether _KNOWN_CALLS has changed, where it is watched
 
 // A new reference to x as a list of Python ints ([x] for an int, a copy of a list of ints), or
 // nullptr (without an error set) for anything else, an empty list included.
@@ -267,6 +270,67 @@ struct Found {
     bool cacheable = true;      // read from plain gates and dicts only
 };
 
+// The gates whose first call needs no Python: _check_gate reads only their arity, and for N1 and N2 the values of noise_channel and prob.
+struct PlainGate {
+    const char* name;
+    int qudits;
+    enum What : std::uint8_t { bare, sum, noise1, noise2 } what = bare;
+};
+constexpr PlainGate plain_gates[] = {
+    {"H", 1}, {"CNOT", 2}, {"M", 1}, {"RESET", 1}, {"N1", 1, PlainGate::noise1}, {"N2", 2, PlainGate::noise2}, {"DETECTOR", 0, PlainGate::sum},
+    {"LOGICAL_OBSERVABLE", 0, PlainGate::sum}, {"TICK", 0}, {"M_X", 1}, {"CZ", 2}, {"X", 1}, {"Z", 1}, {"P", 1}, {"I", 1}, {"X_INV", 1},
+    {"Z_INV", 1}, {"H_INV", 1}, {"P_INV", 1}, {"CNOT_INV", 2}, {"CZ_INV", 2}, {"SWAP", 2},
+};
+constexpr Py_ssize_t known_limit = 4096;        // sdim.circuit._KNOWN_LIMIT
+
+bool same_str(PyObject* a, PyObject* b) { return a == b || (PyUnicode_CheckExact(a) && PyUnicode_CheckExact(b) && PyUnicode_Compare(a, b) == 0); }
+
+const PlainGate* plain_gate(PyObject* primary) {
+    if (!PyUnicode_CheckExact(primary)) return nullptr;
+    for (const PlainGate& g : plain_gates) {
+        if (PyUnicode_CompareWithASCIIString(primary, g.name) == 0) return &g;
+    }
+    return nullptr;
+}
+
+bool is_text(PyObject* x, const char* text) { return PyUnicode_CheckExact(x) && PyUnicode_CompareWithASCIIString(x, text) == 0; }
+
+// Whether _check_gate passes these parameters of an N1 or N2, which have their defaults: only the usual ones, of the usual types.
+bool plain_noise(const PlainGate& gate, PyObject* params) {
+    if (PyDict_GET_SIZE(params) != (gate.what == PlainGate::noise1 ? 2 : 1)) return false;
+    Py_ssize_t pos = 0;
+    PyObject *k, *v;
+    while (PyDict_Next(params, &pos, &k, &v)) {
+        if (is_text(k, "prob")) {
+            if (!PyFloat_CheckExact(v) || !(PyFloat_AS_DOUBLE(v) >= 0.0 && PyFloat_AS_DOUBLE(v) <= 1.0)) return false;
+        } else if (gate.what != PlainGate::noise1 || !is_text(k, "noise_channel") || !(is_text(v, "d") || is_text(v, "f") || is_text(v, "p"))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether _check_gate passes a call of the gate `primary`, whose arity in the table is `count`, by what the key of the call says.
+bool plain_shape(PyObject* primary, PyObject* count, bool has_control, bool has_target, PyObject* kwargs) {
+    const PlainGate* const gate = plain_gate(primary);
+    int64_t n;
+    if (gate == nullptr || !PyLong_CheckExact(count) || !instruction_int64(count, n) || n != gate->qudits
+        || has_control != (n > 0) || has_target != (n > 1)) {
+        return false;
+    }
+    Py_ssize_t pos = 0;
+    PyObject *k, *v;
+    while (PyDict_Next(kwargs, &pos, &k, &v)) {
+        const bool takes = gate->what == PlainGate::bare ? false
+            : gate->what == PlainGate::sum ? is_text(k, "expr")
+            : is_text(k, "prob") || (gate->what == PlainGate::noise1 && is_text(k, "noise_channel"));
+        if (!takes) return false;
+    }
+    return true;
+}
+
+int first_call(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has_target, PyObject* kwargs, Found& f);
+
 // The lookups of _known_call for a call: 1 when the entry holds, 0 when Python is to check the
 // call, -1 on an error.
 int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has_target, PyObject* kwargs,
@@ -293,7 +357,10 @@ int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has
         }
     }
     PyObject* entry = PyDict_GetItemWithError(known_calls, key);
-    if (entry == nullptr) return PyErr_Occurred() ? -1 : 0;
+    if (entry == nullptr) {
+        if (PyErr_Occurred()) return -1;
+        return first_call(gate_data, gate_name, has_control, has_target, kwargs, f);
+    }
     if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 6) return 0;
     f.entry = nb::borrow(entry);   // _KNOWN_CALLS may change during the comparisons below
     PyObject* upper = PyTuple_GET_ITEM(entry, 0);
@@ -400,6 +467,54 @@ int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has
     if (!f.defaults.is_valid()) return -1;
     if (f.defaults.ptr() != Py_None && !PyDict_CheckExact(f.defaults.ptr())) return 0;
     return 1;
+}
+
+// resolve for a call whose key isn't in _KNOWN_CALLS: puts the entry there that _remember_call would make once _check_gate has passed the
+// call, and goes on with it. 0 for a call that Python is to check, and for a table that isn't plain or gives the gate another name, since
+// the errors of a first call name the gate as _check_gate does.
+int first_call(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has_target, PyObject* kwargs, Found& f) {
+    if (PyDict_GET_SIZE(known_calls) >= known_limit) return 0;
+    PyObject* const fields = dict_of(gate_data);
+    if (fields == nullptr || !PyDict_CheckExact(fields)) return 0;
+    PyObject* const gate_map = PyDict_GetItemWithError(fields, s_gate_map);
+    PyObject* const alias_map = PyDict_GetItemWithError(fields, s_alias_map);
+    if (gate_map == nullptr || alias_map == nullptr || !PyDict_CheckExact(gate_map) || !PyDict_CheckExact(alias_map)) {
+        return PyErr_Occurred() ? -1 : 0;
+    }
+    nb::object upper = nb::steal(upper_of(gate_name));
+    if (!upper.is_valid()) return -1;
+    if (!PyUnicode_CheckExact(upper.ptr())) return 0;
+    nb::object named = nb::borrow(PyDict_GetItemWithError(alias_map, upper.ptr()));
+    if (!named.is_valid()) {
+        if (PyErr_Occurred()) return -1;
+        named = upper;
+    }
+    PyObject* const primary = named.ptr();
+    if (!PyUnicode_CheckExact(primary)) return 0;
+    PyObject* const gate = PyDict_GetItemWithError(gate_map, primary);
+    if (gate == nullptr) return PyErr_Occurred() ? -1 : 0;
+    // Held, since the objects made below can start the collector up to Python 3.11.
+    const nb::object id = nb::borrow(plain_gate_id(gate));
+    if (!id.is_valid() || !PyLong_CheckExact(id.ptr())) return 0;
+    const nb::object count = nb::borrow(PyDict_GetItemWithError(dict_of(gate), s_arg_count));
+    if (!count.is_valid()) return PyErr_Occurred() ? -1 : 0;
+    if (!plain_shape(primary, count.ptr(), has_control, has_target, kwargs)) return 0;
+    nb::object values = nb::none();
+    if (is_text(primary, "N1") || is_text(primary, "N2")) {
+        values = nb::steal(PySet_New(nullptr));     // emit puts the values of the call in it
+        if (!values.is_valid()) return -1;
+    }
+    const nb::object entry = nb::steal(PyTuple_Pack(6, upper.ptr(), primary, id.ptr(), primary, count.ptr(), values.ptr()));
+    if (!entry.is_valid()) return -1;
+    const nb::object key = f.key;
+    // A new key changes nothing that is kept for the others.
+    const bool changed = known_changed;
+    if (PyDict_SetItem(known_calls, key.ptr(), entry.ptr()) < 0) return -1;
+    known_changed = changed;
+    const int found = resolve(gate_data, gate_name, has_control, has_target, kwargs, f);
+    if (found == 1 && same_str(f.name.ptr(), primary)) return 1;
+    if (found >= 0 && PyDict_DelItem(known_calls, key.ptr()) < 0) return -1;
+    return found < 0 ? -1 : 0;
 }
 
 // sdim.pauli_channel._reuse_or_canonical for the two cases it answers from its registries: a
@@ -718,7 +833,17 @@ int emit(PyObject* operations, StoreHint& hint, PyObject* gate_data, PyObject* g
                 PyTuple_SET_ITEM(given.ptr(), i++, v);
             }
             int found = PySet_Contains(values, given.ptr());
-            if (found <= 0) return found;
+            if (found < 0) return -1;
+            if (!found) {
+                // As _check_gate and _remember_call for new values. Not for a name that would change an error (see first_call).
+                PyObject* const primary = PyTuple_GET_ITEM(entry, 1);
+                const PlainGate* const gate = plain_gate(primary);
+                if (gate == nullptr || !PySet_CheckExact(values) || PySet_GET_SIZE(values) >= known_limit || !same_str(name, primary)
+                    || !plain_noise(*gate, params.ptr())) {
+                    return 0;
+                }
+                if (PySet_Add(values, given.ptr()) < 0) return -1;
+            }
             new_given = std::move(given);
         }
     }
@@ -893,6 +1018,10 @@ struct Table {
     unsigned int gate_data_type_version = 0;
     bool valid = false;
     std::vector<PyObject*> watched;       // nullptr once deallocated
+    // A bit for each of them. Every dict of a freed copy comes to on_dict_event, about 80 for one circuit, and nearly none is watched here.
+    std::uint64_t marks[64] = {};
+    static std::size_t mark_of(PyObject* dict) { return (reinterpret_cast<std::uintptr_t>(dict) * 0x9E3779B97F4A7C15ull) >> 52; }
+    bool may_watch(PyObject* dict) const { return marks[mark_of(dict) / 64] >> (mark_of(dict) % 64) & 1; }
     Gates gates;
     std::vector<Resolved> resolved;
 };
@@ -936,7 +1065,6 @@ int next_copy = 0;
 Copy* last_copy = nullptr;
 
 std::uint64_t resolved_generation = 0;    // changed whenever a list of Resolved changes
-bool known_changed = false;
 
 int on_dict_event(PyDict_WatchEvent event, PyObject* dict, PyObject*, PyObject*) {
     // Flags only: no Python code runs here, and nothing is freed.
@@ -957,10 +1085,12 @@ int on_dict_event(PyDict_WatchEvent event, PyObject* dict, PyObject*, PyObject*)
     } else {
         ++pristine.epoch;
     }
-    for (PyObject*& w : table.watched) {
-        if (w == dict) {
-            table.valid = false;
-            if (event == PyDict_EVENT_DEALLOCATED) w = nullptr;
+    if (table.may_watch(dict)) {
+        for (PyObject*& w : table.watched) {
+            if (w == dict) {
+                table.valid = false;
+                if (event == PyDict_EVENT_DEALLOCATED) w = nullptr;
+            }
         }
     }
     return 0;
@@ -991,6 +1121,7 @@ void drop_table() {
         if (w != nullptr) PyDict_Unwatch(watcher, w);
     }
     table.watched.clear();
+    std::fill(std::begin(table.marks), std::end(table.marks), 0);
     table.valid = false;
     retire(table.gates);
     drop_list(table.resolved);
@@ -1008,6 +1139,7 @@ bool watch(PyObject* dict) {
     }
     try {
         table.watched.push_back(dict);
+        table.marks[Table::mark_of(dict) / 64] |= std::uint64_t{1} << (Table::mark_of(dict) % 64);
     } catch (const std::bad_alloc&) {
         PyDict_Unwatch(watcher, dict);
         return false;
@@ -1522,6 +1654,18 @@ PyMethodDef methods[] = {
 
 int append_call(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* target, PyObject* kwargs) {
     return known_calls == nullptr ? 0 : append(circuit, gate_name, control, target, kwargs);
+}
+
+bool is_gate_table_copy(PyObject* function) {
+    return function != nullptr && PyCFunction_CheckExact(function)
+           && PyCFunction_GET_FUNCTION(function) == (PyCFunction)(void (*)(void))guarded<gate_table_copy>;
+}
+
+void fill_gate_table(PyObject* gate_data, PyObject* gate_type, PyObject* templates, PyObject* aliases, PyObject* count) {
+    PyObject* const args[] = {gate_data, gate_type, templates, aliases, count};
+    PyObject* const done = gate_table_copy(nullptr, args, 5);
+    if (done == nullptr) throw nb::python_error();
+    Py_DECREF(done);
 }
 
 void bind_circuit_append(nb::module_& m) {

@@ -20,6 +20,7 @@
 // there and makes c words, and the generator goes on from where the last lane stops.  Each word,
 // and the state after them, is thus the one of stepping one word after the other: the same
 // numbers, at every instruction set (the scalar one steps serially).
+#include "aligned_copy.hpp"
 #include "frame_events.hpp"
 
 #include <nanobind/ndarray.h>
@@ -33,6 +34,8 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1066,14 +1069,18 @@ inline bool fast_layout() {
 
 // A C-contiguous array of `ndim` dimensions of native int64 ('q'), uint64 ('Q'), binary64 ('d')
 // or bool ('?') items, held until the view goes; false for anything else.  An exact ndarray of
-// the canonical dtype is read directly, anything else through the buffer protocol.
+// the canonical dtype is read directly, anything else through the buffer protocol.  `data` is a copy
+// of items that are not aligned (aligned_copy.hpp), and `given` is where they are.
 struct HeldView {
     Py_buffer b{};
     bool held = false;
     void* data = nullptr;
+    const void* given = nullptr;
     Py_ssize_t shape[2] = {0, 0};
     nb::object keep;   // the array read directly, held as the buffer protocol would hold it
+    std::optional<AlignedCopy> copy;
     ~HeldView() {
+        copy.reset();
         if (held) PyBuffer_Release(&b);
     }
     bool take(PyObject* o, char kind, int ndim, bool writable = false) {
@@ -1085,7 +1092,7 @@ struct HeldView {
                 // C-contiguous and aligned, and writeable when asked.
                 const int need = 0x0101 | (writable ? 0x0400 : 0);
                 if (f->descr == want && f->nd == ndim && (f->flags & need) == need) {
-                    data = f->data;
+                    given = data = f->data;
                     for (int i = 0; i < ndim; ++i) shape[i] = f->dimensions[i];
                     keep = nb::borrow(o);
                     return true;
@@ -1104,8 +1111,12 @@ struct HeldView {
                            : kind == 'd' ? (b.itemsize == 8 && f[0] == 'd' && f[1] == 0)
                                          : (b.itemsize == 1 && f[0] == '?' && f[1] == 0);
         if (!ok_kind || b.ndim != ndim) return false;
-        data = b.buf;
+        given = data = b.buf;
         for (int i = 0; i < ndim; ++i) shape[i] = b.shape[i];
+        if (AlignedCopy::needed(data, static_cast<size_t>(b.itemsize))) {
+            if (!copy.emplace().take(b.buf, static_cast<size_t>(b.itemsize), ndim, b.shape, b.strides, writable)) throw std::bad_alloc();
+            data = copy->data();
+        }
         return true;
     }
     size_t n(int axis = 0) const { return static_cast<size_t>(shape[axis]); }
@@ -1818,7 +1829,7 @@ nb::object init_sampled_noise(nb::handle rng, uint64_t seed, nb::handle modes, n
     // The kernel reads and writes the arrays element by element: the same only when the two it
     // writes overlap neither each other nor the two it reads.
     auto span = [](const HeldView& v) {
-        const char* p = static_cast<const char*>(v.data);
+        const char* p = static_cast<const char*>(v.given);
         return std::pair<const char*, const char*>{p, p + v.n() * 8};
     };
     auto apart = [](std::pair<const char*, const char*> a, std::pair<const char*, const char*> b) {
