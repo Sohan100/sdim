@@ -1010,7 +1010,7 @@ def first_row(program, store, held, unread: bool, wide: bool, reset_columns: boo
 # on qubits with noise and the columns of RESET the limit is the first one of _SMALL.
 _SHORT, _PLAN_FIRST, _TINY = 1 << 12, 128, (1024, 512)
 # Up to this many operations at q = 2 a circuit that was made gate by gate gets an object for its plan, without noise and with noise.
-_SMALL = 1536, 2000
+_SMALL = 1536, 2500
 
 
 def _has_forms(noisy: bool, counts: tuple | None, n: int) -> bool:

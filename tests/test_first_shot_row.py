@@ -556,7 +556,7 @@ def test_texts_without_noise(q, tmp_path):
 
 @pytest.mark.parametrize("reset_columns", [True, False])
 @pytest.mark.parametrize("noisy", [True, False])
-@pytest.mark.parametrize("size", [1000, 1100, 1500, 1600, 1900, 2100])
+@pytest.mark.parametrize("size", [1000, 1100, 1500, 1600, 2400, 2600])
 def test_dense_circuits_around_the_limits(size, noisy, reset_columns):
     """Which circuits made gate by gate get an object and a plan in the first call at q = 2, with the rows of a call with a plan."""
     def make():
@@ -576,7 +576,7 @@ def test_dense_circuits_around_the_limits(size, noisy, reset_columns):
     same(*both_ways(make, 5, _reset_columns=reset_columns))
     program = Program(make())
     program.sample_measurements(1, _reset_columns=reset_columns)
-    assert (operations_of(program.circuits[0]).kept_core is not None) is (size <= (2000 if noisy else 1536))
+    assert (operations_of(program.circuits[0]).kept_core is not None) is (size <= (2500 if noisy else 1536))
     assert "_record_plan" in program.__dict__
 
 
@@ -631,7 +631,7 @@ def test_noise_is_told_by_the_store(noisy, monkeypatch):
 def test_noisy_circuits_with_an_object_take_their_row_first(rounds):
     """The lower limit for texts is not for a second program on a circuit that has an object."""
     circuit = chain_code(2, 8, rounds)
-    assert 1536 < native_counts(circuit) <= 2000
+    assert 1536 < native_counts(circuit) <= 2500
     Program(circuit).sample_measurements(1)
     assert operations_of(circuit).kept_core is not None
     searches, own = [], _measurement_records._search
@@ -643,3 +643,60 @@ def test_noisy_circuits_with_an_object_take_their_row_first(rounds):
 
 def native_counts(circuit) -> int:
     return _backend._native().store_counts(operations_of(circuit))[0]
+
+
+def fresh_surface_code(d: int, rounds: int) -> Circuit:
+    """A rotated surface code on qubits with new ancillas in each round and a noise gate at each place where an error can happen."""
+    faces = [(r, c, (r + c) % 2) for r in range(d + 1) for c in range(d + 1)
+             if 0 < r < d and 0 < c < d or r in (0, d) and 0 < c < d and (r + c) % 2 == 1 or c in (0, d) and 0 < r < d and (r + c) % 2 == 0]
+    assert len(faces) == d * d - 1
+    circuit = Circuit(d * d + rounds * len(faces), 2)
+
+    def layer(name, *places):
+        """A gate on each place, with the noise after all of them or before a measurement."""
+        for late in (name != "M", name == "M"):
+            for place in places:
+                if late:
+                    circuit.add_gate(name, *place)
+                else:
+                    for qubit in place:
+                        circuit.add_gate("N1", qubit, prob=.001, noise_channel="d")
+    data = [(qubit,) for qubit in range(d * d)]
+    layer("RESET", *data)
+    circuit.add_gate("TICK")
+    for k in range(rounds):
+        ancillas = range(d * d + k * len(faces), d * d + (k + 1) * len(faces))
+        layer("RESET", *((ancilla,) for ancilla in ancillas))
+        for place in data:
+            circuit.add_gate("N1", *place, prob=.001, noise_channel="d")
+        circuit.add_gate("TICK")
+        turned = [(ancilla,) for ancilla, face in zip(ancillas, faces) if face[2]]
+        for step in range(6):
+            if step in (0, 5):
+                layer("H_INV" if step else "H", *turned)
+            else:
+                pairs = []
+                for ancilla, (r, c, x) in zip(ancillas, faces):
+                    down, right = divmod(step - 1, 2) if x else divmod(step - 1, 2)[::-1]
+                    row, column = r - 1 + down, c - 1 + right
+                    if 0 <= row < d and 0 <= column < d:
+                        pairs.append((ancilla, row * d + column) if x else (row * d + column, ancilla))
+                layer("CNOT", *pairs)
+            circuit.add_gate("TICK")
+        layer("M", *((ancilla,) for ancilla in ancillas))
+    layer("M", *data)
+    return circuit
+
+
+def test_a_surface_code_with_new_ancillas_keeps_its_shot(monkeypatch):
+    """A d = 5 code made gate by gate, whose first call takes three times as long if a limit takes its tableau shot away."""
+    used, make = ways(monkeypatch), partial(fresh_surface_code, 5, 5)
+    circuit = make()
+    for k in range(2302 - native_counts(circuit)):      # its detectors and its observable, which have no part in the limits but their number
+        circuit.add_gate("TICK")
+    assert native_counts(circuit) == 2302
+    row = Program(circuit).sample_measurements(1, _reset_columns=False)
+    assert used == ["shot"] and row.shape == (1, 145)
+    del used[:]
+    same(*both_ways(make, 5, _reset_columns=False))
+    assert used == ["shot"]
