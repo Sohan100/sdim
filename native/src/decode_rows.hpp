@@ -55,6 +55,9 @@ class DetectorRows {
         return static_cast<const char*>(view_.buf) + (s == 0 ? 0 : s * view_.strides[0]);
     }
     int64_t bytes() const { return static_cast<int64_t>(view_.len); }
+    int64_t contiguous_width() const {
+        return ok && view_.strides[0] == view_.len / shots ? view_.strides[0] : 0;
+    }
 
     // Calls f(row pointer of the item type, whether the items are booleans).
     template <class F>

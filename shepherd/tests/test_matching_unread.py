@@ -246,7 +246,8 @@ def test_uniform_pairs_only_take_unique_short_matchings():
     other = _equal_edges(3)
     other.matching_passes = 1
     np.testing.assert_array_equal(result, other._decode_blocks(rows))
-    assert seen == [(1, 2, 3), (0, 5), (1, 3), (2,)]
+    # The two events at 0 and 5 each have a boundary edge and share no neighbour.
+    assert seen == [(1, 2, 3), (1, 3), (2,)]
 
 
 @pytest.mark.skipif(not hasattr(getattr(matching._sdim_native(), "LiftRows", None), "_uniform"),

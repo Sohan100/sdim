@@ -464,6 +464,32 @@ nb::tuple lift_pass(I64Out2 residuals, I64Out2 out, I64In1 shots, I64In2 pairs, 
 // `_match_and_lift` for a few shots in one call, from the caller's rows to the predictions.  `decode` is
 // `_edges_call`'s function, called once per shot and pass.  None, with nothing done, for rows that Python
 // must look at (see DetectorRows) and where the lift fails, whose error Python then raises.
+#ifdef SDIM_LIFT_X86
+// The large-q detector arrays use 32-bit entries. Read only nonzero
+// lanes, in order, including values with a zero low byte.
+template <typename V, class F>
+SDIM_LIFT_TARGET("avx2")
+void lift_residues_avx2(const V* row, int64_t nodes, int64_t q, F&& take) {
+    static_assert(sizeof(V) == 4);
+    const auto zero = _mm256_setzero_si256();
+    int64_t t = 0;
+    for (; t + 8 <= nodes; t += 8) {
+        const auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + t));
+        const auto off = _mm256_castsi256_ps(_mm256_cmpeq_epi32(v, zero));
+        unsigned mask = ~static_cast<unsigned>(_mm256_movemask_ps(off)) & 255u;
+        for (; mask; mask &= mask - 1) {
+            const int64_t k = t + std::countr_zero(mask);
+            const int64_t value = sdim_native::residue(row[k], q);
+            if (value) take(k, value);
+        }
+    }
+    for (; t < nodes; ++t) {
+        const int64_t value = sdim_native::residue(row[t], q);
+        if (value) take(t, value);
+    }
+}
+#endif
+
 class LiftRows {
   public:
     LiftRows(nb::object decode, BoolIn1 matchable, int64_t detectors, int64_t observables, I64In1 adj_start,
@@ -490,32 +516,78 @@ class LiftRows {
         uniform_ = true;
     }
 
+    // A short batch of literal zeros needs neither a graph traversal nor the arrays of a lift.
+    // A nonzero multiple of q or an unusual layout is left to the ordinary solver.
+    static nb::object quiet(nb::handle detections, int64_t detectors, int64_t observables) {
+        const sdim_native::DetectorRows rows(detections.ptr(), detectors, 64);
+        static constexpr uint8_t zero[8192] = {};
+        if (!rows.ok || rows.contiguous_width() <= 0 || rows.bytes() > static_cast<int64_t>(sizeof zero) ||
+            observables < 1 || observables > (int64_t{1} << 20) / rows.shots ||
+            std::memcmp(rows.row(0), zero, static_cast<size_t>(rows.bytes())) != 0)
+            return nb::none();
+        auto& np = sdim_native::numpy_out_detail::numpy();
+        void* data = nullptr;
+        nb::object out = nb::steal(np.empty(np.i64, 2, static_cast<size_t>(rows.shots),
+                                            static_cast<size_t>(observables), data));
+        if (!out.is_valid()) throw nb::python_error();
+        std::memset(data, 0, static_cast<size_t>(rows.shots * observables) * sizeof(int64_t));
+        return out;
+    }
+
     bool uniform() const { return uniform_; }
+    bool direct_only() const { return decode_.is_none(); }
 
     nb::object decode(nb::handle detections, int64_t passes) {
-        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, uniform() ? 4096 : sdim_native::kFewRows);
+        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, uniform() ? (1 << 17) : sdim_native::kFewRows);
         if (!rows.ok) return nb::none();
-        // Above 64 shots, leave busy batches to the general lift. In repetition
-        // memories the crossover was between eight and eighteen events per row.
-        // Read before calling any matcher, so a fallback never decodes twice.
+        // Above 64 shots, leave busy batches to the general lift. Large graphs
+        // can have more events yet still consist almost entirely of separated
+        // pairs. Read before calling any matcher so a fallback never decodes twice.
+        constexpr int group = 32;
+        static_assert(sdim_native::kFewRows % group == 0);
+        static constexpr uint8_t zero[4096] = {};
+        size_t group_bytes = 0;
         if (rows.shots > 64 && uniform()) {
             constexpr int64_t sample = 32;
+            // At a few percent of a large graph the forced pairs can still pay up to the
+            // 64-event limit of the leaf scan. Keep the earlier cutoff on smaller graphs.
+            const int64_t limit = std::max(std::clamp<int64_t>(detectors_ / 16, 12, 32),
+                                           std::min<int64_t>(detectors_ / 32, 64));
             int64_t events = 0;
             for (int64_t s = 0; s < sample; ++s) {
                 rows.read(s * rows.shots / sample, [&](const auto* row, bool boolean) {
                     sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d,
                                                  [&](int64_t, int64_t) { ++events; });
                 });
-                if (events > 12 * sample) return nb::none();
+                if (events > limit * sample) return nb::none();
             }
+            // At low noise whole groups of short rows are often empty. The
+            // sample decides only whether to look, never whether to skip.
+            const int64_t width = rows.contiguous_width();
+            if (events <= 2 && width > 0 && width <= static_cast<int64_t>(sizeof zero) / group)
+                group_bytes = static_cast<size_t>(group * width);
         }
+#ifdef SDIM_LIFT_X86
+        const auto isa = sdim_native::best_isa();
+        const bool wide = detectors_ >= 64 && (isa == sdim_native::Isa::avx2 || isa == sdim_native::Isa::avx512);
+#endif
         return solve(rows.shots, passes, [&](int64_t s, Work& work) {
+            if (group_bytes && s % group == 0 && rows.shots - s >= group &&
+                std::memcmp(rows.row(s), zero, group_bytes) == 0)
+                return group;
+            const auto take = [&](int64_t t, int64_t v) {
+                work.residual[static_cast<size_t>(t)] = v;
+                work.used.push_back(t);
+            };
             rows.read(s, [&](const auto* row, bool boolean) {
-                sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d, [&](int64_t t, int64_t v) {
-                    work.residual[static_cast<size_t>(t)] = v;
-                    work.used.push_back(t);
-                });
+#ifdef SDIM_LIFT_X86
+                if constexpr (sizeof(*row) == 4) {
+                    if (wide) return lift_residues_avx2(row, detectors_, graph_.d, take);
+                }
+#endif
+                sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d, take);
             });
+            return 1;
         });
     }
 
@@ -546,6 +618,7 @@ class LiftRows {
                     work.used.push_back(t);
                 }
             }
+            return 1;
         });
     }
 
@@ -561,12 +634,23 @@ class LiftRows {
         std::unique_ptr<Work> work = pool_.take();
         if (!work) work = std::make_unique<Work>(detectors_);
         Seen seen;
-        for (int64_t s = 0; s < shots; ++s, predicted += no) {
-            if (s && s % sdim_native::kFewRows == 0) seen.clear();
+        bool active = false;
+        for (int64_t s = 0; s < shots;) {
+            // Up to eight detectors give at most 255 distinct nonempty event
+            // sets. Their paths fit even if we keep them for the entire batch.
+            if (s && s % sdim_native::kFewRows == 0) {
+                if (PyErr_CheckSignals() != 0) throw nb::python_error();
+                if (!uniform_ || detectors_ > 8) seen.clear();
+            }
             work->used.clear();
-            read(s, *work);
+            auto* row = predicted;
+            const int n = read(s, *work);
+            s += n;
+            predicted += static_cast<size_t>(n) * no;
+            if (work->used.empty()) continue;
+            active = true;
             // An exception leaves residuals behind, so it drops the work arrays with them.
-            const bool done = lift(*work, shots > 1 ? &seen : nullptr, passes, predicted);
+            const bool done = lift(*work, shots > 1 ? &seen : nullptr, passes, row);
             for (const int64_t t : work->used) work->residual[static_cast<size_t>(t)] = 0;
             if (!done) {
                 pool_.give_back(std::move(work));
@@ -574,6 +658,8 @@ class LiftRows {
             }
         }
         pool_.give_back(std::move(work));
+        // Charge a first call with events against the same budget as the sparse shortcut.
+        if (direct_only()) return nb::make_tuple(out, active);
         return out;
     }
 
@@ -596,7 +682,7 @@ class LiftRows {
         explicit Work(int64_t nd) : residual(static_cast<size_t>(nd), 0), peeler(nd, 16) {}
         std::vector<int64_t> residual;    // zeros between shots
         std::vector<int64_t> used;        // the detectors whose residual may be non-zero
-        std::vector<int64_t> events, pairs;
+        std::vector<int64_t> events, pairs, direct;
         Peeler peeler;
     };
 
@@ -610,41 +696,157 @@ class LiftRows {
     };
     using Seen = std::unordered_map<std::vector<int64_t>, nb::object, EventsHash>;
 
-    // k fired detectors need at least ceil(k/2) edges. At equal positive
-    // weights any solution attaining that bound is optimal. Equality requires
-    // disjoint fired pairs, with one fired-to-boundary edge when k is odd.
-    // If the induced graph is just those pairs and at most one isolated node,
-    // that edge set is unique. Leave every tie and longer path to PyMatching.
+    // With equal positive weights, each path costs at least one edge per
+    // fired endpoint, except a direct pair saves one edge. A disjoint union
+    // of pairs and isolated boundary neighbours attains this lower bound.
+    // Every pair is forced. Two isolated events can still tie by going
+    // through one common neighbour instead of taking their boundary edges.
+    // Rule that out before accepting more than one boundary edge.
+    bool separate(const Work& work, int64_t x, int64_t a, int64_t b) const {
+        if (b - a > 16) return false;
+        for (size_t i = 1; i < work.pairs.size(); i += 2) {
+            if (work.pairs[i] != -1) continue;
+            const int64_t y = work.pairs[i - 1];
+            const int64_t lo = graph_.adj_start.data()[y], hi = graph_.adj_start.data()[y + 1];
+            if (hi - lo > 16 || y == x) return false;
+            for (int64_t k = a; k < b; ++k) {
+                const int64_t z = graph_.adj_other.data()[k];
+                if (z < 0) continue;
+                for (int64_t t = lo; t < hi; ++t)
+                    if (graph_.adj_other.data()[t] == z) return false;
+            }
+        }
+        return true;
+    }
+
+    // The fired subgraph can have more edges than the answer, for example
+    // four consecutive events in a chain. To attain the same lower bound,
+    // every non-isolated event must still have a direct partner. Eliminate
+    // leaves only if this proves a unique perfect matching of all of them.
+    bool forced_pairs(Work& work) const {
+        const size_t n = work.events.size();
+        if (n > 64) return false;
+        work.pairs.clear();
+        uint64_t neighbours[64] = {};
+        uint64_t active = 0;
+        size_t singles = 0;
+        const auto first = work.events.begin(), last = work.events.end();
+        for (size_t i = 0; i < n; ++i) {
+            const int64_t x = work.events[i];
+            const int64_t a = graph_.adj_start.data()[x], b = graph_.adj_start.data()[x + 1];
+            if (a < 0 || b <= a || static_cast<size_t>(b) > graph_.adj_other.shape(0)) return false;
+            bool boundary = false;
+            for (int64_t t = a; t < b; ++t) {
+                const int64_t y = graph_.adj_other.data()[t];
+                if (y == -1) {
+                    if (boundary) return false;
+                    boundary = true;
+                    continue;
+                }
+                if (y < 0 || y == x || static_cast<size_t>(y) >= matchable_.size()) return false;
+                if (!matchable_[y] || !work.residual[y]) continue;
+                const auto at = std::lower_bound(first, last, y);
+                if (at == last || *at != y) return false;
+                const auto bit = uint64_t{1} << (at - first);
+                if (neighbours[i] & bit) return false;
+                neighbours[i] |= bit;
+            }
+            if (neighbours[i]) {
+                active |= uint64_t{1} << i;
+            } else {
+                if (!boundary || singles >= 8 || (singles && !separate(work, x, a, b))) return false;
+                ++singles;
+                work.pairs.push_back(x);
+                work.pairs.push_back(-1);
+            }
+        }
+        while (active) {
+            uint64_t left = active;
+            while (left) {
+                const int i = std::countr_zero(left);
+                const uint64_t to = neighbours[i] & active;
+                if (!to) return false;
+                if (std::has_single_bit(to)) {
+                    const int j = std::countr_zero(to);
+                    const uint64_t from = uint64_t{1} << i;
+                    if (!(neighbours[j] & from)) return false;
+                    work.pairs.push_back(work.events[std::min(i, j)]);
+                    work.pairs.push_back(work.events[std::max(i, j)]);
+                    active &= ~(to | from);
+                    break;
+                }
+                left &= left - 1;
+            }
+            if (!left) return false;   // no forced edge, keep PyMatching's choice
+        }
+        return true;
+    }
+
     bool direct_pairs(Work& work) const {
         work.pairs.clear();
-        bool odd = false;
+        work.direct.clear();
+        size_t singles = 0;
         for (const int64_t x : work.events) {
             const int64_t a = graph_.adj_start.data()[x], b = graph_.adj_start.data()[x + 1];
             if (a < 0 || b <= a || static_cast<size_t>(b) > graph_.adj_other.shape(0)) return false;
-            int64_t y = -1;
+            int64_t y = -1, edge = -1;
             bool boundary = false;
             for (int64_t k = a; k < b; ++k) {
                 const int64_t z = graph_.adj_other.data()[k];
                 if (z == -1) {
                     if (boundary) return false;
                     boundary = true;
+                    if (y == -1) edge = graph_.adj_edge.data()[k];
                 } else {
                     if (z < 0 || z == x || static_cast<size_t>(z) >= matchable_.size()) return false;
                     if (!matchable_[z] || !work.residual[z]) continue;
-                    if (y != -1) return false;
+                    if (y != -1) {
+                        work.direct.clear();
+                        return forced_pairs(work);
+                    }
                     y = z;
+                    edge = graph_.adj_edge.data()[k];
                 }
             }
             if (y == -1) {
-                if (!boundary || odd) return false;
-                odd = true;
+                if (!boundary || singles >= 8 || (singles && !separate(work, x, a, b))) return false;
+                ++singles;
             } else if (x > y) {
                 continue;
             }
+            work.direct.push_back(edge);
             work.pairs.push_back(x);
             work.pairs.push_back(y);
         }
-        return work.pairs.size() == work.events.size() + static_cast<size_t>(odd);
+        return work.pairs.size() == work.events.size() + singles;
+    }
+
+    // For disjoint one-edge components the peeler pops v first, or u
+    // if v is the boundary. All endpoints already belong to work.used.
+    bool peel_pairs(Work& work, int64_t* predicted) const {
+        const int64_t d = graph_.d;
+        for (size_t i = 0; i < work.direct.size(); ++i) {
+            const size_t e = static_cast<size_t>(work.direct[i]);
+            if (e >= graph_.edge_u.shape(0)) return false;
+            const auto u = graph_.edge_u.data()[e], v = graph_.edge_v.data()[e];
+            const auto x = work.pairs[2 * i], y = work.pairs[2 * i + 1];
+            if (u < 0 || !((u == x && v == y) || (u == y && v == x))) return false;
+            const int64_t inv = v < 0 ? graph_.inv_u.data()[e] : graph_.inv_v.data()[e];
+            if (!inv) return false;
+            const int64_t charge = work.residual[v < 0 ? u : v];
+            const int64_t a = inv == 1 ? charge : inv == d - 1 ? d - charge : mod(wmul(charge, inv), d);
+            const auto subtract = [d, a](int64_t r, int64_t c) {
+                if (c == 1) return r >= a ? r - a : r + (d - a);
+                if (c == d - 1) return r >= d - a ? r - (d - a) : r + a;
+                return mod(wsub(r, wmul(a, c)), d);
+            };
+            work.residual[u] = subtract(work.residual[u], graph_.coef_u.data()[e]);
+            if (v >= 0) work.residual[v] = subtract(work.residual[v], graph_.coef_v.data()[e]);
+            const auto* obs = graph_.obs.data() + e * static_cast<size_t>(observables_);
+            for (int64_t j = 0; j < observables_; ++j)
+                if (obs[j]) predicted[j] = mod(wadd(predicted[j], wmul(a, obs[j])), d);
+        }
+        return true;
     }
 
     bool lift(Work& work, Seen* seen, int64_t passes, int64_t* predicted) const {
@@ -668,9 +870,16 @@ class LiftRows {
             // Test the complete event set, including every unread component.
             // An unresolved row reaches PyMatching with no event removed.
             if (uniform_ && direct_pairs(work)) {
+                if (!work.direct.empty() && graph_.d <= INT32_MAX) {
+                    if (!peel_pairs(work, predicted)) return false;
+                    continue;
+                }
                 ends = work.pairs.data();
                 count = work.pairs.size() / 2;
             } else {
+                // With no matching graph yet, decline the whole batch at
+                // the first tie. The caller has seen none of the predictions.
+                if (direct_only()) return false;
                 void* data = nullptr;
                 // PyMatching is deterministic, so equal events are matched once.
                 nb::object* known = seen == nullptr ? nullptr : &(*seen)[work.events];
@@ -724,11 +933,13 @@ void bind_decode_lift(nb::module_& m) {
     nb::class_<LiftRows>(m, "LiftRows", nb::type_slots(slots))
         .def(nb::init<nb::object, BoolIn1, int64_t, int64_t, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1,
                       I64In1, I64In1, I64In2, int64_t, nb::object>(),
-             "decode"_a, "matchable"_a.noconvert(), "num_detectors"_a, "num_observables"_a, "adj_start"_a.noconvert(),
+             "decode"_a.none(), "matchable"_a.noconvert(), "num_detectors"_a, "num_observables"_a, "adj_start"_a.noconvert(),
              "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
              "coef_u"_a.noconvert(), "coef_v"_a.noconvert(), "inv_u"_a.noconvert(), "inv_v"_a.noconvert(),
              "obs"_a.noconvert(), "d"_a, "unread"_a = nb::none())
+        .def_static("_quiet", &LiftRows::quiet, "detections"_a, "num_detectors"_a, "num_observables"_a)
         .def_prop_ro("_uniform", &LiftRows::uniform)
+        .def_prop_ro("_direct_only", &LiftRows::direct_only)
         .def("_uniform_edges", &LiftRows::uniform_edges, "weight"_a.noconvert())
         .def("_sparse", &LiftRows::sparse, "ptr"_a.noconvert(), "det"_a.noconvert(), "val"_a.noconvert(), "passes"_a)
         .def("__call__", &LiftRows::decode, "detections"_a.none(), "passes"_a,
