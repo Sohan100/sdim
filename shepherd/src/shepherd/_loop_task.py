@@ -160,7 +160,7 @@ def takes(decoder: Any, q: int) -> bool:
     """Whether `decoder` can be compiled from a LoopModel. One that is kept on disk is compiled from the written-out model."""
     from shepherd.decoder_cache import is_cacheable
     from shepherd.decoders._from_circuit import _takes
-    return _takes(decoder, q, for_task=True) and not is_cacheable(decoder)
+    return _takes(decoder, q) and not is_cacheable(decoder)
 
 
 def _joined(parts: list[tuple]) -> tuple:

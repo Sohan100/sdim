@@ -154,3 +154,124 @@ def test_first_lift_of_single_edges(q, monkeypatch):
     monkeypatch.setattr(matching, "_is_loaded", lambda: False)
     monkeypatch.setattr(graph, "_lift_sparse", lambda *args: pytest.fail("the first lift should settle the row"))
     np.testing.assert_array_equal(short.decode_shots(data), expected)
+
+
+@pytest.mark.parametrize("q", (3, 65537, 2147483647))
+def test_first_match_from_a_circuit(q, monkeypatch, tmp_path):
+    """A direct decoder, including its pickled form, must give the answers of the full model."""
+    from concurrent.futures import ThreadPoolExecutor
+    from sdim.dem import DetectorErrorModel
+    from shepherd.benchmarking.ler import z_memory_circuit
+    from shepherd.codes.css import repetition_code
+    from shepherd.decoders._from_circuit import _folded_model, decoder_for_circuit, decoder_for_folded
+
+    circuit = z_memory_circuit(repetition_code(9, q), p=0.0001, rounds=2048)
+    decoder = Decoder.create("pymatching")
+    dem = DetectorErrorModel.from_circuit(circuit)
+    flat = decoder.compile_decoder_for_dem(dem)
+    made = decoder_for_circuit(decoder, circuit)
+    assert isinstance(made, _folded._LoopMatching)
+    rows = dem.compile_sampler(seed=514).sample(29)[0].astype(np.int64)
+    rows[0] = 0
+    rows[1::4] *= -1
+    rows[2::5] += q
+    want = flat.decode_shots(rows)
+    reloaded = pickle.loads(pickle.dumps(made))
+    # Exercise the serialized fallback when edge names have no single repeated offset.
+    with monkeypatch.context() as patch:
+        patch.setattr(made, "_lines", False)
+        separate = pickle.loads(pickle.dumps(made))
+    monkeypatch.setattr(_folded, "_LIFT_VALUES", 4 * flat.num_detectors)
+    mapped = np.memmap(tmp_path / "rows", mode="w+", dtype=rows.dtype, shape=rows.shape)
+    mapped[:] = rows
+    fired = made._fired
+
+    def bounded(batch):
+        assert batch.size <= _folded._LIFT_VALUES
+        return fired(batch)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(made, "_fired", bounded)
+        np.testing.assert_array_equal(made.decode_shots(mapped), want)
+    for short in (made, reloaded, separate, decoder_for_folded(decoder, _folded_model(circuit))):
+        np.testing.assert_array_equal(short.decode_shots(rows[:1]), want[:1])
+        assert short._whole is None
+        np.testing.assert_array_equal(short.decode_shots(rows[::-1]), want[::-1])
+        np.testing.assert_array_equal(short._decode_shots_threads(rows, 3), want)
+        ptr, det, val = sdim_native().fired_detectors(rows, q)
+        np.testing.assert_array_equal(short.decode_shots_sparse(ptr, det, val), want)
+        with ThreadPoolExecutor(3) as pool:
+            groups = list(pool.map(short.decode_shots, np.array_split(rows, 5)))
+        np.testing.assert_array_equal(np.concatenate(groups), want)
+        # A uint64 outside signed range needs reduction before conversion, even on a byte-swapped array.
+        unsigned = rows.astype(np.dtype("u8").newbyteorder("S"))
+        unsigned[0, 0] = 2**64 - 1
+        np.testing.assert_array_equal(short.decode_shots(unsigned), flat.decode_shots(unsigned))
+        # One region spanning the whole graph, then repeat the sparse rows.
+        dense = np.zeros((1, rows.shape[1]), dtype=np.uint8)
+        dense[0, ::max(1, short._radius)] = 1
+        np.testing.assert_array_equal(short.decode_shots(dense), flat.decode_shots(dense))
+        assert short._whole is not None
+        np.testing.assert_array_equal(short.decode_shots(rows), want)
+        got = short.decode_shots_with_lines(rows[:3])
+        expected = flat.decode_shots_with_lines(rows[:3])
+        for a, b in zip(got, expected, strict=True):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_repeated_columns_match_individual_passes():
+    """Include an empty stretch, detectors untouched by a pass, and empty observable columns."""
+    rng = np.random.default_rng(234)
+    for i in range(60):
+        count = int(rng.integers(1, 44))
+        ptr = np.cumsum(np.r_[0, rng.integers(0, 6, count)], dtype=np.int64)
+        edges = _folded.Edges(ptr, rng.integers(0, 73, ptr[-1]), rng.integers(-4, 4, ptr[-1]),
+                              rng.integers(0, 17, (count, i % 4)), rng.random(count), 73)
+        first = int(rng.integers(count))
+        size = int(rng.integers(count - first + 1))
+        step = int(rng.integers(1, 19))
+        period = _folded.Period(first, size, step)
+        more = i + 2
+        parts = [edges.part(0, first, 0)]
+        parts.extend(edges.part(first, first + size, step * k) for k in range(more))
+        parts.append(edges.part(first, count, more * step))
+        expected = _folded._joined(parts, edges.num_detectors + more * step)
+        actual = _folded.with_more_passes(edges, period, more)
+        assert _folded._same(actual, expected)
+        for a, b in zip(actual[:5], expected[:5]):
+            assert a.dtype == b.dtype
+
+
+def test_reloaded_matcher_with_no_observables():
+    """A nonempty syndrome still has no recorded corrections if there is nothing to predict."""
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+    decoder = Decoder.create("pymatching")
+
+    def build(k):
+        lines = []
+        for i in range(k):
+            lines.append(ErrorMechanism(0.01, [{i: 1}]))
+            if i:
+                lines.append(ErrorMechanism(0.01, [{i - 1: 1, i: 2}]))
+        return decoder.compile_decoder_for_dem(DetectorErrorModel(3, k, 0, lines))
+
+    short = _folded._LoopMatching(build, 800, 12, 96, as_whole=True)
+    reloaded = pickle.loads(pickle.dumps(short))
+    rows = np.zeros((4, 800), dtype=np.int64)
+    rows[1, 2] = 2
+    rows[3, -2:] = [1, 2]
+    flat = build(800)
+    for batch in (rows, rows[:0], np.full(rows.shape, None, dtype=object)):
+        np.testing.assert_array_equal(reloaded.decode_shots(batch), flat.decode_shots(batch))
+        np.testing.assert_array_equal(reloaded._decode_shots_threads(batch, 2), flat.decode_shots(batch))
+        expected = flat.decode_shots_with_lines(batch)
+        assert expected[2].size == 0
+        for a, b in zip(reloaded.decode_shots_with_lines(batch), expected, strict=True):
+            np.testing.assert_array_equal(a, b)
+    with pytest.raises(ValueError, match="shape"):
+        reloaded.decode_shots_with_lines(rows[:, :-1])
+    with pytest.raises(ValueError, match="shape"):
+        reloaded.decode_shots(rows[:, :-1])
+    with pytest.raises(ValueError, match="threads"):
+        reloaded._decode_shots_threads(rows, 0)

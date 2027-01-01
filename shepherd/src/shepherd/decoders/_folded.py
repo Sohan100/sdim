@@ -195,6 +195,29 @@ def find_period(short: Edges, longer: Edges) -> Period:
 def with_more_passes(edges: Edges, period: Period, more: int) -> Edges:
     """The edges with `more` further passes."""
     first, m, s = period
+    if more > 1:
+        # Fill a column in one allocation. Each pass adds s to the detector numbers
+        # and one pass of detector entries to the pointers. Other columns repeat.
+        def expand(column, start, width, stride=0):
+            shape = column.shape[1:]
+            result = np.empty((len(column) + more * width, *shape), dtype=column.dtype)
+            result[:start] = column[:start]
+            end = start + more * width
+            added = result[start:end].reshape(more, width, *shape)
+            one = column[start:start + width]
+            if stride:
+                np.add(one, np.arange(more, dtype=np.int64)[:, None] * stride, out=added)
+                np.add(column[start:], more * stride, out=result[end:])
+            else:
+                added[:] = one
+                result[end:] = column[start:]
+            return result
+
+        a = int(edges.ptr[first])
+        count = int(edges.ptr[first + m]) - a
+        return Edges(expand(edges.ptr, first, m, count), expand(edges.det, a, count, s),
+                     expand(edges.coef, a, count), expand(edges.obs, first, m),
+                     expand(edges.value, first, m), edges.num_detectors + more * s)
     parts = [edges.part(0, first, 0)]
     parts += [edges.part(first, first + m, i * s) for i in range(more)]
     parts.append(edges.part(first, len(edges), more * s))
@@ -331,6 +354,8 @@ _MOST_HOPS = 16
 _KEEP = 32
 # A call takes a further thread for each of so many events, about 5 ms of decoding.
 _EVENTS_PER_THREAD = 20_000
+# Detector entries converted to sparse events together for a dense call to _LoopMatching.
+_LIFT_VALUES = 1 << 22
 
 
 def union_find_edges(compiled: CompiledUnionFind) -> Edges:
@@ -357,7 +382,11 @@ def fired_share(dem, first: int, detectors: int) -> float:
     probability, generators, sizes, target, _ = dem._flatten()
     mechanism = np.repeat(np.repeat(np.arange(probability.size, dtype=np.int64), generators), sizes)
     here = (target >= first) & (target < first + detectors)
-    pair = np.unique(mechanism[here] * detectors + target[here] - first)
+    # Only the sorted keys are needed. np.unique can load numpy.ma on the first decode.
+    pair = mechanism[here] * detectors + target[here] - first
+    if pair.size > 1:
+        pair.sort()
+        pair = pair[np.concatenate(([True], pair[1:] != pair[:-1]))]
     quiet = np.zeros(detectors)
     np.add.at(quiet, pair % detectors, np.log1p(-np.minimum(probability[pair // detectors], 1 - 1e-12)))
     return float((1 - 1 / dem.dimension) * -np.expm1(quiet).mean())
@@ -561,9 +590,8 @@ class _Folded:
         if detections.ndim != 2 or detections.shape[1] != self.num_detectors:
             raise ValueError(f"detections must have shape (shots, {self.num_detectors}), not {detections.shape}")
         # As the whole model's decoder reads them: other values than integers are cut to int64.
-        if detections.dtype.kind in "biu" and detections.dtype.isnative:
-            detections = _reduce_uint64(detections, self.dimension)
-        else:
+        detections = _reduce_uint64(detections, self.dimension)
+        if detections.dtype.kind not in "biu" or not detections.dtype.isnative:
             detections = detections.astype(np.int64)
         return sdim_native().fired_detectors(np.ascontiguousarray(detections), self.dimension)
 
@@ -704,6 +732,8 @@ class _Folded:
     def _lines_of(self, edge: np.ndarray, passes: int, lines: tuple | None = None) -> tuple:
         """(line, scale) of edges of the model with so many passes, laid out as in `with_more_passes`."""
         line, scale, step = lines or self._lines
+        if step is None:
+            return line[edge], scale[edge]
         first, m, _ = self.period
         more = np.clip((edge - first) // m, 0, passes - self.short)
         here = edge - more * m
@@ -1302,12 +1332,13 @@ class FoldedMatching(_Folded):
 
 
 class _LoopMatching(FoldedMatching):
-    """Matching for a study at q > 2. Keep the sampler's loop even when a shot needs the whole graph."""
+    """Matching above two with the predictions of the whole graph, including ties."""
 
     _keeps_lifts = True
-    _shortest = 64
+    _shortest = 96
 
     def _room(self) -> int:
+        # A study keeps using its graph over many batches. Give its regions more room.
         return max(128, super()._room())
 
     def _check_size(self) -> None:
@@ -1338,7 +1369,7 @@ class _LoopMatching(FoldedMatching):
         self._shots += shots
         counts = np.zeros(4, dtype=np.int64)
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
-        if not det.size:
+        if not det.size or not self.num_observables:
             return out, counts
         if record is not None:
             return self._decode_whole(np.arange(shots), ptr, det, val, record), counts
@@ -1365,6 +1396,67 @@ class _LoopMatching(FoldedMatching):
                 counts[1] = row.size
                 return out, counts
         return self._whole_graph()._lift_sparse(ptr, det, val), counts
+
+    def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
+        # Long records can have more events than fit comfortably in one pair of sparse
+        # arrays. Feed the same decoder consecutive rows, as the full graph does.
+        if type(detections) is not np.ndarray:
+            detections = np.asarray(detections)
+        if not self.num_observables:
+            # Like the whole decoder, check the shape but never read the detector values.
+            _threads.check_threads(threads)
+            matching._check_shape(detections, self.num_detectors)
+            self._shots += len(detections)
+            self.last_counts = (0, 0, 0, 0)
+            return np.empty((len(detections), 0), dtype=np.int64)
+        if detections.ndim != 2 or detections.shape[1] != self.num_detectors or detections.size <= _LIFT_VALUES:
+            return super()._decode_shots_threads(detections, threads)
+        _threads.check_threads(threads)
+        step = max(1, _LIFT_VALUES // self.num_detectors)
+        out = np.empty((len(detections), self.num_observables), dtype=np.int64)
+        counts = np.zeros(4, dtype=np.int64)
+        for start in range(0, len(detections), step):
+            rows = self._fired(detections[start:start + step])
+            out[start:start + step], part = self._decode(*rows)
+            counts += part
+        self.last_counts = tuple(counts.tolist())
+        return out
+
+    def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
+        """Preserve both the order of peeled edges and the full decoder's bounded blocks."""
+        if self._flat is not None:
+            return self._flat().decode_shots_with_lines(detections)
+        # After pickling only the edge names and scales remain. Restore them on the
+        # decoder of the whole graph, since an edge must be named in that graph.
+        self._find_lines()
+        if not self.num_observables and self._lines is not None:
+            # The full decoder peels no edges in this case, even for nonempty rows.
+            # The line offsets can be irregular without affecting the empty records.
+            matching._check_shape(detections, self.num_detectors)
+            shots = detections.shape[0]
+            return (np.empty((shots, 0), dtype=np.int64), np.zeros(shots + 1, dtype=np.int64),
+                    np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64))
+        if self._lines is None or self._lines is False:
+            return super().decode_shots_with_lines(detections)
+        whole = self._whole_graph()
+        if whole.edge_line is None:
+            line, scale = self._lines_of(np.arange(len(whole.edge_u), dtype=np.int64), self.passes)
+            whole.edge_line_scale = scale
+            whole.edge_line = line
+        return whole.decode_shots_with_lines(detections)
+
+    def __getstate__(self) -> dict:
+        state = super().__getstate__()
+        if self.num_observables and self._flat is not None and self._lines is False:
+            # Several stretches can have different line offsets. The function that builds
+            # the whole graph cannot be pickled. Keep only the two columns needed to name
+            # its edges if a single repeated offset cannot describe them.
+            compiled = self._flat()
+            compiled._find_edge_lines()
+            if compiled.edge_line is not None:
+                state["_lines"] = (np.asarray(compiled.edge_line, dtype=np.int64),
+                                   np.asarray(compiled.edge_line_scale, dtype=np.int64), None)
+        return state
 
     def _first_lift(self, ptr, det, val):
         """A unique correction by disjoint edges, before loading PyMatching, or None.
