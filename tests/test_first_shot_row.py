@@ -594,3 +594,34 @@ def test_circuits_replaced_before_the_lock(q, monkeypatch):
         return store
     monkeypatch.setattr("sdim.program._only_store", only_store)
     assert program.sample_measurements(1).shape == (1, 0)
+
+
+@pytest.mark.parametrize("size", [1500, 1600, 4000, 4200])
+def test_noisy_texts_with_reset_columns_plan_first(size, tmp_path):
+    """On qubits with noise the limit for a plan in the first call is lower with the columns of RESET."""
+    write_circuit(chain_code(2, 8, size // 40), str(tmp_path / "c.chp"))
+
+    def make():
+        return read_circuit(str(tmp_path / "c.chp"))
+    core = operations_of(make()).unread[1][0]
+    operations = core.totals()[0]
+    assert abs(operations - size) < 64
+    assert _object_shot.takes_plan(core, True) is (operations > 1536)
+    assert _object_shot.takes_plan(core, False) is (operations > 4096)
+    for reset_columns in True, False:
+        same(*both_ways(make, 5, _reset_columns=reset_columns))
+
+
+@pytest.mark.parametrize("noisy", [True, False])
+def test_noise_is_told_by_the_store(noisy, monkeypatch):
+    """`has_noise` gives the same from the extension and from the gates, before and after a gate is added."""
+    circuit, native = chain_code(2, 3, 4, noisy=noisy), _backend._native()
+    told = []
+    for _ in range(2):
+        told.append(_measurement_records.has_noise(circuit))
+        with monkeypatch.context() as patch:
+            patch.setattr(_backend, "_native", lambda: None)
+            assert _measurement_records.has_noise(circuit) is told[-1]
+        circuit.add_gate("N1", 0, prob=.1, noise_channel="d")
+    assert told == [noisy, True]
+    assert native is None or native.store_has_gate(operations_of(circuit), _measurement_records._NOISE_BYTES) is not False

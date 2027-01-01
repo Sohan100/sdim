@@ -188,7 +188,7 @@ def takes_plan(core, reset_columns: bool) -> bool:
     """Whether the first call on the object of a text makes its plan, so that `first_row` has nothing to give."""
     records = _measurement_records
     if core.dimension > 2 or core.has_noise():
-        return records.plan_first(core)
+        return records.plan_first(core, reset_columns)
     # The plan from forms, or the search before them, can use nothing of a first row. With RESET columns that row comes first in any case.
     return not reset_columns and records._has_forms(False, core.totals(), core.num_qudits)
 

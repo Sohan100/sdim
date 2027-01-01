@@ -721,6 +721,11 @@ def has_noise(circuit) -> bool:
     store = operations_of(circuit)
     if type(store) is not _OperationStore or store.closed or store.odd:
         return False
+    native = _backend._native()
+    if native is not None and not store.folded:
+        told = native.store_has_gate(store, _NOISE_BYTES)       # None for gates that are still to be written to its rows
+        if told is not None:
+            return told
     gates = store.held(_plain_gates, store)
     return gates is not None and bool(((gates == _N1) | (gates == _N2)).any())
 
@@ -966,11 +971,12 @@ def _search(native, store, held, size, known, reset_columns: bool, only: bool = 
     return None if made is None else (made, kinds, tables)
 
 
-def plan_first(core) -> bool:
+def plan_first(core, reset_columns: bool) -> bool:
     """Whether two calls for one shot take less time if the first makes the plan."""
     if not core.has_noise():
         return core.totals()[0] > _TINY[core.dimension > 2]
-    return core.totals()[0] > _SHORT and core.dimension <= _PLAN_FIRST
+    short = _SMALL[0] if core.dimension == 2 and reset_columns else _SHORT
+    return core.totals()[0] > short and core.dimension <= _PLAN_FIRST
 
 
 def first_row(program, store, held, unread: bool, wide: bool, reset_columns: bool):
@@ -980,7 +986,7 @@ def first_row(program, store, held, unread: bool, wide: bool, reset_columns: boo
     whose plan `_core_plan` has to make now. Then nothing has been drawn, and what was found out is kept as well.
     """
     core = held[0]
-    if plan_first(core):
+    if plan_first(core, reset_columns):
         return None
     small = core.totals()[0] <= _SHORT
     size = None if unread else len(store.params)
@@ -1000,7 +1006,8 @@ def first_row(program, store, held, unread: bool, wide: bool, reset_columns: boo
 # Up to this many operations the first call for one shot takes its row from the relations and finishes the plan too, in some us. The
 # row reads each operation, while the search leaves out rounds that repeat. So for longer circuits two calls take less time with a plan
 # at once, and with noise that is so up to this q. Above it the values of a plan's row take longer, and the row from the relations comes
-# first at any length. Without noise the row saves less, and only up to fewer operations, at q = 2 and at odd q.
+# first at any length. Without noise the row saves less, and only up to fewer operations, at q = 2 and at odd q. On qubits with noise and
+# with the columns of RESET the limit is the first one of _SMALL.
 _SHORT, _PLAN_FIRST, _TINY = 1 << 12, 128, (1024, 512)
 # Up to this many operations at q = 2 a circuit that was made gate by gate gets an object for its plan, without noise and with noise.
 _SMALL = 1536, 2000

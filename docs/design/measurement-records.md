@@ -229,13 +229,21 @@ The first call for one shot can give its row before the plan for many shots is r
 
 The two passes read every operation, but the search leaves out rounds that repeat, and so does the first row of a plan. So for some circuits two calls take less time together if the first one makes the plan. These are the circuits that get a plan in the first call.
 
-- Those with loops, except for small ones on qubits that take the shot described below.
-- Those from a text, or with an object from an earlier call, that have noise, more than 4,096 operations and a q of at most 128. At larger q the values of a plan's row take longer than the two passes.
+- Those with loops, with two exceptions on qubits. Small ones can take the shot described below. A text without noise can give its first row in one pass (`text_row` in `native/src/text_shot.cpp`), also with a `REPEAT`, and the second call then makes the plan.
+- Those from a text, or with an object from an earlier call, that have noise, more than 4,096 operations and a q of at most 128. On qubits and with the columns of `RESET` more than 1,536 operations are enough. At larger q the values of a plan's row take longer than the two passes.
 - The same without noise, if they have more than 512 operations at odd q, or at least 4,096 operations or more than 256 qudits at q = 2. At q = 2 and with the columns of `RESET` the first row of a text still comes first, and the second call makes the plan.
 - Those that were made gate by gate. At odd q these are all of them. At q = 2 they are the ones with more than 1,024 operations without noise and 2,000 with noise. Those without noise and up to 1,536 operations still have an object, so that a small code can take the shot described below. The plan of the others comes from the arrays that hold the gates, in `planned_frame` of `native/src/core_records.cpp`. The object that the two passes need would read all gates once more.
 - Those with a table of probabilities at a noise gate, or with a detector that is not a sum.
 
 On qubits and without the columns of `RESET`, a tableau shot (`shot_row` in `native/src/text_shot.cpp`) gives the first row of small codes in less time than the search, 27 µs and not 38 for a d = 3 surface code. The second call then has to search, and for the smallest codes the two calls together take up to 1.5 times as long as with a plan from the start. So these circuits alone take the shot. A circuit made gate by gate has to have at most 1,536 operations for it, or 2,000 with noise, and a text at most 2,500. In at least 7 of 8 two-qubit gates a check meets a qubit of the code. A check has at most 6 of these gates between its records, and the other qubit has more than 6 or 1.5 times as many. A circuit with at most 256 operations always takes the shot.
+
+We timed two calls for one shot on one core, against a version that always makes the plan in the first call, or for a text in the second one. With these limits they took at most 5 % longer, apart from a few cases on qubits with the columns of `RESET`.
+
+- A second `Program` on a circuit without noise that was made gate by gate and sampled before takes 1.06 to 1.12 times as long, 97 µs and not 86 for a d = 5 surface code with 10 rounds. The plan reads the gates again, where an object of the first `Program` could be used.
+- A d = 3 code with 16 rounds and without noise, whose object an earlier simulation made, takes 1.06 to 1.08 times as long, 62 µs and not 58.
+- The text of a d = 3 code without noise and with new ancillas in each round takes 2 to 4 µs longer.
+
+At q = 6 later calls of a dense circuit with 505 operations took 0.5 µs longer, without the columns of `RESET`. Two copies of the same version differ by about as much.
 
 The records and the detectors of a call have the same noise events. So the rows of `sample_detectors(n)` are the detectors of `sample_measurements(n)` for a dense circuit as well, apart from a detector that is random without noise.
 
