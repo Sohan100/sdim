@@ -3011,44 +3011,49 @@ def _short_compatible(make, version, medium=False):
     return np.array_equal(hits.T, got)
 
 
-# The first small batch of a process waits for this check, so it is one draw of 70 shots whose
-# hits are compared in plain Python. Below 10,000 shots NumPy draws the same way for every number
-# of shots. The seed has two words. The rates reach 0 and 1, inversion, and BTPE on both sides of
-# 1/2, whose proposals fall into its triangle, its parallelogram and both tails. Some are refused.
-# Lines with several hits are left with and without a redraw. The number of hits is odd, so
-# the first redraw starts with the held half of a word.
-_SMALL_SEED = 12126978744158587866
-_SMALL_RATES = .01, .5, 0., .99, .08, .55, 1., .03
+# The first small batch of a process waits for this check, so it is two short draws whose hits are
+# compared in plain Python. The first reaches rates of 0 and 1, inversion, and BTPE on both sides of
+# 1/2, whose proposals fall into its triangle, its parallelogram and both tails. Its line of rate 1
+# draws all shots again, and redraws after it show how many words that took. Its number of hits is odd,
+# so the first redraw starts with the held half of a word. The second is at the most shots, with a seed
+# of one word, and its proposals reach the squeeze of BTPE and the comparison after it.
+_SMALL_CASES = ((70, 10655216790676300513, (1., .01, .5, 0., .99, .08, .55, .03)),
+                (1024, 948487400, (.06,)))
 
 
 def _small_compatible(make):
     """The check of `_short_compatible` for batches of at most 1,024 shots."""
-    n, lines = 70, len(_SMALL_RATES)
-    p, ptr = np.array(_SMALL_RATES), np.arange(lines + 1, dtype=np.int64)
-    # Line i flips column i alone, so its hits are bit i of each row.
     native = _native()
     plan = getattr(native, "_stock_xdem_short_plan", None)
-    if plan is not None and make is getattr(native, "_stock_xdem_shots", None):
-        draw = plan(p, ptr, ptr[:-1], None, b"", lines, 0, 0)
-    else:
-        empty, zeros, words = ptr[:0], np.zeros_like(ptr), np.empty((0, 1), dtype=np.uint64)
-        draw = make(ptr, ptr[:-1], zeros, empty, empty, zeros, empty, words, words, empty, lines)
-    got = np.empty((n, 1), dtype=np.uint8)
-    if not draw._draw_packed(_SMALL_SEED, p, lines, got, got[:, :0], "scalar"):
-        return False
-    rng = _GENERATOR(_PCG64(np.random.SeedSequence(_SMALL_SEED, spawn_key=(0,))))
-    counts = rng.binomial(n, p).tolist()
-    shots = rng.integers(0, n, size=sum(counts), dtype=np.int64).tolist()
-    rows, end = bytearray(n), 0
-    for i, count in enumerate(counts):
-        hits = shots[end:end + count]
-        end += count
-        # A line that hits a shot twice draws all its shots again.
-        if len(set(hits)) < count:
-            hits = rng.choice(n, size=count, replace=False).tolist()
-        for shot in hits:
-            rows[shot] |= 1 << i
-    return got.tobytes() == rows
+    if plan is not None and make is not getattr(native, "_stock_xdem_shots", None):
+        plan = None
+    for n, seed, rates in _SMALL_CASES:
+        lines = len(rates)
+        p, ptr = np.array(rates), np.arange(lines + 1, dtype=np.int64)
+        # Line i flips column i alone, so its hits are bit i of each row.
+        if plan is not None:
+            draw = plan(p, ptr, ptr[:-1], None, b"", lines, 0, 0)
+        else:
+            empty, zeros, words = ptr[:0], np.zeros_like(ptr), np.empty((0, 1), dtype=np.uint64)
+            draw = make(ptr, ptr[:-1], zeros, empty, empty, zeros, empty, words, words, empty, lines)
+        got = np.empty((n, 1), dtype=np.uint8)
+        if not draw._draw_packed(seed, p, lines, got, got[:, :0], "scalar"):
+            return False
+        rng = _GENERATOR(_PCG64(np.random.SeedSequence(seed, spawn_key=(0,))))
+        counts = rng.binomial(n, p).tolist()
+        shots = rng.integers(0, n, size=sum(counts), dtype=np.int64).tolist()
+        rows, end = bytearray(n), 0
+        for i, count in enumerate(counts):
+            hits = shots[end:end + count]
+            end += count
+            # A line that hits a shot twice draws all its shots again.
+            if len(set(hits)) < count:
+                hits = rng.choice(n, size=count, replace=False).tolist()
+            for shot in hits:
+                rows[shot] |= 1 << i
+        if got.tobytes() != rows:
+            return False
+    return True
 
 
 class _FreshPair(tuple):

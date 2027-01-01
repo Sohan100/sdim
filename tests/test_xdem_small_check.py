@@ -10,7 +10,6 @@ from sdim import _magic_xdem as mx
 
 NATIVE = _backend._native()
 pytestmark = pytest.mark.skipif(not hasattr(NATIVE, "XdemShots"), reason="requires the native sampler")
-N = 70
 
 
 class _Changed:
@@ -41,12 +40,32 @@ def _one_more(rng, method, n, p, line):
 
 
 def _swapped(rng, method, n, size, replace):
-    # The same shots, except for the last redraw of all.
+    # One shot of each redraw is another.
     hits = method(n, size=size, replace=replace)
-    if size == N:
+    if size == n:
         return hits
     hits[0] = next(k for k in range(n) if k not in hits)
     return hits
+
+
+def _full_line(how):
+    """Another way to draw all shots, which gives the same set and takes another number of words."""
+    def change(rng, method, n, size, replace):
+        if size < n:
+            return method(n, size=size, replace=replace)
+        return np.arange(n) if how == "nothing" else rng.permutation(n)
+    return change
+
+
+def _tail_shuffle(rng, method, n, size, replace):
+    # What NumPy does above 10,000 shots, from 1,001 on.
+    if n <= 1000 or size <= n // 50:
+        return method(n, size=size, replace=replace)
+    shots = np.arange(n)
+    for i in range(n - 1, n - size - 1, -1):
+        j = rng.integers(0, i + 1)
+        shots[[i, j]] = shots[[j, i]]
+    return shots[n - size:]
 
 
 def test_the_installed_numpy_passes_with_both_constructors(monkeypatch):
@@ -60,27 +79,38 @@ def test_the_installed_numpy_passes_with_both_constructors(monkeypatch):
     assert mx._small_compatible(make)
 
 
-def test_the_case_reaches_what_its_comment_says():
-    p = np.array(mx._SMALL_RATES)
-    rng = np.random.Generator(np.random.PCG64(np.random.SeedSequence(mx._SMALL_SEED, spawn_key=(0,))))
-    counts = rng.binomial(N, p)
-    shots = rng.integers(0, N, size=int(counts.sum()), dtype=np.int64)
-    again = [np.unique(hits).size < hits.size for hits in np.split(shots, np.cumsum(counts)[:-1])]
-    small, large = np.minimum(p, 1 - p) * N < 30, np.minimum(p, 1 - p) * N > 30
-    assert mx._SMALL_SEED >= 2 ** 63 and shots.size % 2 == 1
-    assert {0., 1.} <= set(p) and (large & (p > .5)).any() and (large & (p <= .5)).any()
-    assert (small & (p > .5) & (p < 1) & (counts < N)).any() and (small & (p < .5) & (counts > 1)).any()
-    assert any(again) and any(count > 1 and not twice for count, twice in zip(counts, again))
+def _draws(n, seed, rates):
+    """The hits that NumPy gives each line at first, and the lines that it draws again."""
+    rng = np.random.Generator(np.random.PCG64(np.random.SeedSequence(seed, spawn_key=(0,))))
+    counts = rng.binomial(n, np.array(rates))
+    shots = rng.integers(0, n, size=int(counts.sum()), dtype=np.int64)
+    return counts, [np.unique(hits).size < hits.size for hits in np.split(shots, np.cumsum(counts)[:-1])]
+
+
+def test_the_cases_reach_what_their_comment_says():
+    (n, seed, rates), (most, word, _) = mx._SMALL_CASES
+    counts, again = _draws(n, seed, rates)
+    p = np.array(rates)
+    small, large = np.minimum(p, 1 - p) * n < 30, np.minimum(p, 1 - p) * n > 30
+    assert seed >= 2 ** 63 and counts.sum() % 2 == 1
+    assert p[0] == 1 and again[0] and any(again[1:]) and 0 in p
+    assert (large & (p > .5)).any() and (large & (p <= .5)).any()
+    assert (small & (p > .5) & (p < 1) & (counts < n)).any() and (small & (p < .5) & (counts > 1)).any()
+    assert any(count > 1 and not twice for count, twice in zip(counts, again))
+    assert most == 1024 and word < 2 ** 32 and all(_draws(*mx._SMALL_CASES[1])[1])
 
 
 @pytest.mark.parametrize("name,change", [
     ("binomial", _older),
     *[("binomial", lambda *a, line=line, **k: _one_more(*a, line=line, **k)) for line in range(8)],
     ("integers", lambda rng, method, *a, size, dtype: method(*a, size=size, dtype=np.int32)[::-1].astype(dtype)),
-    ("integers", lambda rng, method, *a, **k: (method(*a, **k) + 1) % N),
+    ("integers", lambda rng, method, *a, **k: (method(*a, **k) + 1) % a[1]),
     ("choice", _swapped),
     ("choice", lambda rng, method, *a, **k: (method(*a, **k), rng.random())[0]),
     ("choice", lambda rng, method, n, size, replace: rng.permutation(n)[:size]),
+    ("choice", _full_line("nothing")),
+    ("choice", _full_line("permutation")),
+    ("choice", _tail_shuffle),
 ])
 def test_a_changed_generator_is_refused(monkeypatch, name, change):
     monkeypatch.setattr(mx, "_GENERATOR", lambda bits: _Changed(bits, name, change))
