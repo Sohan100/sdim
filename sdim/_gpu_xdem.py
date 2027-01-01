@@ -49,7 +49,7 @@ class PackedReadoutArgs(ctypes.Structure):
 
 
 def _check_columns(key, column, offsets, values, count, limit):
-    if (len(offsets) != count + 1 or offsets[0] or int(offsets[-1]) != len(values)
+    if (count < 0 or len(offsets) != count + 1 or offsets[0] or int(offsets[-1]) != len(values)
             or (offsets[1:] < offsets[:-1]).any()):
         raise ValueError(f"invalid {key} firing ranges")
     if len(values) and int(values.max()) >= limit:
@@ -134,7 +134,8 @@ def _upload(table, args, arrays, extra=0):
                 return end
     words = np.empty(sum(np.size(a) for a in arrays.values()), dtype=np.uint64)
     offsets = {}
-    checked = {} if type(args) in (PackedLineArgs, PackedReadoutArgs) else None
+    grouped = type(args) is XdemArgs
+    checked = {} if grouped or type(args) in (PackedLineArgs, PackedReadoutArgs) else None
     at = 0
     for name, a in arrays.items():
         offsets[name] = at * 8
@@ -147,7 +148,14 @@ def _upload(table, args, arrays, extra=0):
         if (words.shape != (at,) or words.dtype != np.uint64 or not words.flags.c_contiguous
                 or not words.flags.owndata):
             raise ValueError("invalid packed transfer buffer")
-        _check_packed(args, checked)
+        if grouped:
+            sources = len(checked["t_ptr"]) - 1
+            _check_columns("t_ptr", "t_idx", checked["t_ptr"], checked["t_idx"], sources, 64 * args.words)
+            if extra:
+                rows = extra // (8 * (args.words + 1))
+                _check_columns("cuts", "lines", checked["cuts"], checked["lines"], rows, sources)
+        else:
+            _check_packed(args, checked)
     if extra:
         words = np.ascontiguousarray(words)
         base = table.room(words.nbytes + extra)
@@ -859,6 +867,8 @@ def _file(model, shots, seed, postselect, bit_packed, gpu):
     factory = np.random.default_rng
     rng = factory(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
     p, extended, t_ptr, t_idx = model._arrays()
+    if len(t_ptr) != len(p) + 1:
+        raise ValueError("invalid t_ptr firing ranges")
     _indices(t_idx, nd + no, "target")
     arrays = dict(t_ptr=t_ptr, t_idx=t_idx)
     axes = gauges = 0

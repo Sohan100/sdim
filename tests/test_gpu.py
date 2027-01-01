@@ -753,6 +753,26 @@ def test_gpu_readout_retry_and_decline(gpu, monkeypatch):
         assert seen == [n]
 
 
+@pytest.mark.parametrize("extra", [0, 16])
+@pytest.mark.parametrize("ptr", [[], [1, 1], [0, 2, 1], [0, 0], [0, -1, 1]])
+def test_invalid_grouped_targets_never_reach_device(extra, ptr):
+    args = _gpu_xdem.XdemArgs(words=1, stride=1)
+    arrays = dict(t_ptr=np.array(ptr, np.int64), t_idx=np.array([0], np.int64))
+    if extra:
+        arrays.update(cuts=np.array([0, 1], np.int64), lines=np.array([0], np.int64))
+    with pytest.raises(ValueError, match="invalid t_ptr"):
+        _gpu_xdem._upload(None, args, arrays, extra)
+
+
+@pytest.mark.parametrize("column", ["lines", "t_idx"])
+def test_invalid_grouped_index_never_reaches_device(column):
+    args = _gpu_xdem.XdemArgs(words=1, stride=1)
+    arrays = dict(t_ptr=np.array([0, 1]), t_idx=np.array([0]), cuts=np.array([0, 1]), lines=np.array([0]))
+    arrays[column][0] = -1
+    with pytest.raises(IndexError, match=column):
+        _gpu_xdem._upload(None, args, arrays, 16)
+
+
 def test_invalid_packed_readout_upload():
     args = _gpu_xdem.PackedReadoutArgs(items=3, sources=1, lane_bits=2, detectors=7, observables=2)
     columns = dict(t_ptr=np.array([0, 1]), t_idx=np.array([9]), first=np.array([0, 1]), hits=np.array([0]))
@@ -2442,6 +2462,23 @@ def test_records_of_dense_circuits_are_those_of_the_cpu(gpu, q, monkeypatch):
     ours = GpuDenseStream([circuit], n, q, seed, gpu, made)
     assert np.array_equal(ours.totals(shots)[0], np.count_nonzero(wanted, axis=0))
     ours.close()
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3, 2147483647))
+def test_unseeded_dense_stream_replays_with_its_one_seed(gpu, q):
+    from sdim import _gpu_records
+
+    circuit = _tangled(q, 12, 4, 2)
+    made = dense_plan([circuit], 12, q)
+    with patch.object(_gpu_records, "_stream_key", wraps=_stream_key) as key:
+        with closing(GpuDenseStream([circuit], 12, q, None, gpu, made)) as stream:
+            first = stream.sample(1, np.int64, False)
+            rest = stream.sample(63, np.int64, False)
+    seed, = key.call_args.args
+    assert key.call_count == 1 and type(seed) is int
+    with closing(GpuDenseStream([circuit], 12, q, seed, gpu, made)) as replay:
+        assert np.array_equal(np.concatenate([first, rest]), replay.sample(64, np.int64, False))
 
 
 def test_dense_circuits_that_the_gpu_refuses():

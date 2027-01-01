@@ -422,6 +422,9 @@ class DenseTiles(RecordTiles):
 
     def __init__(self, plan: DensePlan, seed, gpu: _gpu.Device | None = None):
         self.dense, self._first = plan, None
+        # The GPU frames and both CPU calculations of the first row share one draw.
+        if seed is None:
+            seed = int(np.random.SeedSequence().generate_state(1, dtype=np.uint64)[0])
         super().__init__(plan.records, _stream_key(seed), gpu)
         if self.empty:
             return
