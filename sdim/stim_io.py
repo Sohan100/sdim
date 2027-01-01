@@ -1326,13 +1326,16 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             with its line number.
     """
     q = int(dimension)
-    if isinstance(dimension, bool) or not gatedata._is_prime_dimension(q):
+    check_on_fallback = False
+    if q != 2 and not gatedata._is_prime_dimension(q):
         if not 2 <= q < 2 ** 31:
             raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
-        # Both native readers can emit gates without the dimension checks of Circuit.add_gate.
-        # Leave those lines to the reader that can report the offending instruction.
+        # Recent native readers check the gate while reading it. Check before
+        # handing text to an older extension that might accept a prime-only gate.
         if type(text) is str:
-            _check_composite_gates(text, q)
+            check_on_fallback = getattr(_backend._native_for_text(), "_checks_composite_gates", False)
+            if not check_on_fallback:
+                _check_composite_gates(text, q)
     if q >= 2 ** 31:            # Circuit refuses it too, but the native reader would say it in its own words
         raise ValueError("Dimension must be less than 2**31")
     read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
@@ -1341,6 +1344,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             else _from_stim_native(text, q, bool(return_info)))
     if read is not None:
         return read if return_info else read[0]
+    if check_on_fallback:
+        _check_composite_gates(text, q)
     return _from_stim_python(text, q, return_info)
 
 

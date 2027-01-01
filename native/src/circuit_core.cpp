@@ -1,5 +1,6 @@
 // The circuit object (circuit_core.hpp): appending, joining, loops, the list of runs and the reader of Stim's text.
 #include "circuit_core.hpp"
+#include "stim_dimension.hpp"
 
 #include <algorithm>
 #include <array>
@@ -469,7 +470,7 @@ struct Leave {};        // for the reader of sdim.stim_io
 
 struct Name {
     std::string_view text;
-    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, word, detector, observable, coordinates, shift, repeat, product, output, decision, measure_product, nothing } what;
+    enum What : std::uint8_t { gate, prime_gate, noise1, noise2, measure_reset, word, detector, observable, coordinates, shift, repeat, product, output, decision, measure_product, nothing } what;
     std::int16_t id = 0;
     CoreShape shape = CoreShape::one;
     char channel = 0;
@@ -504,9 +505,9 @@ constexpr Name kNames[] = {
     {"SWAP", Name::gate, 13, CoreShape::two}, {"MX", Name::gate, kCoreMX}, one("RX", {kCoreReset, H}, true),
     {"CNOT", Name::gate, CX, CoreShape::two, 0, true, 'X'}, {"MZ", Name::gate, kCoreM}, {"RZ", Name::gate, kCoreReset},
     {"MRZ", Name::measure_reset, kMeasureReset}, {"ZCX", Name::gate, CX, CoreShape::two, 0, true, 'X'}, {"ZCZ", Name::gate, CZ, CoreShape::two, 0, true, 'Z'},
-    {"T", Name::gate, kCoreT}, {"T_DAG", Name::gate, kCoreTInv}, {"T_INV", Name::gate, kCoreTInv}, {"CS", Name::gate, kCoreCS, CoreShape::two},
-    {"CS_DAG", Name::gate, kCoreCSInv, CoreShape::two}, {"CS_INV", Name::gate, kCoreCSInv, CoreShape::two},
-    {"CH", Name::gate, kCoreCH, CoreShape::two}, {"CCZ", Name::gate, kCoreCCZ, CoreShape::three},
+    {"T", Name::prime_gate, kCoreT}, {"T_DAG", Name::prime_gate, kCoreTInv}, {"T_INV", Name::prime_gate, kCoreTInv}, {"CS", Name::prime_gate, kCoreCS, CoreShape::two},
+    {"CS_DAG", Name::prime_gate, kCoreCSInv, CoreShape::two}, {"CS_INV", Name::prime_gate, kCoreCSInv, CoreShape::two},
+    {"CH", Name::prime_gate, kCoreCH, CoreShape::two}, {"CCZ", Name::prime_gate, kCoreCCZ, CoreShape::three},
     {"TPP", Name::product, kCoreTPP, CoreShape::product, 0, false}, {"TPP_DAG", Name::product, kCoreTPPInv, CoreShape::product, 0, false},
     {"TPP_INV", Name::product, kCoreTPPInv, CoreShape::product, 0, false}, {"SPP", Name::product, kCoreSPP, CoreShape::product, 0, false},
     {"SPP_DAG", Name::product, kCoreSPPInv, CoreShape::product, 0, false}, {"SPP_INV", Name::product, kCoreSPPInv, CoreShape::product, 0, false},
@@ -754,8 +755,16 @@ private:
         return static_cast<I32>(v);
     }
 
+    void require_prime() {
+        if (!checked_prime_) {
+            if (!prime_for_text(q_)) throw Leave{};
+            checked_prime_ = true;
+        }
+    }
+
     // Pairs of a record and a qudit, for a CZ in either order. Lines with two qudits in a pair are left.
     void records_and_qudits(I32 tag, char pauli) {
+        require_prime();
         words_.clear();
         while (true) {
             spaces();
@@ -995,7 +1004,14 @@ private:
         } else if (values != (noise || name.what == Name::observable || name.what == Name::decision ? 1 : 0) && name.what != Name::coordinates && name.what != Name::shift && name.what != Name::detector) {
             throw Leave{};
         }
-        if (name.record) {
+        // A record must be the control, except in CZ. Mixed pairs are left
+        // to the other reader by both qudits() and records_and_qudits().
+        if (name.record && name.record != 'Z') {
+            const char* const targets = p_;
+            spaces();
+            if (record_next()) return records_and_qudits(tag, name.record);
+            p_ = targets;
+        } else if (name.record) {
             const auto left = static_cast<std::size_t>(end_ - p_);
             const void* const stop = std::memchr(p_, '\n', left);
             std::string_view line(p_, stop ? static_cast<std::size_t>(static_cast<const char*>(stop) - p_) : left);
@@ -1003,6 +1019,9 @@ private:
             if (record) return records_and_qudits(tag, name.record);
         }
         switch (name.what) {
+            case Name::prime_gate:
+                require_prime();
+                [[fallthrough]];
             case Name::gate:
                 if (value != 0.0) break;        // a measurement with noise
                 if (name.shape == CoreShape::none) {
@@ -1132,6 +1151,7 @@ private:
     const char *p_, *end_;
     CircuitCore& c_;
     I64 q_, most_;
+    bool checked_prime_ = false;
     std::vector<I32> detector_kinds_;               // by the number of the tag + 1, -1 for one without a kind yet
     std::vector<I32> words_;
     static constexpr I32 kAncilla = 1 << 24;        // above every qudit of a text

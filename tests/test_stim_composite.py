@@ -134,12 +134,14 @@ def test_composite_keeps_loop(q, details):
 
 
 @pytest.mark.parametrize("ending", ["\n", "\r", "\r\n", "\f", "\u2028"])
-def test_composite_invalid_gate_after_large_loop(ending, monkeypatch):
+@pytest.mark.parametrize("details", (False, True))
+def test_composite_invalid_gate_after_large_loop(ending, details, monkeypatch):
     from sdim import stim_io
     text = ending.join(("REPEAT 1000000 {", "H 0", "}", "T 0"))
-    monkeypatch.setattr(stim_io._Reader, "emit", lambda *a, **kw: pytest.fail("unrolled before the error"))
-    with pytest.raises(ValueError, match=r"^line 4: .*prime"):
-        from_stim(text, 6)
+    with monkeypatch.context() as patch:
+        patch.setattr(stim_io, "_from_stim_python", lambda *a, **kw: pytest.fail("unrolled before the error"))
+        with pytest.raises(ValueError, match=r"^line 4: .*prime"):
+            from_stim(text, 6, return_info=details)
     with pytest.raises(ValueError, match=r"^line 2: .*twice"):
         from_stim(f"# output{ending}OUTPUT_QUBITS out 0 0", 6)
 
@@ -147,3 +149,63 @@ def test_composite_invalid_gate_after_large_loop(ending, monkeypatch):
 def test_many_control_names_in_a_comment():
     text = "# " + "CX " * 8000 + "\nCX 0 1 # rec[-1]\nH 0"
     assert [op.name for op in from_stim(text, 6).operations] == ["CNOT", "H"]
+
+
+@pytest.mark.parametrize("details", (False, True))
+@pytest.mark.parametrize("gate", ("T 0", "CZ 1 rec[-1]", "E(0.1) X0"))
+def test_nearby_large_dimensions(gate, details):
+    # A square with its first factor near the trial division limit, between prime reads.
+    text = "M 0\n" + gate
+    for q in (2147483647, 46337**2, 2147483629, 46337**2):
+        if q == 46337**2:
+            with pytest.raises(ValueError, match=r"^line 2: .*(prime|composite)"):
+                from_stim(text, q, return_info=details)
+        else:
+            got = from_stim(text, q, return_info=details)
+            assert (got[0] if details else got).dimension == q
+
+
+@pytest.mark.parametrize("details", (False, True))
+def test_native_composite_read_once(details, monkeypatch):
+    from sdim import stim_io
+
+    native = _backend._native()
+    if not getattr(native, "_checks_composite_gates", False):
+        pytest.skip("needs the composite checks in the native reader")
+
+    def extra_scan(*args):
+        pytest.fail("valid native text should not be split into lines again")
+
+    monkeypatch.setattr(stim_io, "_check_composite_gates", extra_scan)
+    text = "H 0\nCX 0 1\nM 0 1\nDETECTOR rec[-1]\n" * 500
+    read = from_stim(text, 6, return_info=details)
+    assert len((read[0] if details else read).operations) == 2500
+
+
+def test_composite_older_reader(monkeypatch):
+    from sdim import stim_io
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs an extension")
+    monkeypatch.delattr(native, "_checks_composite_gates", raising=False)
+    monkeypatch.setattr(stim_io, "_from_stim_native", lambda *args: pytest.fail("accepted by an older reader"))
+    with pytest.raises(ValueError, match=r"^line 2: .*prime"):
+        from_stim("M 0\nCZ 1 rec[-1]", 4)
+
+
+@pytest.mark.parametrize("q", (2, 3, 2147483647))
+@pytest.mark.parametrize("text", (
+    "SQRT_Z 0\nCNOT 0 1\nT_DAG 1\nCS_DAG 0 1\nSQRT_Z_DAG 1\nT 0\nCS 1 0",
+    "M 0 1\nCX 1 2 rec[-1] 0\nCNOT rec[-2] 1 2 0\nCZ 0 rec[-1]",
+))
+def test_common_and_prime_gate_aliases(text, q):
+    with _backend._without_native():
+        want, info = from_stim(text, q, return_info=True)
+    read, details = from_stim(text, q, return_info=True)
+    assert info == details
+    assert instructions(read) == instructions(want) == instructions(from_stim(text, q))
+    line = 2 if text.startswith("M ") else 3
+    for with_info in (False, True):
+        with pytest.raises(ValueError, match=rf"^line {line}: .*prime"):
+            from_stim(text, 4, return_info=with_info)
