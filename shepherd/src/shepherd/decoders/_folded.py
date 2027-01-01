@@ -726,15 +726,30 @@ class _Folded:
             lines = line, np.asarray(scale, dtype=np.int64), step
             moved, scales = self._lines_of(np.arange(more.size, dtype=np.int64), self.short + 1, lines)
             same = same_array(moved, more) and same_array(scales, more_scale)
+            if not same and self._as_whole and known.any():
+                # A prefix can repeat the edges of a pass in a different source order.
+                # The suffix shows how far one pass moves its lines. Insert a period
+                # after the last exception and verify the whole longer column again.
+                step = int((more[first + m:] - line[first:])[known][-1])
+                shifted = np.where(line >= 0, line + step, -1)
+                exceptions = np.flatnonzero((shifted != more[m:]) | (lines[1] != more_scale[m:]))
+                start = max(first, int(exceptions[-1]) + 1) if exceptions.size else first
+                if start + m <= line.size:
+                    lines = line, lines[1], step, start
+                    moved, scales = self._lines_of(np.arange(more.size, dtype=np.int64), self.short + 1, lines)
+                    same = same_array(moved, more) and same_array(scales, more_scale)
             self._lines = lines if same else False
         self._pair = None
 
     def _lines_of(self, edge: np.ndarray, passes: int, lines: tuple | None = None) -> tuple:
         """(line, scale) of edges of the model with so many passes, laid out as in `with_more_passes`."""
-        line, scale, step = lines or self._lines
+        names = lines or self._lines
+        line, scale, step = names[:3]
         if step is None:
             return line[edge], scale[edge]
         first, m, _ = self.period
+        if len(names) == 4:
+            first = names[3]
         more = np.clip((edge - first) // m, 0, passes - self.short)
         here = edge - more * m
         return np.where(line[here] >= 0, line[here] + more * step, -1), scale[here]
@@ -1016,6 +1031,50 @@ class FoldedMatching(_Folded):
             found = self._tables.setdefault(len(levels), sdim_native().folded_match(
                 tables, np.array([level[1:] for level in levels], dtype=np.int64), self._layout()[:5]))
         return found
+
+    def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
+        """Preserve both the order of peeled edges and the full decoder's bounded blocks."""
+        if not self._as_whole:
+            return super().decode_shots_with_lines(detections)
+        # Use the same graph before and after a pickle. Its matcher peels in the order
+        # of the full search. Sorting the edges of each shot can change that order.
+        self._find_lines()
+        if self._flat is not None and (self._lines is None or self._lines is False):
+            compiled = self._flat()
+            compiled._find_edge_lines()
+            if compiled.edge_line is not None:
+                self._lines = (np.asarray(compiled.edge_line, dtype=np.int64),
+                               np.asarray(compiled.edge_line_scale, dtype=np.int64), None)
+                self._whole = compiled
+            return compiled.decode_shots_with_lines(detections)
+        if not self.num_observables and self._lines is not None:
+            # The full decoder peels no edges in this case, even for nonempty rows.
+            # The line offsets can be irregular without affecting the empty records.
+            matching._check_shape(detections, self.num_detectors)
+            shots = detections.shape[0]
+            return (np.empty((shots, 0), dtype=np.int64), np.zeros(shots + 1, dtype=np.int64),
+                    np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64))
+        if self._lines is None or self._lines is False:
+            return super().decode_shots_with_lines(detections)
+        whole = self._whole_graph()
+        if whole.edge_line is None:
+            line, scale = self._lines_of(np.arange(len(whole.edge_u), dtype=np.int64), self.passes)
+            whole.edge_line_scale = scale
+            whole.edge_line = line
+        return whole.decode_shots_with_lines(detections)
+
+    def __getstate__(self) -> dict:
+        state = super().__getstate__()
+        if self._as_whole and self.num_observables and self._flat is not None and state["_lines"] is False:
+            # Several stretches can have different line offsets. The function that builds
+            # the whole graph cannot be pickled. Keep only the two columns needed to name
+            # its edges if a single repeated offset cannot describe them.
+            compiled = self._flat()
+            compiled._find_edge_lines()
+            if compiled.edge_line is not None:
+                state["_lines"] = (np.asarray(compiled.edge_line, dtype=np.int64),
+                                   np.asarray(compiled.edge_line_scale, dtype=np.int64), None)
+        return state
 
     def _compiled(self, passes: int) -> CompiledMatchingDecoder:
         edges = self._with(passes)
@@ -1421,42 +1480,6 @@ class _LoopMatching(FoldedMatching):
             counts += part
         self.last_counts = tuple(counts.tolist())
         return out
-
-    def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
-        """Preserve both the order of peeled edges and the full decoder's bounded blocks."""
-        if self._flat is not None:
-            return self._flat().decode_shots_with_lines(detections)
-        # After pickling only the edge names and scales remain. Restore them on the
-        # decoder of the whole graph, since an edge must be named in that graph.
-        self._find_lines()
-        if not self.num_observables and self._lines is not None:
-            # The full decoder peels no edges in this case, even for nonempty rows.
-            # The line offsets can be irregular without affecting the empty records.
-            matching._check_shape(detections, self.num_detectors)
-            shots = detections.shape[0]
-            return (np.empty((shots, 0), dtype=np.int64), np.zeros(shots + 1, dtype=np.int64),
-                    np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64))
-        if self._lines is None or self._lines is False:
-            return super().decode_shots_with_lines(detections)
-        whole = self._whole_graph()
-        if whole.edge_line is None:
-            line, scale = self._lines_of(np.arange(len(whole.edge_u), dtype=np.int64), self.passes)
-            whole.edge_line_scale = scale
-            whole.edge_line = line
-        return whole.decode_shots_with_lines(detections)
-
-    def __getstate__(self) -> dict:
-        state = super().__getstate__()
-        if self.num_observables and self._flat is not None and self._lines is False:
-            # Several stretches can have different line offsets. The function that builds
-            # the whole graph cannot be pickled. Keep only the two columns needed to name
-            # its edges if a single repeated offset cannot describe them.
-            compiled = self._flat()
-            compiled._find_edge_lines()
-            if compiled.edge_line is not None:
-                state["_lines"] = (np.asarray(compiled.edge_line, dtype=np.int64),
-                                   np.asarray(compiled.edge_line_scale, dtype=np.int64), None)
-        return state
 
     def _first_lift(self, ptr, det, val):
         """Try the same forced edges as on a graph without a loop."""
