@@ -325,10 +325,23 @@ def test_worker_decodes_wide_draws_in_order_or_once_per_syndrome(monkeypatch, q)
     assert np.array_equal(seen[0][1], expected)
     assert counts.errors == worker._wrong(expected, obs, q).sum() and counts.sparse_path_shots == 0
 
-    rows[2:] = rows[:2].repeat(255, axis=0)
-    assert not decoder._prefer_all_draws(rows)
+    # A varied prefix should not cause the remaining repeated shots to be decoded one by one.
+    assert len(np.unique(rows[:32], axis=0)) == 32
+    rows[32:] = np.tile(rows[:4], (120, 1))
+    selected, inverse = decoder._matching_draws(rows)
+    assert inverse is not None and selected.dtype == rows.dtype
+    assert np.array_equal(selected[inverse], rows)
     counts = worker._counted_apart(compiled, len(rows))
-    assert len(seen) == 2 and len(seen[-1][0]) == 2
+    assert seen[-1][0].shape[0] == 32
+    assert np.array_equal(seen[-1][1][inverse], decode(rows))
+    assert counts.errors == worker._wrong(decode(rows), obs, q).sum()
+
+    rows[2:] = rows[:2].repeat(255, axis=0)
+    selected, inverse = decoder._matching_draws(rows)
+    assert inverse is not None and selected.dtype == rows.dtype
+    assert np.array_equal(selected[inverse], rows)
+    counts = worker._counted_apart(compiled, len(rows))
+    assert len(seen) == 3 and len(seen[-1][0]) == 2
     assert counts.errors == worker._wrong(decode(rows), obs, q).sum()
 
 

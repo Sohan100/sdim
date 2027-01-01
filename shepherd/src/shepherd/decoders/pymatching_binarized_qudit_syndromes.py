@@ -517,16 +517,32 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self.edge_line = line
         self.__dict__.pop("_lines_model", None)
 
-    def _prefer_all_draws(self, detections: np.ndarray) -> bool:
-        """Whether decoding a batch as drawn is cheaper than sorting all its syndromes first."""
+    def _matching_draws(self, detections: np.ndarray) -> tuple[np.ndarray, np.ndarray | None] | None:
+        """Rows to match and an optional map back to shot order. None leaves batching to the worker."""
         shots, width = detections.shape
         if (not 256 <= shots <= _MORE_SHOTS or width < 256 or detections.size > _MORE_ENTRIES
-                or not detections.flags.c_contiguous or _sdim_native() is None):
-            return False
-        # Most rows of a memory experiment with many rounds can be different even at low noise. Compare
-        # only a few. Here only equality matters, so wide values need no conversion to sorting order.
-        sample = detections[:32].view(np.dtype((np.void, width * detections.itemsize)))
-        return len(np.unique(sample)) >= 16
+                or detections.dtype.kind not in "iu" or not detections.flags.c_contiguous or _sdim_native() is None):
+            return None
+        # Sample across the batch so a varied prefix cannot hide a long run of repetitions.
+        # Use full rows as opaque bytes. Only equality is needed, even for wide residues.
+        row_bytes = width * detections.itemsize
+        keys = detections.view(np.dtype((np.void, row_bytes))).reshape(-1)
+        if len(set(keys[::shots // 32][:32].tolist())) >= 16:
+            return detections, None
+
+        # On repeated rows, sorting can cost more than matching. The dictionary checks the
+        # complete bytes of each key and keeps first-occurrence order. Bound the temporary
+        # list of strings even for wide rows. The result has the original dtype and width.
+        seen = {}
+        inverse = np.empty(shots, dtype=np.intp)
+        block = max(1, (1 << 20) // row_bytes)
+        for start in range(0, shots, block):
+            chunk = keys[start:start + block].tolist()
+            inverse[start:start + block] = [seen.setdefault(key, len(seen)) for key in chunk]
+        if len(seen) == shots:
+            return detections, None
+        rows = np.frombuffer(bytearray().join(seen), dtype=detections.dtype).reshape(-1, width)
+        return rows, inverse
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
