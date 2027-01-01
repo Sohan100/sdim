@@ -23,7 +23,7 @@ from functools import lru_cache, partial
 from io import BytesIO, StringIO, TextIOWrapper
 from sys import intern, maxsize, modules
 from types import MethodType
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 
@@ -335,16 +335,6 @@ class XdemModel:
     extended: bool = False
     absorbed: tuple | None = None
     detector_coords: dict = field(default_factory=dict)
-
-    @property
-    def dimension(self) -> Literal[2]:
-        """The binary encoding uses qubits."""
-        return 2
-
-    @property
-    def format(self) -> Literal["dem", "xdem"]:
-        """A plain Stim DEM and an extended file share the binary sampler."""
-        return "xdem" if self.extended else "dem"
 
     def __getstate__(self):
         self.axes, self.lines   # pickles and copies hold them, in the order of the fields

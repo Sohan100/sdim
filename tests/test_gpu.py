@@ -264,7 +264,7 @@ def test_xdem_rows(gpu, shots, monkeypatch):
     monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "27")
     monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
     model = read_xdem((ROOT / "tests/testdata/xtim/xdem/toy2obs.xdem").read_text(encoding="ascii"))
-    assert model.format == "xdem" and model.dimension == 2
+    assert model.extended
     _same_rows(_gpu_xdem._sample(model, shots, seed=44, gpu=gpu), model.sample(shots, seed=44))
 
 
