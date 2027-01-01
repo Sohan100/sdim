@@ -262,7 +262,7 @@ _PAIR_CHUNK = 1 << 22
 # The time in us to make the plan of a sampler for whole blocks, and what it then saves in us per draw and per shot,
 # from the counts of its model (`MagicSampler._lane_costs`). They fit 30 circuits on a Xeon at 2.1 GHz to a factor of 2.
 _LANE_BUILD = 20.0, 0.06, 0.0042  # once, per entry of its tables, per entry and axis
-_LANE_ARRAYS = 80.0  # once more, for the arrays that the first calls of a compiled circuit do without
+_LANE_START = 80.0  # extra setup when leaving the compiled walk (block stream, lane calls and any arrays)
 _LANE_DRAW = 25.0, 14.0  # without and with a walk that already draws the probabilities side by side
 _LANE_SHOT = 0.0025, 0.0033  # per shot, per unit of `_arrays.cost`
 # The walk of `sdim.dem` draws up to this many probabilities side by side. It then takes the calls of a model without
@@ -281,8 +281,6 @@ _WIDE_BYTES = 2000
 _WIDE_FAULTS = 500
 # `MagicSampler._draw_in_pieces` clears about this many bytes of rows at a time, which fit in the second-level cache.
 _PIECE_BYTES = 1 << 19
-# Up to this many shots `MagicSampler._draw` draws the block of its last rows together with the whole blocks.
-_TOGETHER_SHOTS = 1 << 14
 _MAX_DIMENSION = 2 ** 31 - 1
 _U1, _I8 = np.dtype(np.uint8), np.dtype(np.int64)       # NumPy has one object of each
 
@@ -5563,14 +5561,6 @@ class MagicSampler:
 
     def _draw_rows(self, shots: int, fired: bool, threads, packed):
         """`_draw` without the way back."""
-        if self._lanes and self._lane_item and 0 < shots <= self._lane_most and not fired and not packed:
-            rows = self._lane_call(shots, threads)
-            if rows is not None:
-                return rows
-        if self._first and not fired and not packed and 0 < shots <= _TOGETHER_SHOTS:
-            rows = self._first_call(shots, threads)
-            if rows is not None:
-                return rows
         rest = self._rest
         if rest is not None and rest[0] is not None and 0 < shots <= _SAMPLE_CHUNK - rest[2] and not fired and not packed:
             # All rows are of the block drawn last.
@@ -5582,6 +5572,14 @@ class MagicSampler:
             else:
                 self._rest = self._rest_fired = None
             return result
+        if self._lanes and self._lane_item and 0 < shots <= self._lane_most and not fired and not packed:
+            rows = self._lane_call(shots, threads)
+            if rows is not None:
+                return rows
+        if self._first and not fired and not packed and shots > 0:
+            rows = self._first_call(shots, threads)
+            if rows is not None:
+                return rows
         from ._magic_sample import (coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins,
                                     team_size)
         rows = np.zeros
@@ -5602,11 +5600,15 @@ class MagicSampler:
             from ._backend import output_empty as rows
         if plan is None and not fired and (self._draws_in_pieces(shots, threads) or self._shot_walk() is not None):
             from ._backend import output_empty as rows
-        # A small call draws the block of its last rows together with its whole blocks, in rows past the end.
-        together = self._has_mechanisms and not fired and not packed and _SAMPLE_CHUNK < shots <= _TOGETHER_SHOTS
-        if together:
-            det = rows((shots + _SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-            obs = rows((shots + _SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+        # Finish the last block with the whole blocks. Only allocate the extra rows
+        # up to its end, accounting for the unused rows of the previous block.
+        extra = 0
+        if self._has_mechanisms and not fired and not packed and shots > _SAMPLE_CHUNK:
+            used = 0 if self._rest is None else self._rest[2]
+            extra = (-shots - used) % _SAMPLE_CHUNK
+        if extra:
+            det = rows((shots + extra, self._num_detectors), dtype=self._dtype)
+            obs = rows((shots + extra, self._num_observables), dtype=self._dtype)
         elif packed:
             det = rows((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
             obs = rows((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
@@ -5678,7 +5680,7 @@ class MagicSampler:
                 parts.append(rows_of(rest_fired[1], used, used + done))
             rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
         whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-        if together and whole and done + whole < shots:
+        if extra and whole and done + whole < shots:
             last = done + whole
             block = blocks(block, det[done:last + _SAMPLE_CHUNK], obs[done:last + _SAMPLE_CHUNK])[0]
             rest = (det[last:last + _SAMPLE_CHUNK].copy(), obs[last:last + _SAMPLE_CHUNK].copy(), shots - last)
@@ -5704,7 +5706,7 @@ class MagicSampler:
             self._rest_fired = None
         elif fired:
             self._rest_fired = rest_fired
-        if together:
+        if extra:
             det, obs = _first_rows(det, shots), _first_rows(obs, shots)
         if fired:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
@@ -5720,9 +5722,13 @@ class MagicSampler:
         item = 1 if dtype is _U1 else 8 if dtype is _I8 else {"|u1": 1, "<i8": 8}.get(dtype.str, 0)
         compiled = self._compiled
         saves = self._lane_saves(shots)
-        if (self._dimension != 2 and not self._axis_free or not self._num_detectors or not item
+        qudit = self._dimension != 2 and not self._axis_free
+        if qudit and not item:
+            item = {"<u2": 2, "<u4": 4}.get(dtype.str, 0)
+        if (not self._num_detectors or not item
                 or threads != 1 and _sample_threads(-(-shots // _SAMPLE_CHUNK), shots, compiled.sizes[3], threads) > 1
-                or self._lane_saved + saves >= self._lane_least + _LANE_ARRAYS and self._lane_plan(shots) is not None
+                or self._dimension == 2 and self._lane_saved + saves >= self._lane_least + _LANE_START
+                and self._lane_plan(shots) is not None
                 or "_arrays" in self.__dict__ or _native_walk() is None):
             self._first = False
             return None
@@ -5738,6 +5744,8 @@ class MagicSampler:
         if found is None:
             self._first = False
             return None
+        if qudit and self._shots is None:
+            self._shots = compiled.held.qudit_walk
         if self._lanes is None:
             self._lane_saved += saves
         return self._given(*found, shots, n, used)
@@ -5855,13 +5863,25 @@ class MagicSampler:
                 self._lanes = False
                 return None
             saved = self._lane_saved + self._lane_saves(shots)
-            if saved < self._lane_least or saved < self._lane_costs()[0]:
+            if saved < self._lane_least:
                 return None
-            # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
-            work = self._draw_cost()
-            fits = (len(self._arrays.bins[1]) > 2 or self._num_mechanisms > 64
-                    or work / 8.0 - len(self._arrays.bins[5]) <= 1)
-            plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None
+            # A compiled T circuit already has the columns of the model and often its walk too.
+            direct = self._first and not self._axis_free and "_arrays" not in self.__dict__ and _native_walk() is not None
+            if direct:
+                compiled = self._compiled
+                entries, candidates, always = compiled.held.lane_info()
+                once, entry, turn = _LANE_BUILD
+                if saved < once + entries * (entry + turn * compiled.sizes[7]):
+                    return None
+                work, bins = 8.0 * (candidates + always), compiled.sizes[4]
+            else:
+                if saved < self._lane_costs()[0]:
+                    return None
+                work, bins, always = self._draw_cost(), len(self._arrays.bins[1]), len(self._arrays.bins[5])
+            # The ordinary walk stays faster for one or two bins with many candidates and few mechanisms.
+            plan = None
+            if bins > 2 or self._num_mechanisms > 64 or work / 8.0 - always <= 1:
+                plan = compiled.held.lanes() if direct else self._make_kept_plan(np.zeros(0, dtype=np.int64))
             self._lane_ns = 10.0 * work
             self._lane_item = {np.dtype(np.uint8): 1, np.dtype(np.int64): 8}.get(np.dtype(self._dtype), 0)
             if not self._num_detectors:

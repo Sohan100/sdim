@@ -118,6 +118,14 @@ bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Ro
           const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
           int64_t bits_nd, const std::string& isa);
 
+// Make a qubit lane plan directly from the first walk, without arrays of the model or a detector mask.
+nb::object unmasked_plan(nb::handle walk, int width, const sdim_magic::Axes& axes, const I64_1& bin_ptr,
+                         const F64_1& bin_pmax, const F64_1& bin_log_keep, const I64_1& always_off);
+
+// Calls of a compiled sampler above q = 2 with rotating axes. Each output item is 1, 2, 4 or 8 bytes.
+nb::object t_gate_call(nb::handle walk, int64_t width, const U64_2& states, int64_t shots, nb::object rest,
+                       int64_t used, int64_t nd, int item);
+
 // The rows of the next `shots` shots of a model with T gates and no table: (det, obs, the last block when only its first
 // rows are used, or None), as magic_lane_call gives them.  magic_walk draws them with the `axes`, at q = 2, and dem_walk
 // without.  None for a model that it does not take.  `item` is the size of a value, 1 (uint8) or 8 (int64), `nd` the
