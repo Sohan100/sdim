@@ -551,12 +551,25 @@ struct Group {
 
     int64_t size() const { return static_cast<int64_t>(pairs.size()) + (folds.empty() ? 0 : folds.back().before); }
     // Room for a new run of n > 0 gates.
-    SDIM_FIRST_CALL Pair* add(int64_t n, uint32_t at, uint32_t kind) {
+    SDIM_FIRST_CALL Pair* add(int64_t n, uint32_t at, uint32_t kind, size_t hint = 0) {
         const size_t old = pairs.size(), end = old + static_cast<size_t>(n);
         if (runs.empty() || runs.back().at != at || runs.back().kind != kind) {
             runs.push_back({static_cast<int64_t>(old), at, kind});
         }
-        if (pairs.capacity() < end) pairs.reserve(std::max(end, 2 * old));
+        if (pairs.capacity() < end) {
+            const size_t next = std::max(end, 2 * old);
+            if (old >= 1024 && hint > next) {
+                // Only after a thousand actual sites have already entered this group. A cold
+                // first shot otherwise copies and faults in several successive arrays.
+                try {
+                    pairs.reserve(hint);
+                } catch (const std::bad_alloc&) {
+                    pairs.reserve(next);
+                }
+            } else {
+                pairs.reserve(next);
+            }
+        }
         pairs.resize(end);
         while (guide.size() << kGuide < end) guide.push_back(static_cast<uint32_t>(runs.size() - 1));
         return pairs.data() + old;
@@ -962,6 +975,175 @@ struct ReadRoom {
     }
 };
 
+// A flat store can spell out many identical rounds. After the first set of detectors, try one interval
+// ending in detectors. The ordinary reader reads that interval, including validation of its operands
+// and expressions. Only copy it when every row and operand matches and no Python call can be skipped.
+struct FlatRounds {
+    int64_t at = -1;
+    int64_t first = -1, records = 0;
+    size_t gates = 0, runs = 0, measures = 0, ends = 0, terms = 0;
+    std::vector<std::pair<size_t, size_t>> groups;
+    std::vector<int64_t> counts;
+
+    static int64_t after(const StoreView& view, int64_t start) {
+        const int64_t limit = std::min(view.count, start + 512);
+        int64_t i = start;
+        while (i < limit && view.rows[i].gate != kDetector) ++i;
+        while (i < limit && view.rows[i].gate == kDetector) ++i;
+        return i < limit ? i : -1;
+    }
+
+    // The template must use only rates that the ordinary read has already seen. No parameter
+    // lookup in a dict, user-defined key, factor, or new rate can then move the store.
+    bool begin(const StoreView& view, const Circuit& c, const ReadRoom& room, const std::vector<Plain>& plain,
+               int64_t row, uint64_t last_key) {
+        const int64_t stop = after(view, row);
+        if (stop < 0 || view.count - row < 5 * (stop - row) || plain.empty() || plain.size() > 16) return false;
+        int64_t before = view.start(row);
+        if (before < 0 || view.qudits.size() > (1 << 20)) return false;
+        int32_t expr = -1;
+        bool noise = false;
+        for (int64_t i = row; i < stop; ++i) {
+            const StoreRow& r = view.rows[i];
+            if (r.gate < kH || r.gate > kTick || r.gate == kObservable || (r.kind & kOddRow) ||
+                r.end <= before || r.end > view.qudits.size() || r.end > view.targets.size()) return false;
+            before = r.end;
+            if (r.gate != kN1 && r.gate != kN2 && r.gate != kDetector) continue;
+            if (r.head < 0 || r.head >= PyList_GET_SIZE(view.heads) || r.param < 0 || r.param >= PyList_GET_SIZE(view.params)) return false;
+            PyObject* head = PyList_GET_ITEM(view.heads, r.head);
+            if (!PyTuple_CheckExact(head) || PyTuple_GET_SIZE(head) < 5) return false;
+            PyObject* keys = PyTuple_GET_ITEM(head, 4);
+            PyObject* value = PyList_GET_ITEM(view.params, r.param);
+            if (!PyTuple_CheckExact(keys) || PyDict_CheckExact(value)) return false;
+            if (r.gate == kDetector) {
+                if ((expr >= 0 && expr != r.head) || PyTuple_GET_SIZE(keys) != 1 ||
+                    !PyUnicode_CheckExact(PyTuple_GET_ITEM(keys, 0)) ||
+                    !PyUnicode_CheckExact(value) || !PyUnicode_IS_ASCII(value)) return false;
+                expr = r.head;
+                // Only lookbacks can be translated to the records of a later round.
+                const auto* text = PyUnicode_1BYTE_DATA(value);
+                for (Py_ssize_t j = 0; j < PyUnicode_GET_LENGTH(value); ++j) {
+                    if (text[j] == '[' && (j + 1 == PyUnicode_GET_LENGTH(value) || text[j + 1] != '-')) return false;
+                }
+            } else {
+                const uint64_t key = static_cast<uint64_t>(r.head) << 33 | static_cast<uint64_t>(r.param + 1);
+                if (!noise && key == last_key) return false;
+                noise = true;
+                PyObject* text = nullptr;
+                uint64_t bits = 0;
+                if (!read_value(keys, value, text, bits)) return false;
+                const auto same = [&](const ReadRoom::Seen& s) { return s.head == r.head && s.text == text && s.bits == bits; };
+                if (std::none_of(room.seen.begin(), room.seen.end(), same)) return false;
+            }
+        }
+        if (!noise || expr < 0) return false;
+        // Snapshot only bounded metadata. On allocation failure keep reading the original rows.
+        if (c.groups.size() > plain.size()) return false;
+        try {
+            groups.reserve(c.groups.size());
+            counts.reserve(plain.size());
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        first = row;
+        at = stop;
+        gates = c.gates.size();
+        runs = c.gate_runs.size();
+        measures = room.measured.size();
+        records = c.records;
+        ends = c.ends.size();
+        terms = c.terms.size();
+        for (const Group& g : c.groups) groups.emplace_back(g.pairs.size(), g.runs.size());
+        for (const Plain& p : plain) counts.push_back(p.count);
+        return true;
+    }
+
+    bool same(const StoreView& view, int64_t stop, int64_t start) const {
+        const int64_t from = view.start(first), there = view.start(start), width = view.start(stop) - from;
+        if (there > view.qudits.size() - width || there > view.targets.size() - width) return false;
+        const int64_t delta = there - from;
+        for (int64_t j = 0; j < stop - first; ++j) {
+            const StoreRow& a = view.rows[first + j];
+            const StoreRow& b = view.rows[start + j];
+            if (a.gate != b.gate || a.head != b.head || a.kind != b.kind || a.body != b.body || a.end + delta != b.end) return false;
+            if (a.param == b.param) continue;
+            if (a.gate != kDetector || b.param < 0 || b.param >= PyList_GET_SIZE(view.params)) return false;
+            PyObject* x = PyList_GET_ITEM(view.params, a.param);
+            PyObject* y = PyList_GET_ITEM(view.params, b.param);
+            if (!PyUnicode_CheckExact(y) || !PyUnicode_IS_ASCII(y) || PyUnicode_GET_LENGTH(x) != PyUnicode_GET_LENGTH(y) ||
+                std::memcmp(PyUnicode_1BYTE_DATA(x), PyUnicode_1BYTE_DATA(y), static_cast<size_t>(PyUnicode_GET_LENGTH(x)))) return false;
+        }
+        const auto bytes = static_cast<size_t>(width) * 8;
+        return !std::memcmp(view.qudits.data() + 8 * from, view.qudits.data() + 8 * there, bytes) &&
+               !std::memcmp(view.targets.data() + 8 * from, view.targets.data() + 8 * there, bytes);
+    }
+
+    int64_t append(const StoreView& view, Circuit& c, std::vector<int32_t>& measured, std::vector<Plain>& plain, int64_t row) const {
+        const size_t width = c.gates.size() - gates;
+        const size_t m = measured.size() - measures;
+        const int64_t record = c.records - records;
+        const int64_t step = static_cast<int64_t>(c.terms.size() - terms);
+        if (!width || !m || measures < m || c.groups.size() != groups.size() || plain.size() != counts.size() ||
+            c.gate_runs.size() == runs || (runs && c.gate_runs[runs - 1].end != gates) ||
+            c.gate_runs[runs].code == c.gate_runs.back().code || c.terms.size() - terms > 4 * (c.ends.size() - ends)) return row;
+        // Lookbacks may reach the preceding round. Its measurements must have exactly the same
+        // record spacing through resets, and no term may reach farther.
+        for (size_t i = measures - m; i < measures; ++i) {
+            if (measured[i] + record != measured[i + m]) return row;
+        }
+        for (size_t i = terms; i < c.terms.size(); ++i) {
+            if (c.terms[i].row < measured[measures - m]) return row;
+        }
+        for (size_t i = 0; i < groups.size(); ++i) {
+            const auto [pairs, start] = groups[i];
+            const Group& g = c.groups[i];
+            if (pairs == g.pairs.size()) continue;
+            if (g.runs.size() == start || g.runs[start].first != static_cast<int64_t>(pairs)) return row;
+            // Group::add joins adjacent runs with the same kind and position. Preserve that
+            // representation at the boundary between consecutive copies of the round.
+            const auto& initial = g.runs[start];
+            if (initial.at + width == g.runs.back().at && initial.kind == g.runs.back().kind) return row;
+        }
+        const int64_t length = row - first;
+        int64_t next = row;
+        while (next + length <= view.count && same(view, row, next)) next += length;
+        const int64_t times = (next - row) / length;
+        if (times < 4) return row;
+        repeat_rows(c.gates, gates, times);
+        repeat_rows(c.gate_runs, runs, times, [&](const GateRun& r, int64_t k) {
+            return GateRun{r.code, r.end + static_cast<size_t>(k) * width};
+        });
+        for (size_t i = 0; i < groups.size(); ++i) {
+            const auto [pairs, start] = groups[i];
+            Group& g = c.groups[i];
+            if (pairs == g.pairs.size()) continue;
+            // A uniform group has the same kind at every site, including every later copy.
+            // Keep only the source period and let Group::site translate the position of a hit.
+            if (times >= 64 && static_cast<size_t>(times) * (g.pairs.size() - pairs) >= 4096 &&
+                std::all_of(g.runs.begin(), g.runs.end(), [&](const Group::Run& r) { return r.kind == g.runs.front().kind; })) {
+                g.fold(pairs, start, times, static_cast<int64_t>(width));
+                continue;
+            }
+            const auto extra = static_cast<size_t>(times + 1);
+            try {
+                g.pairs.reserve(g.pairs.size() + extra * (g.pairs.size() - pairs));
+                g.runs.reserve(g.runs.size() + extra * (g.runs.size() - start));
+            } catch (const std::bad_alloc&) {
+                // Space for one extra round is a hint for the unrepeated tail.
+            }
+            g.repeat(pairs, start, times, static_cast<int64_t>(width));
+        }
+        for (size_t i = 0; i < counts.size(); ++i) plain[i].count += times * (plain[i].count - counts[i]);
+        repeat_rows(measured, measures, times, [&](int32_t x, int64_t k) { return static_cast<int32_t>(x + k * record); });
+        repeat_rows(c.terms, terms, times, [&](const Term& t, int64_t k) {
+            return Term{static_cast<int32_t>(t.row + k * record), t.coef};
+        });
+        repeat_rows(c.ends, ends, times, [&](int64_t x, int64_t k) { return x + k * step; });
+        c.records += times * record;
+        return next;
+    }
+};
+
 enum class Reading { left_to_python, done, needs_kinds };
 
 // Reads the operations of a store. kind_of(head, value, gate id) gives (group, kind) of a noise gate, or None if it never
@@ -989,11 +1171,32 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
     obs_terms.clear();
     obs_ends.clear();
     seen.clear();
+    FlatRounds flat;
+    // The validated terms already carry their coefficients modulo this circuit's dimension.
+    // Copies translate record numbers only, including at composite dimensions.
+    if (plain && plain->empty() && sums && !c.gates.capacity() && view.count >= 16384 &&
+        view.count <= (1 << 18) && view.qudits.size() <= (1 << 20)) flat.at = FlatRounds::after(view, 0);
+    // Keep the growth budget of all noise groups together below the number of operand slots.
+    // Use a quarter at most for each of the first four groups, and only on a large cold read.
+    const size_t noise_hint = plain && c.gates.capacity() == 0 && view.count >= 1024 &&
+                              view.qudits.size() >= (1 << 16) && view.qudits.size() <= (1 << 21)
+                                  ? static_cast<size_t>(view.qudits.size()) / 4
+                                  : 0;
     c.gates.reserve(static_cast<size_t>(view.count ? view.rows[view.count - 1].end : 0) / 2 + 16);
     const auto rows = static_cast<size_t>(view.count);
     c.gate_runs.reserve(rows / 2 + 4);
     c.ends.reserve(rows / 2 + 4);
-    c.terms.reserve(rows + 4);
+    if (noise_hint && n > 4) {
+        // Final checks can add a term per wire to a near-full buffer. Allow at most
+        // one extra 4 KiB page so the last few checks need no full-array copy.
+        try {
+            c.terms.reserve(rows + std::min(static_cast<size_t>(n), size_t{512}));
+        } catch (const std::bad_alloc&) {
+            c.terms.reserve(rows + 4);
+        }
+    } else {
+        c.terms.reserve(rows + 4);
+    }
     measured.reserve(rows + 16);
     c.ends.push_back(0);
     struct Made {
@@ -1009,6 +1212,16 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
     Made last{-1, 0};
     int64_t start = 0;
     for (int64_t row = 0; row < view.count; ++row) {
+        if (row == flat.at) {
+            flat.at = -1;
+            if (flat.first < 0) {
+                if (start == view.start(row)) flat.begin(view, c, *room, *plain, row, last_key);
+            } else {
+                row = flat.append(view, c, measured, *plain, row);
+                if (row == view.count) break;
+                start = view.start(row);
+            }
+        }
         const StoreRow r = view.rows[row];
         const int64_t from = start, end = r.end;
         start = end;
@@ -1143,8 +1356,12 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
             while (c.groups.size() <= static_cast<size_t>(last.group)) c.add_group();
             if (end == from) continue;
             if (plain) (*plain)[last.kind].count += end - from;
-            Group::Pair* to = c.groups[static_cast<size_t>(last.group)].add(end - from, static_cast<uint32_t>(c.gates.size()),
-                                                                            last.kind);
+            Group& group = c.groups[static_cast<size_t>(last.group)];
+            // counts() can take the size of a uniform group directly. Write its repeated runs
+            // out before adding a different kind from the irregular tail.
+            if (!group.folds.empty() && group.runs.front().kind != last.kind) group = group.written();
+            Group::Pair* to = group.add(end - from, static_cast<uint32_t>(c.gates.size()), last.kind,
+                                        last.group < 4 ? noise_hint : 0);
             if (!(two ? take_pairs(view, from, end, n, to) : take_qudits(view, from, end, n, 0, to))) return kNo;
             continue;
         }
