@@ -1539,6 +1539,7 @@ def shot(text, simulate, q=2):
 
 call = {"program": program, "tableau": lambda: shot(noisy, False), "simulate": lambda: shot(noisy, True),
         "composite": lambda: shot("", True), "detectors": lambda: program(from_stim(noisy + "DETECTOR rec[-1]\\n"))}[sys.argv[1]]
+early = "secrets" in sys.modules      # NumPy before 2 loads numpy.random, and with it this one, when it is imported
 sys.meta_path.insert(0, Slow())
 thread = threading.Thread(target=call)
 thread.start()
@@ -1552,7 +1553,7 @@ if loading.is_set():
         os._exit(0)
     assert os.waitpid(child, 0)[1] == 0, "the child hangs"
 thread.join()
-print("forked" if loading.is_set() else "loaded before")
+print("forked" if loading.is_set() else "secrets loaded before" if early else "loaded before")
 """
 
 
@@ -1562,9 +1563,10 @@ def test_a_fork_waits_for_the_modules_that_a_call_loads(call):
     if sdim._backend._native() is None and call != "composite":
         pytest.skip("numba loads and compiles in these calls, and a fork doesn't wait for that")
     done = subprocess.run([sys.executable, "-c", _FORK_IN_A_LOAD, call], capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0 and done.stdout.strip() in ("forked", "loaded before"), done.stderr[-2000:]
+    assert done.returncode == 0 and done.stdout.strip() in ("forked", "secrets loaded before", "loaded before"), done.stderr[-2000:]
     if sdim._backend._native() is not None and call != "program":
-        assert done.stdout.strip() == "forked"
+        # The shots of a tableau load nothing else.
+        assert done.stdout.strip() == "forked" or call in ("tableau", "simulate") and done.stdout.strip() == "secrets loaded before"
 
 
 _NOTHING_LOADS_UNDER_A_LOCK = """
