@@ -204,7 +204,8 @@ def test_a_prime_of_2_to_the_31_or_more_is_refused(dimension, text, return_info)
 
 
 def test_the_other_dimensions_say_what_they_said():
-    for dimension in (2 ** 31 - 2, 2 ** 31, 2 ** 31 + 12, 2 ** 64, 1, 0, -5, True):
+    assert from_stim("H 0\n", 2 ** 31 - 2).dimension == 2 ** 31 - 2
+    for dimension in (2 ** 31, 2 ** 31 + 12, 2 ** 64, 1, 0, -5, True):
         assert refusal("H 0\n", dimension) == f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}"
     for dimension in (PRIME, float(PRIME), str(PRIME), np.int64(PRIME)):
         read = from_stim("H 0\n", dimension).dimension

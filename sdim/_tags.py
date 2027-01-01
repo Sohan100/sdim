@@ -138,7 +138,7 @@ class TaggedModel(NamedTuple):
         from .circuit import operations_of
         from .dem import DetectorErrorModel
 
-        whole = DetectorErrorModel.from_circuit(circuit, merge=False)
+        whole = DetectorErrorModel.from_circuit(circuit, merge=False, check_dimension_prime=False)
         # A source names its gate by its place among the instructions without I.
         gates = [op for op in operations_of(circuit) if op.gate_id]
         detector_tags, observable_tags, detectors, observables = {}, {}, 0, 0
@@ -275,7 +275,7 @@ class TaggedModel(NamedTuple):
             plain = os.path.join(folder, "model.txt")
             with open(plain, "w", encoding="utf-8", newline="\n") as file:
                 file.write("\n".join(lines))
-            whole = DetectorErrorModel.read_from_file(plain)
+            whole = DetectorErrorModel.read_from_file(plain, check_dimension_prime=False)
         groups = {}
         for tag, mechanism in zip(tags, whole.mechanisms, strict=True):
             groups.setdefault(tag, []).append(mechanism)

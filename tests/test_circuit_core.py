@@ -554,10 +554,14 @@ def test_what_the_forward_sampler_refuses():
 
 
 def test_text_that_from_stim_reads_in_another_way(monkeypatch):
-    for q in 1, 4, 6, 12, True:
+    for q in 1, True:
         assert core_of_text("H 0\nM 0\n", q) is None
         with pytest.raises(ValueError, match="prime dimension"):
             from_stim("H 0\nM 0\n", q)
+    for q in 4, 6, 12, 2147483646:
+        assert core_of_text("H 0\nM 0\n", q) is None
+        circuit = from_stim("H 0\nM 0\n", q)
+        assert circuit.dimension == q and [op.name for op in circuit.operations] == ["H", "M"]
     for module, switch in (gatedata, "_TAGS"), (stim_io, "_INDEX_EVERY_TEXT"):
         with monkeypatch.context() as patch:
             patch.setattr(module, switch, True)

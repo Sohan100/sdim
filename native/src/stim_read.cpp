@@ -7,6 +7,7 @@
 // None and the Python reader starts again, so the errors and their line numbers are that reader's.
 #include "circuit_store.hpp"
 #include "core_engines.hpp"
+#include "stim_dimension.hpp"
 #include "stim_read.hpp"
 
 #include <nanobind/nanobind.h>
@@ -559,6 +560,8 @@ private:
     struct Name {
         std::string name;        // upper case, an alias replaced
         bool detector = false, refused = false, qudit_ok = false, no_arguments = false;
+        std::uint8_t magic_qudits = 0;
+        std::uint16_t magic_gate = 0;
         const std::vector<WordStep>* one = nullptr;
         const std::vector<WordStep>* two = nullptr;
     };
@@ -580,6 +583,14 @@ private:
             const auto one = t_.one.find(n.name);
             if (one != t_.one.end()) n.one = &one->second;
             else if (const auto two = t_.two.find(n.name); two != t_.two.end()) n.two = &two->second;
+            else {
+                if (n.name == "T" || n.name == "T_INV") n.magic_qudits = 1;
+                if (n.name == "CS" || n.name == "CS_INV" || n.name == "CH") n.magic_qudits = 2;
+                if (n.magic_qudits) {
+                    require_prime();
+                    n.magic_gate = t_.gate(n.name);
+                }
+            }
             found = names_.emplace(word, std::move(n)).first;
         }
         last_word_ = found->first;
@@ -596,10 +607,18 @@ private:
         add(s);
     }
 
+    void require_prime() {
+        if (!checked_prime_) {
+            if (!prime_for_text(d_)) throw Bail{};
+            checked_prime_ = true;
+        }
+    }
+
     void lower(const Name& named) {
         current_ = &named;
         const std::string& name = named.name;
         if (name == "E") {
+            require_prime();
             // A lone E. A chain goes on with ELSE_CORRELATED_ERROR, which Python reads.
             if (args_.size() != 1 || !(args_[0] >= 0 && args_[0] <= 1)) throw Bail{};
             factors_.clear();
@@ -631,6 +650,47 @@ private:
         if (named.refused) throw Bail{};
         if (d_ != 2 && !named.qudit_ok) throw Bail{};
         if (!args_.empty() && named.no_arguments) throw Bail{};
+        const std::vector<WordStep>* const one = named.one;
+        const std::vector<WordStep>* const two = named.two;
+        if (one != nullptr || two != nullptr) {
+            for (std::string_view t : targets_)
+                if (t.compare(0, 4, "rec[") == 0) {
+                    feedback();
+                    return;
+                }
+            if (one != nullptr && (*one).size() <= 1 && !(d_ != 2 && (name == "S" || name == "S_DAG"))) {
+                qubit_list(qubits_);
+                if (!(*one).empty()) run_gate((*one)[0].gate, false);
+            } else if (one == nullptr && (*two).size() == 1 && (*two)[0].second >= 0) {
+                pair_list(qubits_);
+                run_gate((*two)[0].gate, true, (*two)[0].first == 1);
+            } else if (one != nullptr) {
+                const bool qudit_phase = d_ != 2 && (name == "S" || name == "S_DAG");
+                for (std::string_view t : targets_) {
+                    const std::int32_t q = qubit(t);
+                    if (qudit_phase) gate1(name == "S" ? p_ : p_inv_, q);
+                    else
+                        for (const WordStep& w : (*one)) gate1(w.gate, q);
+                }
+            } else {
+                pair_list(qubits_);
+                for (std::size_t i = 0; i < qubits_.size(); i += 2)
+                    for (const WordStep& w : (*two)) {
+                        if (w.second < 0) gate1(w.gate, qubits_[i + w.first]);
+                        else gate2(w.gate, qubits_[i + w.first], qubits_[i + w.second]);
+                    }
+            }
+            return;
+        }
+        if (named.magic_qudits) {
+            if (named.magic_qudits == 1) {
+                for (std::string_view t : targets_) gate1(named.magic_gate, qubit(t));
+            } else {
+                pair_list(qubits_);
+                for (std::size_t i = 0; i < qubits_.size(); i += 2) gate2(named.magic_gate, qubits_[i], qubits_[i + 1]);
+            }
+            return;
+        }
         if (name == "TICK") {
             Step s{Kind::Gate1};
             s.gate = tick_;
@@ -703,50 +763,8 @@ private:
             else pair_list(qubits_);
             return;
         }
-        const std::vector<WordStep>* const one = named.one;
-        const std::vector<WordStep>* const two = named.two;
-        if (one != nullptr || two != nullptr) {
-            for (std::string_view t : targets_)
-                if (t.compare(0, 4, "rec[") == 0) {
-                    feedback();
-                    return;
-                }
-            if (one != nullptr && (*one).size() <= 1 && !(d_ != 2 && (name == "S" || name == "S_DAG"))) {
-                qubit_list(qubits_);
-                if (!(*one).empty()) run_gate((*one)[0].gate, false);
-            } else if (one == nullptr && (*two).size() == 1 && (*two)[0].second >= 0) {
-                pair_list(qubits_);
-                run_gate((*two)[0].gate, true, (*two)[0].first == 1);
-            } else if (one != nullptr) {
-                const bool qudit_phase = d_ != 2 && (name == "S" || name == "S_DAG");
-                for (std::string_view t : targets_) {
-                    const std::int32_t q = qubit(t);
-                    if (qudit_phase) gate1(name == "S" ? p_ : p_inv_, q);
-                    else
-                        for (const WordStep& w : (*one)) gate1(w.gate, q);
-                }
-            } else {
-                pair_list(qubits_);
-                for (std::size_t i = 0; i < qubits_.size(); i += 2)
-                    for (const WordStep& w : (*two)) {
-                        if (w.second < 0) gate1(w.gate, qubits_[i + w.first]);
-                        else gate2(w.gate, qubits_[i + w.first], qubits_[i + w.second]);
-                    }
-            }
-            return;
-        }
-        if (name == "T" || name == "T_INV") {
-            const std::uint16_t gate = t_.gate(name);
-            for (std::string_view t : targets_) gate1(gate, qubit(t));
-            return;
-        }
-        if (name == "CS" || name == "CS_INV" || name == "CH") {
-            const std::uint16_t gate = t_.gate(name);
-            pair_list(qubits_);
-            for (std::size_t i = 0; i < qubits_.size(); i += 2) gate2(gate, qubits_[i], qubits_[i + 1]);
-            return;
-        }
         if (name == "CCZ") {
+            require_prime();
             qubit_list(qubits_);
             if (qubits_.size() % 3) throw Bail{};
             for (std::size_t i = 0; i < qubits_.size(); i += 3) {
@@ -927,6 +945,7 @@ private:
     }
 
     void feedback() {
+        require_prime();
         if (current_->name != "CX" && current_->name != "CY" && current_->name != "CZ") throw Bail{};
         if (targets_.size() % 2) throw Bail{};
         const std::vector<WordStep>& word = t_.two.at(current_->name);
@@ -958,6 +977,7 @@ private:
     Tables& t_;
     Program& out_;
     std::int64_t d_, max_instructions_, max_observables_;
+    bool checked_prime_ = false;
     std::uint16_t h_, h_inv_, p_, p_inv_, x_, z_, m_, m_x_, reset_, cnot_, cz_, tick_;
     const Name* current_ = nullptr;
     std::map<std::string, Name, std::less<>> names_;
@@ -1683,6 +1703,7 @@ nb::object read_core_arrays(nb::handle object, nb::handle tables_given, nb::hand
 }  // namespace
 
 void bind_stim_read(nb::module_& m) {
+    m.attr("_checks_composite_gates") = true;
     m.def("read_core_arrays", &read_core_arrays);
     m.def("read_stim", &read_stim, "text"_a, "dimension"_a, "tables"_a, "ids"_a, "max_instructions"_a,
           "max_observables"_a, "make_circuit"_a, "canonical"_a, "parse_product"_a, "want_info"_a);

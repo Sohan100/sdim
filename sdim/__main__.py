@@ -8,9 +8,9 @@ python -m sdim: sampling and detector error models from the command line.
 
 The verbs are those of xtim's and Stim's command lines. `--in` reads a Stim circuit (a file ending in
 `.stim`, or any file with `--stim`) through `sdim.stim_io.from_stim` at the dimension `--dimension`
-(a prime, 2 by default), or an sdim `.chp` circuit through `sdim.circuit_io.read_circuit` (its dimension
-is in the file, and `--dimension`, if given, must match it). A circuit with non-Clifford gates goes to
-`sdim.magic`, any other to `sdim.dem`.
+(2 by default), or an sdim `.chp` circuit through `sdim.circuit_io.read_circuit` (its dimension
+is in the file, and `--dimension`, if given, must match it). At composite q, Clifford circuits can also
+be sampled and analyzed. A circuit with non-Clifford gates goes to `sdim.magic` and requires a prime q.
 
 `detect` samples the detectors to `--out` (default stdout) and, with `--obs_out`, the observables, from
 one run, as shifts from their noiseless values. The rows are those of `Program.sample_detectors` after `random` and
@@ -41,7 +41,9 @@ and the dropped mass is reported in a comment. `--erasure` writes each such faul
 instead, which no decoder reads. The detector coordinates of a Stim circuit are kept. `--format xdem`
 writes xtim's extended xdem file (q = 2), and `--format qxdem` the exact extended model of
 `sdim.magic.to_dem` (or the `.qdem` text of `sdim.dem` for a circuit without non-Clifford gates), at
-every q.
+every q. At composite q, `dem` and `qxdem` both write the compact Clifford model. Read it with
+`DetectorErrorModel.read_from_file(path, check_dimension_prime=False)` or `sample_dem`. Converting to
+generator lines still needs a prime dimension.
 
 Exit codes, as xtim's: 0 success, 2 a circuit that cannot be read (the message gives the line), 3 a
 circuit outside the class of `sdim.magic` (a `MagicCircuitError` other than
@@ -98,8 +100,9 @@ def _read(path: str, stim_text: bool, dimension):
     from .gatedata import _is_prime_dimension
     from .stim_io import from_stim
 
-    if dimension is not None and not _is_prime_dimension(dimension):
-        raise _Exit(_USAGE, f"--dimension must be a prime (2, 3, 5, ...), not {dimension}")
+    # Keep the parse error from the circuit reader for primes beyond the supported range.
+    if dimension is not None and not 2 <= dimension < 2 ** 31 and not _is_prime_dimension(dimension):
+        raise _Exit(_USAGE, f"--dimension must be between 2 and 2147483647, got {dimension}")
     p = Path(path)
     if not p.is_file():
         raise _Exit(_USAGE, f"cannot open {path}")
@@ -156,7 +159,9 @@ def _check_fixed(circuit) -> None:
             return
     from .dem import DetectorErrorModel
 
-    DetectorErrorModel.from_circuit(circuit)
+    # A compact model tests determinism even when the dimension is composite. Only a conversion to
+    # generator lines would require a field.
+    DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False)
 
 
 def _batches(circuit, args):
@@ -210,13 +215,17 @@ def _row_writer(out, fmt: str, label: str, q: int, columns: int):
             yield writer.write
 
 
-def _open_out(path):
-    if path is None:
-        return sys.stdout.buffer, False
-    try:
-        return open(path, "wb"), True
-    except OSError as error:
-        raise _Exit(_USAGE, f"cannot write {path}: {error}") from None
+@contextlib.contextmanager
+def _binary_outputs(path, obs_path=None):
+    """Stage both regular files, then close both streams before replacing either file."""
+    from ._shots import _output
+
+    with contextlib.ExitStack() as stack:
+        target = stack.enter_context(_output(path)) if path is not None else None
+        other = stack.enter_context(_output(obs_path)) if obs_path is not None else None
+        out = sys.stdout.buffer if target is None else stack.enter_context(open(target, "wb"))
+        obs = stack.enter_context(open(other, "wb")) if other is not None else None
+        yield out, obs
 
 
 def _detect(args) -> None:
@@ -228,36 +237,28 @@ def _detect(args) -> None:
     obs_fmt = args.obs_out_format or fmt
     _check_format(fmt, q)
     if args.obs_out is not None:
+        from ._shots import _same_file
+
         _check_format(obs_fmt, q)
+        if _same_file(args.out, args.obs_out):
+            raise _Exit(_USAGE, "--out and --obs_out need two files")
     if "ptb64" in (fmt, obs_fmt if args.obs_out is not None else fmt) and args.shots % 64:
         raise _Exit(_USAGE, f"ptb64 holds groups of 64 shots, and {args.shots} shots are not a multiple of 64")
     if args.append_observables or args.obs_out_format or "hits" in (fmt, obs_fmt) or "ptb64" in (fmt, obs_fmt):
         _detect_files(args, circuit, fmt, obs_fmt, q)
         return
-    batches = _batches(circuit, args)
-    det, obs = next(batches)            # before a file is opened, for the errors
-    kept = [obs] if args.obs_out is not None else None
-    out, close = _open_out(args.out)
-    try:
-        with contextlib.closing(batches), _row_writer(out, fmt, "D", q, det.shape[1]) as write:
+    with contextlib.closing(_batches(circuit, args)) as batches, contextlib.ExitStack() as outputs:
+        det, obs = next(batches)            # before a file is opened, for the errors
+        out, obs_out = outputs.enter_context(_binary_outputs(args.out, args.obs_out))
+        write = outputs.enter_context(_row_writer(out, fmt, "D", q, det.shape[1]))
+        write_obs = None
+        if obs_out is not None:
+            write_obs = outputs.enter_context(_row_writer(obs_out, fmt, "L", q, obs.shape[1]))
+        while det is not None:
             write(np.asarray(det))
-            for det, obs in batches:
-                write(np.asarray(det))
-                if kept is None:
-                    continue
-                kept.append(obs)
-    finally:
-        if close:
-            out.close()
-    if args.obs_out is not None:
-        out, close = _open_out(args.obs_out)
-        try:
-            with _row_writer(out, fmt, "L", q, obs.shape[1]) as write:
-                for obs in kept:
-                    write(np.asarray(obs))
-        finally:
-            if close:
-                out.close()
+            if write_obs is not None:
+                write_obs(np.asarray(obs))
+            det, obs = next(batches, (None, None))
 
 
 def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
@@ -265,18 +266,15 @@ def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
     detect with the options that came with sample_dem and m2d, through the shot writers and in blocks. Their
     files at q > 2 have the header and the end line of docs/shot-files.md.
     """
-    from ._shots import ShotWriter, _output, _same_file
+    from ._shots import ShotWriter, _output
 
-    if _same_file(args.out, args.obs_out):
-        raise _Exit(_USAGE, "--out and --obs_out need two files")
     if "txt" in (fmt, obs_fmt):
         raise _Exit(_USAGE, "txt does not go with --append_observables, --obs_out_format, hits or ptb64")
-    batches = _batches(circuit, args)
-    det, obs = next(batches)            # before a file is opened, for the errors
-    nd, no = det.shape[1], obs.shape[1]
-    obs_out = contextlib.nullcontext() if args.obs_out is None else _output(args.obs_out)
-    with _output(sys.stdout.buffer if args.out is None else args.out) as target, obs_out as obs_target, \
-            contextlib.closing(batches):
+    with contextlib.closing(_batches(circuit, args)) as batches, contextlib.ExitStack() as outputs:
+        det, obs = next(batches)            # before a file is opened, for the errors
+        nd, no = det.shape[1], obs.shape[1]
+        target = outputs.enter_context(_output(sys.stdout.buffer if args.out is None else args.out))
+        obs_target = None if args.obs_out is None else outputs.enter_context(_output(args.obs_out))
         writer = observables = None
         try:
             writer = ShotWriter(target, fmt, num_detectors=nd, num_observables=no if args.append_observables else 0, dimension=q)
@@ -301,18 +299,30 @@ def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
 
 def _analyze(args) -> None:
     circuit, info = _read(args.in_file, args.stim, args.dimension)
-    cutoff = None if args.clifford_cutoff == "inf" else args.clifford_cutoff
-    if args.format != "dem" and (args.erasure or args.clifford_cutoff != 2):
+    limit = 2 if args.clifford_cutoff is None else args.clifford_cutoff
+    cutoff = None if limit == "inf" else limit
+    if args.format != "dem" and (args.erasure or limit != 2):
         raise _Exit(_USAGE, f"--clifford-cutoff and --erasure are options of --format dem, not of --format "
                             f"{args.format}: " + ("the exact model cuts nothing" if args.format == "qxdem" else
                                                   "an xdem file keeps every Clifford fault as it is"))
     if args.format == "xdem" and int(circuit.dimension) != 2:
         raise _Exit(_USAGE, f"--format xdem writes xtim's files, which hold qubit circuits (q = 2); this circuit "
                             f"has q = {circuit.dimension}. Use --format dem or qxdem")
-    if args.keep_tags and (args.format != "dem" or args.erasure or args.clifford_cutoff != 2 or _has_magic(circuit)):
+    if args.keep_tags and (args.format != "dem" or args.erasure or limit != 2 or _has_magic(circuit)):
         raise _Exit(_USAGE, "--keep_tags writes the plain error model of a circuit without T gates, with "
                             "--format dem and neither --erasure nor --clifford-cutoff")
+    composite = not gatedata._is_prime_dimension(int(circuit.dimension))
+    if composite and (args.erasure or args.clifford_cutoff is not None):
+        raise _Exit(_USAGE, f"--erasure and --clifford-cutoff need a prime dimension. At q = {circuit.dimension} "
+                            "omit both to write the compact detector error model")
     try:
+        if args.format == "qxdem" or composite:
+            from .circuit import has_gate
+
+            if not args.no_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
+                kind = "a qxdem file" if args.format == "qxdem" else "a compact detector error model"
+                raise ValueError(f"{kind} has no PAULI_EXPECTATION columns, and this circuit declares some. "
+                                 "Pass --no-expectations to write it without them")
         if args.keep_tags:
             from ._tags import TaggedModel, stim_error_model_text
 
@@ -321,12 +331,7 @@ def _analyze(args) -> None:
                 text = stim_error_model_text(circuit, coords)
             else:
                 text = str(TaggedModel.from_circuit(circuit))
-        elif args.format == "qxdem":
-            from .circuit import has_gate
-
-            if not args.no_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
-                raise ValueError("a qxdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
-                                 "Pass --no-expectations to write it without them")
+        elif args.format == "qxdem" or composite:
             if _has_magic(circuit):
                 from .magic import to_dem
 
@@ -334,7 +339,7 @@ def _analyze(args) -> None:
             else:
                 from .dem import DetectorErrorModel
 
-                text = str(DetectorErrorModel.from_circuit(circuit))
+                text = str(DetectorErrorModel.from_circuit(circuit, check_dimension_prime=not composite))
         else:
             from .magic import detector_error_model_text
 
@@ -345,12 +350,8 @@ def _analyze(args) -> None:
                                              include_expectations=not args.no_expectations)
     except ValueError as error:
         raise _refusal(error) from None
-    out, close = _open_out(args.out)
-    try:
+    with _binary_outputs(args.out) as (out, _):
         out.write(text.encode() if text.endswith("\n") else (text + "\n").encode())
-    finally:
-        if close:
-            out.close()
 
 
 def _seed(text: str) -> int:
@@ -402,8 +403,8 @@ def main(argv=None) -> int:
                        help="the circuit: Stim text (.stim, or any file with --stim) or an sdim .chp file")
         p.add_argument("--stim", action="store_true", help="read the input as Stim text whatever its name")
         p.add_argument("--dimension", type=int, default=None, metavar="Q",
-                       help="the qudit dimension of a Stim circuit, a prime (default 2); a .chp file has its "
-                            "own, which --dimension must match if given")
+                       help="the qudit dimension of a Stim circuit (default 2). A .chp file sets its own. "
+                            "Clifford circuits also support composite dimensions")
         p.add_argument("--out", default=None, metavar="FILE", help="default: stdout")
 
     dp = sub.add_parser("detect", help="sample detectors (and observables)")
@@ -421,7 +422,7 @@ def main(argv=None) -> int:
     dp.add_argument("--append_observables", action="store_true", help="write the observables after the detectors")
     ap = sub.add_parser("analyze_errors", help="write the detector error model")
     common(ap)
-    ap.add_argument("--clifford-cutoff", dest="clifford_cutoff", type=_cutoff, default=2, metavar="T|inf",
+    ap.add_argument("--clifford-cutoff", dest="clifford_cutoff", type=_cutoff, metavar="T|inf",
                     help="keep the patterns of a Clifford fault that flip at most T detectors (default 2)")
     ap.add_argument("--erasure", action="store_true",
                     help="write each Clifford fault as one erasure line (read by no decoder)")
@@ -429,13 +430,13 @@ def main(argv=None) -> int:
                     help="leave out the columns of the PAULI_EXPECTATION declarations (detectors and observables only)")
     ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
                     help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
-                         "qxdem: sdim's exact extended model")
+                         "qxdem: sdim's exact extended model. At composite q, dem and qxdem write the compact model")
     ap.add_argument("--keep_tags", action="store_true",
                     help="keep the tags of the circuit, not merging errors of different tags: Stim's DEM text at "
                          "q = 2, sdim's at q > 2")
     from ._cli_shots import add_verbs
 
-    verbs = add_verbs(sub, common, _seed, "the qudit dimension, a prime (default: the file's, else 2)")
+    verbs = add_verbs(sub, common, _seed, "the qudit dimension (defaults to the file's dimension or 2)")
     verbs.update(detect=_detect, analyze_errors=_analyze)
     args = parser.parse_args(argv)
     try:

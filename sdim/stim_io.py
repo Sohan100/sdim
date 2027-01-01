@@ -75,12 +75,14 @@ Text that would run until memory ends is refused too: `REPEAT` blocks that unrol
 `MAX_INSTRUCTIONS` instructions and an observable index of `MAX_OBSERVABLES` or more. Both are
 variables of this module, so a program that needs more can raise them.
 
-At an odd prime q, `from_stim(text, dimension=q)` reads the instructions that have a qudit meaning in
+Above q = 2, `from_stim(text, dimension=q)` reads the instructions that have a qudit meaning in
 sdim: `H`, `S` / `S_DAG` (sdim's `P`, `P_INV`), `CX` / `CNOT`, `CZ`, `SWAP`, `X`, `Z`, `I`, `M`, `MX`, `R`,
 `RX`, `MR`, `MRX`, `X_ERROR` and `Z_ERROR` (flip and phase noise), `DEPOLARIZE1`, `DEPOLARIZE2`, `T`, `T_DAG`,
 `CS`, `CS_DAG`, `CCZ`, `CH`, `DETECTOR`, `OBSERVABLE_INCLUDE` (each record with coefficient 1), `REPEAT`,
-coordinates and `TICK`. Other instructions are qubit gates and are refused at odd q, and so are inverted
-records `!`, which are a qubit notion. An X-basis measurement through the ancilla uses `H_INV` before
+coordinates and `TICK`. At composite q the phase gate has the definition of `Circuit` at that q, including
+at even q. The magic gates and record-controlled Paulis need a prime dimension. A correlated Pauli
+product of qubits has no such definition at composite q. Other qubit gates and inverted records `!`
+are refused above q = 2. An X-basis measurement through the ancilla uses `H_INV` before
 the copy and `H` after it, so it gives `M_X`'s record and leaves the state as `M_X` does.
 
 Cost: linear in the unrolled instructions and their targets.
@@ -196,7 +198,7 @@ _ALIASES = {
 # The non-Clifford gates of xtim, written as the sdim gates of the same name.
 _MAGIC_ONE = {"T": "T", "T_INV": "T_INV"}
 _MAGIC_TWO = {"CS": "CS", "CS_INV": "CS_INV", "CH": "CH"}
-# Instructions with a qudit meaning at odd q (see the module docstring).
+# Instructions with a qudit meaning above q = 2 (see the module docstring).
 _QUDIT_OK = {"H", "S", "S_DAG", "CX", "CZ", "SWAP", "X", "Z", "I", "M", "MX", "R", "RX", "MR", "MRX", "X_ERROR",
              "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2", "T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "DETECTOR",
              "OBSERVABLE_INCLUDE", "REPEAT", "PAULI_EXPECTATION", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
@@ -650,6 +652,8 @@ class _Reader:
         if self.tags:
             self.tag = self.tags.get(line_no)
         if name in ("E", "ELSE_CORRELATED_ERROR"):
+            if d != 2 and not gatedata._is_prime_dimension(d):
+                self.fail(line_no, f"{name} multiplies qubit Paulis and is not defined at composite d = {d}")
             if len(args) != 1:
                 self.fail(line_no, f"{name} takes one probability")
             if not 0 <= args[0] <= 1:
@@ -676,7 +680,8 @@ class _Reader:
             return
         if "sweep[" in target_text and any(t.startswith("sweep[") for t in targets):
             self.fail(line_no, f"{name}: sweep[k] targets are refused (sdim has no sweep bits)")
-        if d != 2 and name not in _QUDIT_OK and not (name == "HERALDED_ERASE" and _pauli_channel._MIXED_KEYS):
+        if (d != 2 and name not in _QUDIT_OK and not (name == "HERALDED_ERASE" and _pauli_channel._MIXED_KEYS)
+                and not (name in ("OUTPUT_QUBITS", "DECISION") and not gatedata._is_prime_dimension(d))):
             self.fail(line_no, f"{name} is a qubit instruction: at d = {d} sdim reads only the instructions "
                                "with a qudit meaning (see sdim.stim_io)")
         if args and name in _NO_ARGUMENTS:
@@ -757,6 +762,8 @@ class _Reader:
             if not targets:
                 self.fail(line_no, "OUTPUT_QUBITS needs a register name")
             qudits = [self.qubit(t, line_no) for t in targets[1:]]
+            if d != 2 and len(qudits) != len(set(qudits)):
+                self.fail(line_no, f"OUTPUT_QUBITS names a qudit twice: {qudits}.")
             self.info.output_qubits[targets[0]] = qudits
             self.emit("OUTPUT_QUBITS", name=targets[0], qudits=qudits)
             return
@@ -828,6 +835,8 @@ class _Reader:
                         else:
                             self.emit(g, qs[idx[0]], qs[idx[1]])
             return
+        if d != 2 and name in circuit_module._MAGIC_GATES:
+            gatedata._check_t_dimension(d, name)
         if name in _MAGIC_ONE:
             for t in targets:
                 self.emit(_MAGIC_ONE[name], self.qubit(t, line_no))
@@ -867,8 +876,9 @@ class _Reader:
             for t in targets:
                 inverted = t.startswith("!")
                 if inverted and self.d != 2:
+                    at = "odd q" if d % 2 else f"q = {d}"
                     self.fail(line_no, f"{name} {t}: an inverted record '!' is a qubit notion (1 - x) and is refused "
-                                       "at odd q")
+                                       f"at {at}")
                 q = self.qubit(t[1:] if inverted else t, line_no)
                 self.measure_one(letter, q, p, inverted)
                 if name.startswith("MR"):
@@ -1055,6 +1065,8 @@ class _Reader:
                     self.emit(g, qs[idx[0]], *([qs[idx[1]]] if len(idx) == 2 else []))
                 continue
             k = self.record(control, line_no)
+            if self.d != 2:
+                gatedata._check_t_dimension(self.d, "FEEDBACK")
             self.emit("_FEEDBACK", self.qubit(target, line_no), None, pauli=name[1], record=k)
 
 
@@ -1301,8 +1313,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
 
     Args:
         text (str): The circuit text.
-        dimension (int): The qudit dimension, 2 by default. At an odd prime only the instructions with
-            a qudit meaning are read (module docstring).
+        dimension (int): The qudit dimension, 2 by default. Above 2 only instructions defined at
+            that dimension are read (module docstring).
         return_info (bool): Also return a `StimInfo` with coordinates, `OUTPUT_QUBITS`, `DECISION`s and
             the ancilla.
 
@@ -1310,20 +1322,57 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         Circuit, or (Circuit, StimInfo) with `return_info`.
 
     Raises:
-        ValueError: If the dimension is not a prime below 2**31, and for a refused or malformed instruction,
+        ValueError: If the dimension is outside 2 .. 2**31 - 1, and for a refused or malformed instruction,
             with its line number.
     """
-    if isinstance(dimension, bool) or not gatedata._is_prime_dimension(int(dimension)):
-        raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
-    if int(dimension) >= 2 ** 31:            # Circuit refuses it too, but the native reader would say it in its own words
+    q = int(dimension)
+    check_on_fallback = False
+    if q != 2 and not gatedata._is_prime_dimension(q):
+        if not 2 <= q < 2 ** 31:
+            raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
+        # Recent native readers check the gate while reading it. Check before
+        # handing text to an older extension that might accept a prime-only gate.
+        if type(text) is str:
+            check_on_fallback = getattr(_backend._native_for_text(), "_checks_composite_gates", False)
+            if not check_on_fallback:
+                _check_composite_gates(text, q)
+    if q >= 2 ** 31:            # Circuit refuses it too, but the native reader would say it in its own words
         raise ValueError("Dimension must be less than 2**31")
     read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
             or gatedata._TAGS and _tags._TAGGED.search(text)
             or gatedata._IDENTITY_ERRORS and re.search("i_error", text, re.IGNORECASE)
-            else _from_stim_native(text, int(dimension), bool(return_info)))
+            else _from_stim_native(text, q, bool(return_info)))
     if read is not None:
         return read if return_info else read[0]
-    return _from_stim_python(text, int(dimension), return_info)
+    if check_on_fallback:
+        _check_composite_gates(text, q)
+    return _from_stim_python(text, q, return_info)
+
+
+def _check_composite_gates(text: str, q: int) -> None:
+    """Refuse prime-only gates before a native read or the expansion of a preceding REPEAT."""
+    special = re.compile(r"((?:T|CS)(?:_INV|_DAG)?|CCZ|CH|E|(?:ELSE_)?CORRELATED_ERROR|CNOT|Z?C[XZ])\b",
+                         re.ASCII | re.IGNORECASE)
+    for number, line in enumerate(text.splitlines(), 1):
+        found = special.match(line.lstrip())
+        if found is None:
+            continue
+        name = found[1].upper()
+        name = _ALIASES.get(name, name)
+        if name in ("CX", "CZ"):
+            if "rec[" not in line:
+                continue
+            # A tag can contain '#'. Remove it before looking for the start of a comment.
+            targets = _without_tag(line, number).partition("#")[0].split()[1:]
+            if not any(t.startswith("rec[") for t in targets):
+                continue
+            name = "FEEDBACK"
+        if name in ("E", "ELSE_CORRELATED_ERROR"):
+            raise ValueError(f"line {number}: {name} multiplies qubit Paulis and is not defined at composite d = {q}")
+        try:
+            gatedata._check_t_dimension(q, name)
+        except ValueError as error:
+            raise ValueError(f"line {number}: {error}") from error
 
 
 def _from_stim_python(text: str, dimension: int, return_info: bool = False):
