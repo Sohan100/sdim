@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first tableau shot of a wide text with mostly random outcomes runs by columns of the tableau. For 500 qubits and 100 layers of H, CX and M it takes 13 ms with the reading instead of 50.
 - A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
 - `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
+- The C++ extension takes the items of an array that does not start at a multiple of their size into memory of its own, and copies them back when it fills the array. It used to read and write them where they were, which C++ does not allow.
+- The first small packed batch of an extended error model in a process takes 12 to 30 % less time, since its check of NumPy's random stream has less to draw.
 
 ## [1.0.0] - 2024-09-19
 

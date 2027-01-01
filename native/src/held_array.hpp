@@ -1,12 +1,17 @@
 // An argument that is an array of integers in one piece, read through Python's buffer protocol. nanobind's ndarray is more general, and
 // its first use in a process takes longer than one Pauli string through a small circuit. An argument of another type, order
 // or number of dimensions is no match, which is a TypeError, and nothing is converted. The same holds for a read-only array when T is not const.
+// One that isn't aligned is copied, and back when this goes if T is not const (aligned_copy.hpp).
 #pragma once
+
+#include "aligned_copy.hpp"
 
 #include <nanobind/nanobind.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -23,9 +28,12 @@ public:
         std::swap(held_, other.held_);
         std::swap(data_, other.data_);
         std::swap(shape_, other.shape_);
+        std::swap(copy_, other.copy_);
+        std::swap(no_memory_, other.no_memory_);
         return *this;
     }
     ~HeldArray() {
+        copy_.reset();      // writes to the view
         if (held_) PyBuffer_Release(&view_);        // the caller of a kernel holds the GIL when its arguments go
     }
 
@@ -45,12 +53,21 @@ public:
         for (int k = 0; k < D; ++k) shape_[k] = static_cast<std::size_t>(view_.shape[k]);       // `shape` can point into the view
         if (Last != 0 && shape_[D - 1] != Last) return false;
         data_ = static_cast<T*>(view_.buf);
+        if (AlignedCopy::needed(data_, sizeof(T))) [[unlikely]] return align();
         return true;
     }
+    // Whether `read` was false only since there was no memory for a copy.
+    bool no_memory() const { return no_memory_; }
 
 private:
-    // One letter is an integer in the byte order of the machine. NumPy writes a = before it for an array that isn't aligned, which the
-    // kernels take as they always did.
+    bool align() noexcept {
+        copy_.reset(new (std::nothrow) AlignedCopy);
+        no_memory_ = !copy_ || !copy_->take(view_.buf, sizeof(T), D, view_.shape, view_.strides, !std::is_const_v<T>);
+        if (!no_memory_) data_ = static_cast<T*>(copy_->data());
+        return !no_memory_;
+    }
+
+    // One letter is an integer in the byte order of the machine. NumPy writes a = before it for an array that isn't aligned.
     static bool of_type(const char* format) noexcept {
         if (format == nullptr) format = "B";
         if (format[0] == '=') ++format;
@@ -64,6 +81,8 @@ private:
     bool held_ = false;
     T* data_ = nullptr;
     std::size_t shape_[D] = {};
+    std::unique_ptr<AlignedCopy> copy_;
+    bool no_memory_ = false;
 };
 
 }  // namespace sdim_native
@@ -73,8 +92,21 @@ namespace nanobind::detail {
 template <class T, int D, std::size_t Last>
 struct type_caster<sdim_native::HeldArray<T, D, Last>> {
     using Held = sdim_native::HeldArray<T, D, Last>;
-    NB_TYPE_CASTER(Held, const_name("numpy.ndarray"))
-    bool from_python(handle source, std::uint8_t, cleanup_list*) noexcept { return value.read(source.ptr()); }
+    using Value = Held;
+    static constexpr auto Name = const_name("numpy.ndarray");
+    template <typename>
+    using Cast = Held;
+    template <typename>
+    static constexpr bool can_cast() { return true; }
+
+    bool from_python(handle source, std::uint8_t, cleanup_list*) noexcept { return value.read(source.ptr()) || value.no_memory(); }
+    explicit operator Held() {
+        if (value.no_memory()) throw std::bad_alloc();
+        return std::move(value);
+    }
+
+private:
+    Held value;
 };
 
 }  // namespace nanobind::detail
