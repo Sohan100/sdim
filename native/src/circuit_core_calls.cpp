@@ -5,6 +5,7 @@
 #include "circuit_store.hpp"
 #include "column_shot.hpp"
 #include "cpu.hpp"
+#include "environment.hpp"
 #include "flows.hpp"
 #include "time_reverse.hpp"
 #include "frame_small.hpp"
@@ -26,7 +27,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -980,12 +980,9 @@ bool may_run(PyObject* parts) {
     if (module != Py_None) return module == native;
     PyObject* const used = get(extension, sUsed);
     if (used != Py_None) return used == native;
-#ifdef _WIN32
-    return false;       // where os.environ is not what getenv reads
-#else
-    if (get(extension, sModule) != native || std::getenv("SDIM_NO_NATIVE") != nullptr) return false;
+    VariableRoom room;
+    if (get(extension, sModule) != native || environment_variable("SDIM_NO_NATIVE", room) != nullptr) return false;
     return PyDict_SetItem(extension, item(item(parts, kStrings), sUsed), native) == 0;
-#endif
 }
 
 // from_stim for a text that the object takes: the Circuit, or the object alone if the text needs an ancilla. None for a text that is left
@@ -1140,7 +1137,8 @@ Ready ready_circuit(nb::handle circuit, bool only_unread = false) {
 // The instruction set for a call, from the one that sdim._backend has chosen or None. A wrong name in SDIM_NATIVE_ISA is no error here,
 // as not every kind of circuit needs the name.
 Isa chosen_isa(nb::handle isa) {
-    if (isa.is_none() && std::getenv("SDIM_NATIVE_ISA") == nullptr) return best_isa();
+    VariableRoom room;
+    if (isa.is_none() && environment_variable("SDIM_NATIVE_ISA", room) == nullptr) return best_isa();
     try {
         return named_isa(nb::cast<std::string_view>(isa.is_none() ? nb::module_::import_("sdim._backend").attr("native_isa")() : nb::borrow(isa)));
     } catch (nb::python_error& error) {

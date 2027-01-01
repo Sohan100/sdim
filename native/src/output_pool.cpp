@@ -1,6 +1,8 @@
 // The pool of output buffers (see output_pool.hpp) and its bindings.
 #include "output_pool.hpp"
 
+#include "environment.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 
@@ -8,7 +10,6 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -226,7 +227,8 @@ const char* mode_name(int mode) { return mode == kOff ? "off" : mode == kFresh ?
 
 // SDIM_OUTPUT_POOL: 0, false, no or off for kOff, fresh for kFresh, anything else (or unset) kOn.
 int read_mode() {
-    const char* value = std::getenv("SDIM_OUTPUT_POOL");
+    VariableRoom room;
+    const char* value = environment_variable("SDIM_OUTPUT_POOL", room);
     if (value == nullptr) return kOn;
     std::string v;
     for (const char* c = value; *c; ++c)

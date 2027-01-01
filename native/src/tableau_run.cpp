@@ -15,6 +15,7 @@
 #include "circuit_store.hpp"
 #include "column_shot.hpp"
 #include "core_engines.hpp"
+#include "environment.hpp"
 #include "flat_ops.hpp"
 #include "held_store.hpp"
 #include "kept_shots.hpp"
@@ -2074,7 +2075,8 @@ struct OneProgram {
             isa = text;
             return true;
         }
-        const char* const asked = std::getenv("SDIM_NATIVE_ISA");
+        VariableRoom room;
+        const char* const asked = environment_variable("SDIM_NATIVE_ISA", room);
         if (!chosen.is_none() || (asked && *asked)) return false;
         isa = isa_name(best_isa());
         const nb::object found = nb::steal(PyUnicode_FromStringAndSize(isa.data(), static_cast<Py_ssize_t>(isa.size())));
@@ -2229,7 +2231,8 @@ PyObject* variable_is_set(PyObject*, PyObject* const* args, Py_ssize_t count) {
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "variable_is_set(name)");
         return nullptr;
     }
-    const char* const value = std::getenv(name);
+    VariableRoom room;
+    const char* const value = environment_variable(name, room);
     return PyBool_FromLong(value && *value);
 }
 

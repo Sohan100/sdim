@@ -11,6 +11,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -1285,6 +1287,91 @@ def test_native_sources_include_the_standard_headers_they_use():
             if use and header not in headers:
                 bad.append(f"native/src/{name}: {use.group(0)} without #include <{header}>")
     assert not bad, "standard headers used but not included:\n" + "\n".join(bad)
+
+
+def test_one_header_reads_the_environment():
+    """On Windows getenv of the extension's own C runtime doesn't see what os.environ has set since the extension was loaded."""
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the native/ sources")
+    found = set()
+    for folder, _, names in os.walk(src):
+        for name in names:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                code = re.sub(r"//[^\n]*", "", f.read())
+            if re.search(r"getenv|GetEnvironment|\b_?w?environ\b|\benvp\b", code):
+                found.add(name)
+    assert found == {"environment.hpp", "environment.cpp"}
+
+
+def test_the_extension_sees_each_change_of_the_environment(monkeypatch):
+    _require_native()
+    native = _backend._native()
+    is_set, name = native.variable_is_set, "SDIM_A_NAME_FOR_THIS_TEST"
+    monkeypatch.delenv(name, raising=False)
+    assert is_set(name) is False
+    # The lengths are around that of the first buffer on Windows and at the most that Windows takes.
+    for value in ("1", "", " ", "x" * 62, "x" * 63, "x" * 64, "x" * 65, "", "x" * 32000, "\u00e9\uff4f"):
+        monkeypatch.setenv(name, value)
+        assert is_set(name) is (value != ""), len(value)
+    monkeypatch.delenv(name)
+    assert is_set(name) is False
+    with pytest.raises(TypeError):
+        is_set(3)
+
+    monkeypatch.delenv("SDIM_NATIVE_ISA", raising=False)
+    assert native.default_isa() == native.best_isa()
+    for value in ("scalar", "nothing", "x" * 5000):
+        monkeypatch.setenv("SDIM_NATIVE_ISA", value)
+        assert native.default_isa() is None
+    monkeypatch.delenv("SDIM_NATIVE_ISA")
+    assert native.default_isa() == native.best_isa()
+
+
+def test_a_thread_changes_a_variable_that_the_extension_reads(monkeypatch):
+    _require_native()
+    is_set, name = _backend._native().variable_is_set, "SDIM_A_NAME_FOR_THIS_TEST"
+    monkeypatch.setenv(name, "1")
+    stop, rounds = threading.Event(), []
+
+    def change():
+        while not stop.is_set():
+            for size in (1, 500, 63, 64, 9000):
+                os.environ[name] = "x" * size
+            rounds.append(1)
+
+    interval = sys.getswitchinterval()
+    thread = threading.Thread(target=change)
+    sys.setswitchinterval(1e-5)
+    thread.start()
+    try:
+        until = time.monotonic() + 30
+        answers = {is_set(name) for _ in range(20000)}
+        while len(rounds) < 20 and time.monotonic() < until:
+            answers.add(is_set(name))
+    finally:
+        stop.set()
+        thread.join()
+        sys.setswitchinterval(interval)
+    assert answers == {True} and len(rounds) >= 20
+
+
+@pytest.mark.parametrize("value, mode", [("0", "off"), (" Fresh ", "fresh"), ("x" * 3000, "on"), ("", "on"), (None, "on")])
+def test_the_output_pool_reads_its_variable_at_its_first_use(value, mode):
+    """Also when os.environ changes it after the extension was loaded."""
+    _require_native()
+    code = f"""
+import os
+from sdim import _backend
+native, value = _backend._native(), {value!r}
+if value is None:
+    del os.environ["SDIM_OUTPUT_POOL"]
+else:
+    os.environ["SDIM_OUTPUT_POOL"] = value
+print(native._output_pool_stats()["mode"])
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "SDIM_OUTPUT_POOL": "off"})
+    assert done.stdout.split() == [mode], done.stderr
 
 
 def test_sdim_native_isa_selects_and_refuses():
