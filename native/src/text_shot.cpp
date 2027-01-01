@@ -230,41 +230,96 @@ bool without_noise(const CircuitCore& core) {
                         [](const CoreKind& kind) { return kind.gate == kCoreN1 || kind.gate == kCoreN2; });
 }
 
-constexpr std::int64_t kLeastColumns = 32;      // the fewest qubits for which the first shot may run by columns
+constexpr std::int64_t kLeastColumns = 32;      // the fewest qubits for which the first shot of a short text may run by columns
 constexpr std::int64_t kWideColumns = 1500;     // above it, one measurement of each qubit at most, as each layer costs more
 // Fewer for a text with a loop, as in on_columns. A long text on 257 qubits, with 12 operations for each of its words, took 191 ms and 200 MB
 // by columns and 20 ms and 55 MB by symbols.
 constexpr std::int64_t kLoopColumns = 256;
-// A layer with one random record takes the columns about as long as one with many. With one in each, 1,000 layers on 600 qubits took 2.3 ms
-// by columns and 2.0 by symbols, 4,000 took 8.1 and 4.6. With four in each of 4,000 on 256 qubits it was 7.6 and 9.6.
-constexpr std::int64_t kLayers = 512, kPerLayer = 4;
+// For long texts. Up to kSmallColumns qubits, each layer with a random record takes the columns less time, whatever else the text has. With
+// 600 layers of one random record each on 192 qubits it was 0.2 to 0.7 ms by columns and 0.5 to 4 by symbols.
+// Above kSmallColumns, texts with few random records in each layer are harder to tell. There the columns collect up to 64 random measurements and
+// apply them in one pass over all strings. A second one of the same qubit needs that pass at once. So they are slow where such qubits
+// come back soon: with MX and M of one qubit at a time, 2,000 layers on 512 qubits took 10.3 ms by columns and 0.9 by symbols, and with
+// the qubits in turn 0.7 and 1.1.
+constexpr std::int64_t kLayers = 512, kPerLayer = 4, kBatch = 64;
+// The most passes, times the qubits, for a random record, in a text with a gate on two qubits for each random record and in any other.
+constexpr std::int64_t kPasses = 21, kPassesAlone = 10;
 
-// How many measured qubits had an H before that no other H, measurement or reset has undone. Their outcomes are mostly random. If most
-// are, the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't count.
-// `layers` gets the number of runs with such a measurement.
-std::int64_t likely_random(const CoreRuns& runs, std::int64_t n, std::int64_t& layers) {
+// What a text shows of the random records of its shot.
+struct LikelyRandom {
+    std::int64_t records = 0;
+    std::int64_t layers = 0;        // runs with such a record
+    std::int64_t passes = 0;        // of the columns, before a qubit that is measured again and after each batch
+    std::int64_t pairs = 0;         // gates on two qubits
+};
+
+// Counts the measured qubits which had an H before that no other H, measurement or reset has undone. Their outcomes are mostly random. If
+// most are, the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't count.
+// The passes only above kSmallColumns qubits.
+LikelyRandom likely_random(const CoreRuns& runs, std::int64_t n) {
+    const bool wide = n > kSmallColumns;
     std::vector<std::uint8_t> open(static_cast<std::size_t>(n));
-    std::int64_t random = 0;
+    std::vector<std::int64_t> waits(static_cast<std::size_t>(wide ? n : 0), -1);        // the batch of the last random record of a qubit
+    LikelyRandom out;
+    std::int64_t waiting = 0;
+    const auto hit = [&](std::int32_t qubit) {
+        ++out.records;
+        if (!wide) return;
+        std::int64_t& batch = waits[static_cast<std::size_t>(qubit)];
+        if (batch == out.passes || waiting == kBatch) {
+            ++out.passes;
+            waiting = 0;
+        }
+        batch = out.passes;
+        ++waiting;
+    };
     for (const CoreRun& run : runs.runs) {
-        const std::int64_t before = random;
+        const std::int64_t before = out.records;
         if (run.gate == 5 || run.gate == 6) {
             for (std::int64_t k = 0; k < run.count; ++k) open[static_cast<std::size_t>(run.at[k])] ^= 1;
+        } else if (run.gate >= 9 && run.gate <= 12) {
+            out.pairs += run.count;
         } else if (run.gate == kCoreM || run.gate == kMeasureReset) {
-            for (std::int64_t k = 0; k < run.count; ++k) random += std::exchange(open[static_cast<std::size_t>(run.at[k])], 0);
+            for (std::int64_t k = 0; k < run.count; ++k)
+                if (std::exchange(open[static_cast<std::size_t>(run.at[k])], 0)) hit(run.at[k]);
         } else if (run.gate == kCoreMX) {
-            for (std::int64_t k = 0; k < run.count; ++k) random += !std::exchange(open[static_cast<std::size_t>(run.at[k])], 1);
+            for (std::int64_t k = 0; k < run.count; ++k)
+                if (!std::exchange(open[static_cast<std::size_t>(run.at[k])], 1)) hit(run.at[k]);
         } else if (run.gate == kCoreReset) {
             for (std::int64_t k = 0; k < run.count; ++k) open[static_cast<std::size_t>(run.at[k])] = 0;
         }
-        layers += random != before;
+        out.layers += out.records != before;
     }
-    return random;
+    return out;
+}
+
+// The same records and layers from the rows of a circuit, without a list of its runs and without the passes. Ends after more than kLayers
+// layers. False if the circuit has a loop.
+bool likely_in_rows(const CircuitCore& core, LikelyRandom& out) {
+    std::vector<std::uint8_t> open(static_cast<std::size_t>(core.qudits()));
+    const std::int32_t* const words = core.words();
+    for (std::int64_t row = 0, from = 0; row < core.rows() && out.layers <= kLayers; ++row) {
+        const CoreKind& kind = core.kind(row);
+        const std::int64_t first = std::exchange(from, core.end(row)), before = out.records;
+        if (kind.shape == CoreShape::loop) return false;
+        if (kind.shape != CoreShape::one) continue;
+        for (std::int64_t k = first; k < from; ++k) {
+            std::uint8_t& one = open[static_cast<std::size_t>(words[k])];
+            if (kind.gate == 5 || kind.gate == 6) one ^= 1;
+            else if (kind.gate == kCoreM || kind.gate == kMeasureReset) out.records += std::exchange(one, 0);
+            else if (kind.gate == kCoreMX) out.records += !std::exchange(one, 1);
+            else if (kind.gate == kCoreReset) one = 0;
+        }
+        out.layers += out.records != before;
+    }
+    return true;
 }
 
 // Whether the first tableau shot of a circuit on qubits runs by columns. Needs no GIL.
 bool first_by_columns(const CircuitCore& core) {
     const std::int64_t n = core.qudits();
-    if (n < kLeastColumns) return false;
+    const bool narrow = n < kLeastColumns;
+    if (narrow && (core.rewritten() || core.totals().operations <= 2 * kLayers)) return false;
     const bool few_rounds = core.totals().operations <= 12 * core.word_count();
     // Texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp). Where those take much memory,
     // only the texts with mostly random outcomes do. Without any, 40,000 qubits took 144 ms and 780 MB by columns and 29 ms and 65 MB by
@@ -273,15 +328,21 @@ bool first_by_columns(const CircuitCore& core) {
     if (rewritten ? !few_rounds || n <= kMostColumns : n > kMostColumns) return rewritten && few_rounds;
     // Columns write out all rounds of a loop, and symbols leave out what repeats. So a text with a loop only goes to columns where its
     // later shots do so too, as on_columns of circuit_core_calls.cpp says. This bounds the memory.
-    if (!rewritten && (!few_rounds || n >= kLoopColumns))
+    if (!rewritten && (!few_rounds || narrow || n >= kLoopColumns))
         for (std::int64_t row = 0; row < core.rows(); ++row)
             if (core.body(row) >= 0) return false;
-    CoreRuns runs;
-    if (!list_runs(core, CoreList::gates, kMostRuns, runs)) return false;
-    std::int64_t layers = 0;
-    const std::int64_t records = core.totals().records, random = likely_random(runs, n, layers);
+    LikelyRandom likely;
+    if (n > kSmallColumns || !likely_in_rows(core, likely)) {
+        CoreRuns runs;
+        if (!list_runs(core, CoreList::gates, kMostRuns, runs)) return false;
+        likely = likely_random(runs, n);
+    }
+    const std::int64_t records = core.totals().records, random = likely.records;
     if (rewritten) return 4 * random >= records && random;
-    if (layers > kLayers && random < kPerLayer * layers) return false;
+    if (n <= kSmallColumns && likely.layers > kLayers) return true;
+    if (narrow) return false;
+    if (n > kSmallColumns && likely.layers > kLayers && random < kPerLayer * likely.layers &&
+        likely.passes * n > (likely.pairs >= random ? kPasses : kPassesAlone) * random) return false;
     if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
     return 4 * random >= records && random;
 }

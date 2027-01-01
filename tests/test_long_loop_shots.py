@@ -157,6 +157,28 @@ def test_the_memory_of_a_shot_does_not_grow_with_the_rounds_or_unused_qudits(tex
     assert float(run.stdout) < most
 
 
+def _written_layers(n, layers, seed):
+    """A text with few random records in each of many layers."""
+    draws = random.Random(seed)
+    lines = []
+    for _ in range(layers):
+        a, b = draws.sample(range(n), 2)
+        lines += draws.choice([[f"H {a}", f"CX {a} {b}", f"M {a}"], [f"MX {a}", f"M {a}"], [f"R {a}", f"H {a}", f"M {a} {b}"],
+                               [f"H {a}", f"M {a} {' '.join(map(str, range(0, n, 7)))}"]])
+    return "\n".join([*lines, f"M {' '.join(map(str, range(n)))}", ""])
+
+
+@pytest.mark.parametrize("n", [8, 40, 64, 192, 200, 256, 400])
+def test_many_layers_with_few_random_records(n):
+    text = _written_layers(n, 700, n)
+    random.seed(1)
+    first = Program(from_stim(text)).sample_measurements(1, method="tableau")
+    circuit = from_stim(text)
+    assert len(circuit.operations) > 700        # which makes the instructions, so the shot runs from them
+    random.seed(1)
+    assert np.array_equal(first, Program(circuit).sample_measurements(1, method="tableau"))
+
+
 @pytest.mark.parametrize("last", ["M", "MX"])
 def test_wide_texts_with_rewritten_gates(last):
     every = " ".join(map(str, range(8300)))
