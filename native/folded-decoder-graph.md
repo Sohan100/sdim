@@ -567,7 +567,7 @@ written out, on random graphs, and another one has the line above in a code.
 
 ### From a task
 
-`Task`, `collect` and `run_batch` take this way by themselves for `union_find` at every prime q and `pymatching` at q = 2. The code is in
+`Task`, `collect` and `run_batch` take this way by themselves for `union_find` at every prime q and `pymatching` at prime q below 2³¹. The code is in
 `shepherd/src/shepherd/_loop_task.py`, `sdim/_loop_model.py`, `native/src/loop_text.cpp` and `native/src/loop_rows.cpp`.
 
 **The id.** `Task.strong_id` is a hash of a JSON text that has the whole model in it, and every id has to stay what it is. We write
@@ -584,13 +584,43 @@ The stream has tiles of 4,096 shots, four times those of other samplers, because
 
 **The loop.** Each thread takes a piece of the batch of some 20,000 events, draws it, decodes it, counts its errors and forgets it.
 A detector takes up to 4 bytes at large q while rows are drawn, so a long piece is drawn in parts of 7 MiB. One call decodes them together. So a batch
-holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. The matching decoder
+holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. At q = 2 the matching decoder
 makes the whole graph after 15 events for each of its edges, if that graph is not too large, because it decodes faster from there on.
 Then the task goes on as one without loops, with the sampler of the written-out model. `collect` knows the most shots that it
 will ask for. The first batch goes by passes and says how many events a shot has. If the shots that are left will be enough for the
 switch, the task goes over after that batch. A batch that is large enough by itself goes over after its first piece, which is a small one in
 the first batch. A task that gets its shots from many smaller calls of `run_batch` can't know how many will follow, so it
 goes over late. It then pays for both graphs once, 10 to 50 ms for the cells that we tried.
+
+**Matching above two.** A study can keep drawing sparse rows by passes even when it has to decode some
+of them on the whole graph. In both cases the lift takes the offsets, detector numbers and values directly.
+A request for the decoder alone still gets the whole graph at q > 2.
+
+The short graph must give the same answer even in a tie. Let L be the least rounded edge length, B an upper
+bound on the distance to the boundary and R the greatest change of detector number along an edge. If L is
+positive and B is finite and fits the matching clock, a search from an event can take at most floor(B / L)
+steps before it reaches the boundary. On a path between two events, count the steps from the nearer end.
+A lift may leave another event on that path. For P matching passes we therefore allow R times
+(1 + P times floor(B / L)) detector numbers on either side of each event. The extra edge keeps the neighbours
+that PyMatching can see at the edge of a search.
+
+Only a gap wider than twice this distance separates two regions. Each region moves by a whole number of
+passes into the part of the short graph with the same edges, keeping detector order and either end of the
+circuit when needed. We add the predictions of the regions of each shot mod q. If a single region does
+not fit, that piece and subsequent calls on the same decoder use the whole graph, still with the loop sampler.
+
+Before loading PyMatching we can sometimes prove the first pass already solves the row. Try disjoint edges
+between events that are each other's only adjacent event, and edges to the boundary for single events at least
+four steps from any other event. Each edge must cost less than 2L. Charge each end of a pair half the cost
+and a single event its full cost. Any other pairing of paired events costs at least 2L, a path between a single
+and another event costs at least 4L, and a path from a paired event to the boundary costs at least L. Each
+cost exceeds the shares of its ends. A longer route for one chosen edge costs at least 2L too. We take the
+prediction only when the powers agree at both ends of every pair and leave no residual.
+
+We checked 1,560,000 shots of distance 9 repetition and distance 5 surface codes at 2,048 rounds, q = 3, 101
+and 2147483647. The predictions agreed shot for shot with those of the whole graph on the same events.
+The short graph handled 1,150,432 of them. The tests in `shepherd/tests/test_loop_matching.py` also put
+equal-cost alternatives on either side of a gap, at the cutoff and one detector beyond it.
 
 **What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the

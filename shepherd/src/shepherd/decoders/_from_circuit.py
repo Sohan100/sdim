@@ -10,7 +10,8 @@ and compares them. The whole model is written out only where the short graph wou
 predictions of the whole one bit for bit, or would not be faster:
 
 - a circuit that the folded model does not take, or one without a loop that repeats,
-- "pymatching" at q > 2, where a tie may fall differently on the short graph,
+- "pymatching" at q > 2 for a decoder requested directly. In a study, _LoopMatching can keep
+  the loop sampler and use a short graph where the whole search fits, including ties,
 - edges on more than two detectors, for "union_find",
 - other decoders, and settings that `_folded` does not know,
 - too few passes for the short graph to pay.
