@@ -81,8 +81,11 @@ struct GrowthEdge {
     uint32_t back;       // its inverse
 };
 
+enum class Correction { solve, binary, charge };
+
 struct GrowthTables {
     uint32_t q = 2;
+    Correction correction = Correction::solve;
     int64_t detectors = 0;
     int64_t observables = 0;
     std::vector<int64_t> begin;     // by detector, into `incident`
@@ -98,6 +101,8 @@ struct GrowthTables {
     std::vector<int32_t> length;
     std::vector<int64_t> partner_begin;
     std::vector<int32_t> partner;
+    bool moves_inside = false;
+    bool signed_gains = true;
 };
 
 // In a component with inconsistent gains a grown cycle may send the shot
@@ -215,12 +220,14 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
                 edge.gain = static_cast<uint32_t>(p - static_cast<uint64_t>(a.coef) * b.inverse % p);
                 edge.back = static_cast<uint32_t>(p - static_cast<uint64_t>(b.coef) * a.inverse % p);
             }
+            out->signed_gains &= edge.gain == 1 || edge.gain + 1 == out->q;
         }
         for (int64_t o = 0; o < out->observables; ++o) {
             const int64_t v = edge_obs.data()[e * out->observables + o];
             if (v < 0 || v >= q) throw std::invalid_argument("growth_tables: an observable that is not reduced");
             out->moved[e * out->observables + o] = static_cast<uint32_t>(v);
             out->moves[e] |= v != 0;
+            if (v != 0 && size == 2) out->moves_inside = true;
         }
     }
     out->begin.assign(dp, dp + nd + 1);
@@ -256,6 +263,11 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
         out->partner_begin.assign(pp, pp + ne + 1);
         out->partner.assign(partner->data(), partner->data() + pairs);
     }
+    // If every edge moves the observable, every cluster spanning two
+    // detectors would decline the shortcut at its first internal edge.
+    if (out->observables == 1 && out->length.empty() &&
+        std::find(out->moves.begin(), out->moves.end(), 0) != out->moves.end())
+        out->correction = q == 2 ? Correction::binary : Correction::charge;
     unread_parts(*out);
     return out;
 }
@@ -520,6 +532,9 @@ class Grower {
     }
 
   private:
+    // A nonzero mask lets growth stop at any charge. Retain the reason
+    // across merges, even if a later active root reaches two stopped roots.
+    enum : uint8_t { kPlainWall = 1, kMovedWall = 2, kBadGain = 4 };
     struct Det {
         uint32_t epoch = 0;
         int32_t root = -1;
@@ -534,7 +549,7 @@ class Grower {
         int32_t last_edge = -1;
         int32_t edges = 0;
         uint32_t charge = 0;
-        bool full = false;      // no relation: every syndrome has a solution
+        uint8_t full = 0;
         int32_t local = 0;      // its index in `solve`
     };
     struct State {
@@ -573,13 +588,62 @@ class Grower {
         return grow_events() && correct();
     }
 
+    // On every internal edge, y[u] * a + y[v] * b must vanish. Then
+    // summing the detector equations with factors y leaves only the walls.
+    // If every wall label divided by a * y[u] has the same value w, the
+    // shift is w times the cluster charge, independent of the correction.
+    template <bool kBinary>
+    bool from_charge(const Det& d) {
+        // At q = 2 every unit equals one. Store the two possible wall labels as bits.
+        uint32_t wall = kBinary ? 0 : T.q;
+        for (int32_t e = d.first_edge; e >= 0; e = next_edge_[e]) {
+            const GrowthEdge& edge = T.edges[e];
+            const Side& side = edge.side[0];
+            const int32_t v = edge.side[1].det;
+            if (v >= 0) {
+                // Check even unlabelled cycles. An inconsistent gain must
+                // still reach the ordinary solver and its native fallback.
+                if (T.moves[e]) return false;
+                if constexpr (!kBinary)
+                    if (det_[v].y != mul(det_[side.det].y, edge.gain)) return false;
+            } else if constexpr (kBinary) {
+                wall |= 1u << T.moves[e];
+                if (wall == 3) return false;
+            } else {
+                const uint32_t w = T.moves[e] ? mul(mul(T.moved[e], side.inverse), det_[side.det].y_inverse) : 0;
+                if (wall != T.q && wall != w) return false;
+                wall = w;
+            }
+        }
+        if constexpr (kBinary) {
+            if (wall == 2) total_[0] ^= d.charge;
+        } else {
+            if (wall == T.q) return d.charge == 0;
+            if (wall) total_[0] = add(static_cast<uint32_t>(total_[0]), mul(wall, d.charge));
+        }
+        return true;
+    }
+
     // The solutions of the valid clusters, summed into `total_`.
+    template <Correction kMethod = Correction::solve>
     bool correct() {
         total_.assign(static_cast<std::size_t>(T.observables), 0);
         for (std::size_t c = 0; c < created_.size(); ++c) {
             const int32_t root = created_[c];
             const Det& d = det_[root];
             if (d.root != root || !(d.full || d.charge == 0) || d.edges == 0) continue;
+            if constexpr (kMethod != Correction::solve) {
+                if (!T.moves_inside) {
+                    if (!d.full || d.full == kPlainWall) continue;
+                    if constexpr (kMethod == Correction::binary) {
+                        if (d.full == kMovedWall) {
+                            total_[0] ^= d.charge;
+                            continue;
+                        }
+                    }
+                }
+                if (d.edges > 1 && from_charge<kMethod == Correction::binary>(d)) continue;
+            }
             if (!solve(root)) return false;
         }
         return true;
@@ -698,22 +762,28 @@ class Grower {
         d.last_edge = -1;
         d.edges = 0;
         d.charge = value;
-        d.full = false;
+        d.full = 0;
         created_.push_back(t);
     }
 
     // `big` takes in `small`, whose factors are scaled by f.
+    template <bool kSign = false>
     void merge(int32_t big, int32_t small, uint32_t f, uint32_t f_inverse) {
         Det& a = det_[big];
         const Det b = det_[small];
         for (int32_t t = small; t >= 0; t = det_[t].next) {
             Det& d = det_[t];
             d.root = big;
-            d.y = mul(d.y, f);
-            d.y_inverse = mul(d.y_inverse, f_inverse);
+            if constexpr (kSign) {
+                if (f != 1) d.y = d.y_inverse = T.q - d.y;
+            } else {
+                d.y = mul(d.y, f);
+                d.y_inverse = mul(d.y_inverse, f_inverse);
+            }
         }
-        a.charge = add(a.charge, mul(b.charge, f));
-        a.full = a.full || b.full;
+        const uint32_t charge = kSign ? (f == 1 ? b.charge : minus(b.charge)) : mul(b.charge, f);
+        a.charge = add(a.charge, charge);
+        a.full |= b.full;
         a.size += b.size;
         det_[a.tail].next = small;
         a.tail = b.tail;
@@ -844,7 +914,14 @@ class Grower {
                     }
                 }
             }
-            if (list_.empty()) return !predict || correct();
+            if (list_.empty()) {
+                // Keep the growth loop shared. Only unweighted predictions
+                // with a nontrivial round need to dispatch the correction.
+                if (!predict) return true;
+                if (T.correction == Correction::solve) return correct();
+                if (T.correction == Correction::binary) return correct<Correction::binary>();
+                return correct<Correction::charge>();
+            }
             for (const int32_t e : list_) {
                 State& s = edge_[e];
                 s.growth = static_cast<uint8_t>(std::min(2, s.growth + s.inc));
@@ -863,14 +940,22 @@ class Grower {
         if (det_[u].epoch != epoch_) create(u, 0);
         int32_t root = det_[u].root;
         if (v < 0) {
-            det_[root].full = true;
+            det_[root].full |= T.moves[e] ? kMovedWall : kPlainWall;
         } else {
             if (det_[v].epoch != epoch_) create(v, 0);
             const int32_t other = det_[v].root;
             // The factor of v's side that keeps the relation on this edge: y(v) = gain * y(u).
-            const uint32_t want = mul(det_[u].y, edge.gain);
+            // When all internal gains are signs, so are the factors.
+            // Each is its own inverse and equal signs multiply to one.
+            const uint32_t want = T.signed_gains ? (det_[u].y == edge.gain ? 1 : T.q - 1)
+                                                : mul(det_[u].y, edge.gain);
             if (other == root) {
-                if (det_[v].y != want) det_[root].full = true;
+                if (det_[v].y != want) det_[root].full |= kBadGain;
+            } else if (T.signed_gains) {
+                const uint32_t f = det_[v].y == want ? 1 : T.q - 1;
+                int32_t small = other;
+                if (det_[root].size < det_[small].size) std::swap(root, small);
+                merge<true>(root, small, f, f);
             } else if (det_[root].size >= det_[other].size) {
                 const uint32_t back = mul(det_[u].y_inverse, edge.back);
                 merge(root, other, mul(want, det_[v].y_inverse), mul(back, det_[v].y));
@@ -882,7 +967,8 @@ class Grower {
             }
         }
         Det& r = det_[root];
-        if constexpr (kCut) r.full = r.full || std::max(u, v) >= cut_;
+        if constexpr (kCut)
+            if (std::max(u, v) >= cut_) r.full |= kPlainWall;
         next_edge_[e] = -1;
         if (r.edges == 0)
             r.first_edge = e;
@@ -1152,6 +1238,8 @@ class Grower {
         }
         if (all)
             try_all(n, rows, weight, least);
+        else if (q_ == 5)
+            descend_five(rows);
         else
             descend(rows, weight);
     }
@@ -1248,6 +1336,35 @@ class Grower {
             for (std::size_t k = 0; k < size; ++k) {
                 const uint64_t to = (best_[k] + q_ - static_cast<uint64_t>(digits_[k])) % q_;
                 if (to != 0) add_row(order_[k], to, weight);
+            }
+        }
+    }
+
+    // For a row with nonzero entries, each column vanishes at exactly one
+    // multiple. Count them once. Moving by t shifts the histogram by t, so
+    // the increasing multipliers make exactly the same choices as descend.
+    void descend_five(int32_t rows) {
+        constexpr uint32_t inverse[] = {0, 1, 3, 2, 4};
+        for (bool improved = true; improved;) {
+            improved = false;
+            for (int32_t k = 0; k < rows; ++k) {
+                int32_t zeros[5]{};
+                const int32_t begin = row_begin_[k], end = row_begin_[k + 1];
+                for (int32_t p = begin; p < end; ++p) {
+                    const uint32_t x = static_cast<uint32_t>(x_[row_col_[p]]);
+                    ++zeros[((5 - x) * inverse[row_val_[p]]) % 5];
+                }
+                uint32_t shift = 0;
+                for (uint32_t t = 1; t < 5; ++t) {
+                    const uint32_t next = (shift + t) % 5;
+                    if (zeros[next] > zeros[shift]) shift = next;
+                }
+                if (shift == 0) continue;
+                improved = true;
+                for (int32_t p = begin; p < end; ++p) {
+                    uint64_t& x = x_[row_col_[p]];
+                    x = (static_cast<uint32_t>(x) + shift * row_val_[p]) % 5;
+                }
             }
         }
     }
