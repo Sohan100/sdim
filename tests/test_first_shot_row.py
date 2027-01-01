@@ -625,3 +625,21 @@ def test_noise_is_told_by_the_store(noisy, monkeypatch):
         circuit.add_gate("N1", 0, prob=.1, noise_channel="d")
     assert told == [noisy, True]
     assert native is None or native.store_has_gate(operations_of(circuit), _measurement_records._NOISE_BYTES) is not False
+
+
+@pytest.mark.parametrize("rounds", [40, 49])
+def test_noisy_circuits_with_an_object_take_their_row_first(rounds):
+    """The lower limit for texts is not for a second program on a circuit that has an object."""
+    circuit = chain_code(2, 8, rounds)
+    assert 1536 < native_counts(circuit) <= 2000
+    Program(circuit).sample_measurements(1)
+    assert operations_of(circuit).kept_core is not None
+    searches, own = [], _measurement_records._search
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_measurement_records, "_search", lambda *args: searches.append(len(args) > 6 and args[6]) or own(*args))
+        Program(circuit).sample_measurements(1)
+    assert searches == [True]       # the search of a first row, which stops before the plan
+
+
+def native_counts(circuit) -> int:
+    return _backend._native().store_counts(operations_of(circuit))[0]
