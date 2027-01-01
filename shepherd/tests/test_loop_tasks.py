@@ -367,7 +367,8 @@ def test_a_long_run_goes_over_after_its_first_batch(always, monkeypatch):
 def test_done_pieces_are_not_shots_to_come(always, monkeypatch, first):
     """A batch that stays under the limit is drawn by passes to its end, however many pieces it has, and one far over it is not."""
     task = Task(random_circuit(7, 2, 200, equal=True), "pymatching")
-    monkeypatch.setattr(_loop_task, "_EVENTS", 100)
+    monkeypatch.setattr(_loop_task, "_EVENTS", 2000)
+    monkeypatch.setattr(_loop_task, "_FIRST", 1)    # the seeds are fresh, and a piece with few events misses the mean by chance
     compiled = _get_compiled("it", WorkerState({"it": _worker_task("it", task, {})}, {}))
     sampler, decoder, shots = compiled.sampler, compiled.decoder, 4000
     if not first:
