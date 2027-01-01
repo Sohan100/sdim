@@ -817,8 +817,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Compilation from a model keeps one edge per pair. For hand-built graphs, let the
         # loader refuse duplicates even when the first events are on another component.
         state = self.__dict__
-        if "_first_bounds" in state:
-            return True
+        cell = state.get("_first_bounds")
+        if cell is not None:
+            # These answers take longer than a loaded solver does. After many of them loading it costs less.
+            cell[1] -= 1
+            return cell[1] > 0
         if state.get("_lines_model") is None:
             if self.num_detectors >= 1 << 31:
                 return False
@@ -829,7 +832,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 return False
         # Validate once. A first nonempty shot fills the bounds, shared by later calls
         # until the graph is loaded. Keep the cell separate so recovery can discard it.
-        state.setdefault("_first_bounds", [None])
+        state.setdefault("_first_bounds", [None, _FIRST_BUDGET])
         if "_matching" in state:  # another thread finished loading the graph while the keys were sorted
             state.pop("_first_bounds", None)
             return False
@@ -843,6 +846,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 or self._guard()):
             return None
         cell = self.__dict__.get("_first_bounds")
+        if cell is not None:
+            cell[1] -= _EVENT_COST
         bounds = cell[0] if cell is not None else None
         if bounds is None:
             lengths = integer_weights(self.edge_weight)[0]
@@ -2412,6 +2417,9 @@ _MORE_ENTRIES = 1 << 23
 _LIFT_SHOTS = 64
 # Bound the two int64 event arrays for an initial lift to one MiB together.
 _FIRST_EVENTS = 1 << 16
+# A decoder answers about 2,000 calls with events or 32,000 without before it loads the graph on its own. Either takes
+# less than half the time of loading PyMatching, and a loaded solver takes 1 us for a shot where this way takes 40.
+_FIRST_BUDGET, _EVENT_COST = 1 << 15, 15
 _SINGLE_SHOTS = 16
 _BUILD_SCALE = 1.0
 _LOADED = False

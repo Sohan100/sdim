@@ -160,6 +160,25 @@ def test_first_bounds_are_reused_only_until_the_graph_is_loaded(monkeypatch):
     assert "_matching" in vars(compiled) and "_first_bounds" not in vars(compiled)
 
 
+@pytest.mark.parametrize("sparse", (False, True))
+@pytest.mark.parametrize("row", ((0, 0), (1, -1)))
+def test_many_short_calls_load_the_graph(row, sparse, monkeypatch):
+    """A loaded solver is faster, so a long stream without a tie must not stay with the first way for ever."""
+    monkeypatch.setattr(matching, "_is_loaded", lambda: False)
+    monkeypatch.setattr(matching, "_FIRST_BUDGET", 4 * (1 + matching._EVENT_COST))
+    compiled = path(3)
+    rows = np.array([row, (0, 0)], dtype=np.int64)
+    events = sdim_native().fired_detectors(rows, 3)
+    for call in range(200):
+        out = compiled.decode_shots_sparse(*events) if sparse else compiled.decode_shots(rows)
+        np.testing.assert_array_equal(out, np.zeros((2, 2)))
+        if "_matching" in vars(compiled):
+            break
+    # A sparse call without an event returns before it needs any solver.
+    assert call == (4 if any(row) else 199 if sparse else 64)
+    assert ("_matching" in vars(compiled)) == (any(row) or not sparse)
+
+
 def test_graph_loaded_while_checking_pairs(monkeypatch):
     monkeypatch.setattr(matching, "_is_loaded", lambda: False)
     compiled = path(3)
