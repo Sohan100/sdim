@@ -231,8 +231,8 @@ def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, lock
         row = native.text_row(core, limits, _backend.native_isa(), _frame_forward._draw_seed, lacks_random(), wide, reset_columns)
     if row is None and core.totals()[0] > _frame_forward._LONG:
         return None
-    if row is None and q == 2:
-        row = native.shot_row(core, records.ways_of(q), _backend.native_isa(), _frame_forward._draw_seed, wide, reset_columns)
+    if row is None and q == 2 and not reset_columns:
+        row = native.shot_row(core, records.ways_of(q), _backend.native_isa(), _frame_forward._draw_seed, wide)
     if row is None:
         row = records.first_row(program, store, held, unread is not None, wide or q > 256, reset_columns)
     if row is None:

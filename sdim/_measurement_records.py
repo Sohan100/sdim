@@ -203,6 +203,19 @@ class RecordPlan:
                 record_rows(self, key, first + lo, det, rows, packed)
 
 
+class _MadeOnce:
+    """
+    An attribute that is made when something asks for it and then stays in the instance. A __getattr__ would make each read of
+    the other attributes slower, and functools.cached_property takes a lock before Python 3.12.
+    """
+
+    def __init__(self, make):
+        self.make, self.name = make, make.__name__
+
+    def __get__(self, plan, kind=None):
+        return self if plan is None else plan.__dict__.setdefault(self.name, self.make(plan))
+
+
 class CoreRecordPlan(RecordPlan):
     """
     The RecordPlan of the _PlannedRecords of a circuit object. `kinds` are those of noise that
@@ -220,21 +233,22 @@ class CoreRecordPlan(RecordPlan):
         self.rows = made.rows
         self._make_room(made.detectors)
 
-    def __getattr__(self, name: str):
-        # Only for the attributes that __init__ leaves out.
-        if name == "relations":
-            value = self.made.relations()
-        elif name == "radix":
-            ends, rows, _, _ = self.relations
-            value = np.full(self.records, self.q, dtype=np.int64)
-            value[rows[ends[1:] - 1]] = 1
-            if self.slots is not None:
-                value[self.slots == _LEFT_OUT] = 1
-        elif name == "slots":
-            value = self.made.slots
-        else:
-            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
-        return self.__dict__.setdefault(name, value)
+    @_MadeOnce
+    def relations(self):
+        return self.made.relations()
+
+    @_MadeOnce
+    def slots(self):
+        return self.made.slots
+
+    @_MadeOnce
+    def radix(self):
+        ends, rows, _, _ = self.relations
+        value = np.full(self.records, self.q, dtype=np.int64)
+        value[rows[ends[1:] - 1]] = 1
+        if self.slots is not None:
+            value[self.slots == _LEFT_OUT] = 1
+        return value
 
 
 # The slot of a record that is gone with its relation. A random record without a slot has -1, and still has its fill.

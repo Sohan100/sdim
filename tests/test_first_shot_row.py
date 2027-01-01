@@ -204,12 +204,12 @@ def test_small_codes_on_qubits_take_a_shot_and_others_a_search(q, reset_columns,
 
     used, searches, own = ways(monkeypatch), [], records._search
     monkeypatch.setattr(records, "_search", lambda *args: searches.append(1) or own(*args))
-    made = [(partial(layered_code, q, 8, 4, 12), True), (partial(layered_code, q, 8, 2, 12), not reset_columns),
+    made = [(partial(layered_code, q, 8, 4, 12), True), (partial(layered_code, q, 8, 2, 12), True),
             (partial(layered_code, q, 8, 4, 80), False), (partial(chain_code, q, 8, 200), False), (partial(gauge_code, q, 40, 30), False)]
     for make, shot in made:
         del used[:]
         same(*both_ways(make, 3, _reset_columns=reset_columns))
-        assert used == ["shot" if shot and q == 2 else "search"]
+        assert used == ["shot" if shot and q == 2 and not reset_columns else "search"]
         if used == ["search"]:
             del searches[:]
             program, later = Program(make()), Program(make())

@@ -33,7 +33,7 @@ constexpr int64_t kFirstShots = 64;
 
 #define SDIM_NEXT_NAMES(X) \
     X(_AUTO_DTYPES) X(np) X(dtype) X(iinfo) \
-    X(COMPOSITE) X(EVENTS) X(PendingIdentity) X(Program) X(_OperationStore) X(_PROGRAM_APPLY_GATE) X(_Pending) X(_RECORD_DTYPES) X(_check_sample_dtype) \
+    X(COMPOSITE) X(EVENTS) X(PendingIdentity) X(Program) X(_OperationStore) X(_PROGRAM_APPLY_GATE) X(_Pending) X(_exposed) X(_RECORD_DTYPES) X(_check_sample_dtype) \
     X(_FEW_SHOTS) X(_SMALL_BYTES) X(_THREAD_NS) X(shot_ns) \
     X(_TABLE_CALLS) X(_TABLE_SHOTS) X(__dict__) X(_lock) X(acquire) X(release) X(_calls) X(_chain) X(_default_isa) X(_draw_seed) \
     X(_fallback_threads) X(_native) X(_native_module) X(_own_shots) X(_pending_reference) X(_record_plan) X(_reference_seed) \
@@ -264,6 +264,12 @@ private:
         return !entry(state, N.apply_gate).is_valid() && attr(kind, N.apply_gate).is(global(program_, N._PROGRAM_APPLY_GATE));
     }
 
+    // _OperationStore.exposed, which only has to look further if there are nodes.
+    static bool is_exposed(nb::handle store) {
+        const Names& N = names();
+        return truth(attr(store, N._exposed)) || (truth(attr(store, N.nodes)) && truth(checked(PyObject_CallMethodNoArgs(store.ptr(), N.exposed))));
+    }
+
     // Whether the circuit is as it was when the plan was made with this key, see _is_core and _store_key.
     bool is_same(nb::handle circuit, nb::handle q, nb::handle key) const {
         const Names& N = names();
@@ -294,7 +300,7 @@ private:
         if (known.is_none()) return false;
         const nb::object found = item(known, 2);
         if (found.is_none() || !item(found, 0).is(core) || truth(attr(store, N.pending)) || !equal(item(known, 0), attr(store, N.version))
-            || !is_size(item(known, 1), attr(store, N.rows)) || truth(checked(PyObject_CallMethodNoArgs(store.ptr(), N.exposed)))) {
+            || !is_size(item(known, 1), attr(store, N.rows)) || is_exposed(store)) {
             return false;
         }
         const nb::object now = attr(store, N.params);

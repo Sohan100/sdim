@@ -242,9 +242,8 @@ constexpr std::int64_t kAnyShot = 1 << 8, kCheckShot = 2500;
 
 // Whether the gates on two qubits join a check with a qubit of a code, but for one in eight. A check has a record after at most six of
 // these gates, and the other qubit has more than six or 1.5 times as many between its records. The rows of the tableau stay short then,
-// and in a circuit with random gates many pairs are not like that. With `large` some check has more than two gates, which leaves out
-// repetition codes.
-bool has_checks(const CircuitCore& core, const CoreRuns& runs, bool large) {
+// and in a circuit with random gates many pairs are not like that.
+bool has_checks(const CircuitCore& core, const CoreRuns& runs) {
     constexpr std::int32_t kMostOfCheck = 6;
     std::vector<std::int32_t> part(static_cast<std::size_t>(core.qudits())), gates(part.size(), 0), pairs;   // from one record of a qudit to the next
     for (std::size_t a = 0; a < part.size(); ++a) part[a] = static_cast<std::int32_t>(a);
@@ -264,28 +263,25 @@ bool has_checks(const CircuitCore& core, const CoreRuns& runs, bool large) {
         }
     }
     std::size_t others = 0;
-    std::int32_t most = 0;
     for (std::size_t k = 0; k < pairs.size(); k += 2) {
         const auto [few, many] = std::minmax(gates[static_cast<std::size_t>(pairs[k])], gates[static_cast<std::size_t>(pairs[k + 1])]);
-        most = std::max(most, std::min(few, kMostOfCheck));
         others += few > kMostOfCheck || (many <= kMostOfCheck && 2 * many < 3 * few);
     }
-    return 16 * others <= pairs.size() && (!large || most > 2);
+    return 16 * others <= pairs.size();
 }
 
-// shot_row(core, ways, isa, draw, wide, resets): the first row of a call as uint8 or int64 (`wide`) from a tableau shot, for a small circuit
-// on qubits with or without noise. It is the row of related_row, which needs the relations. `ways` are (_plain_rate, _slow_count,
+// shot_row(core, ways, isa, draw, wide): the first row of a call without the columns of RESET, as uint8 or int64 (`wide`), from a tableau shot
+// for a small circuit on qubits with or without noise. It is the row of related_row, which needs the relations. `ways` are (_plain_rate, _slow_count,
 // *_digits(q), MAX_BLOCK_WORK) of sdim._frame_forward and `draw` gives the seed. None, with nothing drawn, for any other circuit. The call
-// after it has to search, so with `resets` it takes only circuits for which the row comes before that of Stim with the shot alone.
-nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_text, nb::handle draw, bool wide, bool resets) {
+// after it has to search. With the columns of RESET the two calls would take longer together than with the search in the first.
+nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_text, nb::handle draw, bool wide) {
     CoreRecords out;
     out.core = core_of(object);
     const CircuitCore& core = *out.core;
     const std::int64_t operations = core.totals().operations;
-    if (core.in_loop() || core.dimension() != 2 || operations > kCheckShot || (resets && operations <= kAnyShot)) return nb::none();
+    if (core.in_loop() || core.dimension() != 2 || operations > kCheckShot) return nb::none();
     Isa isa;
     if (!isa_from_name(isa_text, isa) || !isa_supported(isa)) throw nb::value_error("this CPU or build has no kernels for this isa");
-    bool noisy = false;
     for (const CoreKind& kind : core.kinds()) {
         if (kind.gate != kCoreN1 && kind.gate != kCoreN2) continue;
         const bool two = kind.gate == kCoreN2;
@@ -293,12 +289,10 @@ nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_te
         if (kind.channel == 't' || (!two && kind.channel == '2')) return nb::none();
         const RateFound found = uniform_rate(two ? '2' : kind.channel, kind.p, 2, rate);
         if (found != RateFound::none && found != RateFound::some) return nb::none();
-        noisy |= found == RateFound::some;
     }
-    if (resets && !noisy) return nb::none();
     CoreRuns runs;      // so that the detectors and observables are sums. A circuit with random gates has nearly as many runs as gates.
     if (!list_runs(core, CoreList::frames, std::max(kAnyShot, operations / 3), runs, true)) return nb::none();
-    if (operations > kAnyShot && !has_checks(core, runs, resets)) return nb::none();
+    if (operations > kAnyShot && !has_checks(core, runs)) return nb::none();
     std::uint64_t start, gamma;
     stream_key_of(nb::cast<std::uint64_t>(draw()), start, gamma);
     const auto words = nb::cast<std::int64_t>(ways[3]);
@@ -310,7 +304,7 @@ nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_te
     bool done = false;
     without_gil([&] {
         done = noisy_records(isa, draws, out, &runs);
-        if (done && !resets) leave_out_resets(core, out.values);
+        if (done) leave_out_resets(core, out.values);
     });
     if (!done) throw std::logic_error("a shot has no records");
     return one_row(out.values, wide);
@@ -455,7 +449,7 @@ bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, Co
 }
 
 void bind_text_shot(nb::module_& m) {
-    m.def("shot_row", &shot_row, nb::arg("core"), nb::arg("ways"), nb::arg("isa"), nb::arg("draw"), nb::arg("wide"), nb::arg("resets"));
+    m.def("shot_row", &shot_row, nb::arg("core"), nb::arg("ways"), nb::arg("isa"), nb::arg("draw"), nb::arg("wide"));
     m.def("text_row", &text_row, nb::arg("core"), nb::arg("limits"), nb::arg("isa"), nb::arg("draw"), nb::arg("free"), nb::arg("wide"),
           nb::arg("resets") = true);
     m.def("text_bytes", &text_bytes, nb::arg("core"), nb::arg("seed"));
