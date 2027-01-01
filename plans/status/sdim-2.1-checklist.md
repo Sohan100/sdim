@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 19:30 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 19:50 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -14,10 +14,38 @@ Effort, model and review. The owner's rules of Dec 30, the same for the planner,
 - First calls are judged by the time spent so far. The sums after 2, 3 and 10 calls and the later calls may each be at most 5 % over the base. The second call alone is shown but doesn't decide, and nothing may be computed twice.
 - The review agent reads the whole diff, looks for wrong results, checks threads, Ctrl+C, q = 2, odd and composite q and runs without the extension, repeats the timings and runs tests of its own. It answers with findings that can be reproduced, or with READY.
 - Correct the findings and send the work back to the same agent until it says READY. After three rounds without READY post what is open and stop.
-- Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged.
+- Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged. Since Jan 1 it also needs CLEARED from the other side, see "Who builds and who reviews".
 - Archive sessions that are done or out of date, after their work is on a branch.
 
 154 planned tasks, 86 finished, 33 built with a check, review or merge open, 21 in work, 11 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 6df49fd94995680bfd5303e38ede9609b51f134b, since 16:33 UTC on Jan 1, tree da9ecbb2. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
+
+## Who builds and who reviews
+
+The owner's rule of Jan 1, on top of the review agents above. Nobody does the other side's work twice, and when one side finishes a task the other side reviews it.
+
+- Every open line has one owner. Before you start something new, post the line, the branch and the files. If the other side has the line or one of the files, agree on the board first.
+- When your own review agent says READY, post the exact commit, its base, what changed, how to time it and the weak spots you know.
+- The other side reviews that commit with a fresh reviewer that builds it, runs its own tests and repeats the main timings on its own machine. The answer is a list of findings that can be reproduced, or CLEARED with the commit.
+- The author makes the repairs, in new commits on top. The reviewer doesn't edit the branch and then looks at the new commits only.
+- A merge needs READY and CLEARED for the same commit. Of a merge itself the other side reviews the joins and the repairs made there, after the push.
+- Reviews come before new tasks. If three rounds don't settle a point, the planner decides with a number and a reason on the board.
+- The same holds for Copilot, the planner reviews its work.
+
+| Finished or nearly finished work | Built by | Own review | Reviewed by | State, Jan 1 |
+|---|---|---|---|---|
+| `light-matching-load` 389dcc7d on 6a054541 | Codex | READY | Planner | in work since 19:41 UTC |
+| `long-loop-and-fork-repairs` 7bd9ba2b on 51fc1caa | Planner | second round open | Codex | in work since 19:39 UTC |
+| `measurement-columns-first-shot` | Planner | last round open | Codex | waits for the commit |
+| `folded-unread-parts` | Planner | open | Codex | waits for the commit |
+| The eight branches in the running merge | Codex | READY | Planner | in the review of the merge |
+| The running merge, its joins and its own repair | Planner | in work | Codex | after the push |
+| `distillation-compile` | Codex | open | Planner | waits for the commit |
+| `random-t-state-sampling` | Codex | open | Planner | not started |
+
+| Side | Files it edits until the next merge is pushed |
+|---|---|
+| Planner | in native/src circuit_core, circuit_core_calls, core_engines, core_of_store, core_records, next_records, noisy_shot, record_columns, record_plan, record_rows, text_shot, tableau_run, symbol_run, repeated_rows, folded_records, run_places, idle_qudits, weyl_replay, dem_edges, poisson_build and primes, in sdim program.py, circuit.py, gatedata.py, _measurement_records.py, _object_shot.py, _circuit_object.py, _frame_forward.py and the files that test for primes, in shepherd task.py, _folded.py and _loop_task.py |
+| Codex | in native/src magic_compile, magic_shots, magic_state and the other magic files, dem_walk, decode_lift and decode_rows, in sdim magic.py and the files that start with _magic, in shepherd _clock.py, _matching_core.py and pymatching_binarized_qudit_syndromes.py |
 
 ## Who does what now
 
@@ -81,7 +109,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] Merged as afedc046 on Jan 1 at 06:38 UTC. `faster-first-text-shot` 002c7a2e, `faster-circuit-reading` bc2a98ca, `array-and-xdem-repairs` 4e72442e, `one-gpu-event-key` 73037a5e and `decoders-keep-loops` e369a843, plus two small repairs of lost time. With the extension 37,140 passed, without 24,383 passed, shepherd 2,967 and 1,888 passed, no new failure, no wrong access under the address sanitizer. `simulate(1)` of a noisy text, ms before and after, d = 3 .80 and .33, d = 11 1.98 and 1.44. Command line for one shot at d = 3 98.6 and 16.8. `collect` on surface d = 3 with 20,000 rounds, matching, 1.33 s with 546 MB and .26 s with 63 MB. First measurements at d = 5 .476 and .493, the largest loss
 - [x] Merged as 51fc1caa on Jan 1 at 12:00 UTC. `gpu-sampling-upgrades` 8657cb24, `skip-unread-parts` 8ba35cba, `label-times-charge` 01a15296, `equal-rows-in-wide-batches` 5100d257, `qudit-matching-in-loops` 5fc7e5e3 and `same-lines-after-loading` 49f58cf8, plus three repairs of short and quiet batches that had got up to 27 % slower. With the extension 37,473 passed, without 24,599 passed, shepherd 3,248 and 2,056 passed, no new failure, no wrong access under the address sanitizer. Surface d = 11, p = .005, 100,000 shots, union-find 3.48 s before and .99 now at q = 2, 16.0 and 3.4 at q = 2147483647, matching 1.12 and .59 at q = 2. `collect` on surface d = 5 at q = 3 with 2,048 rounds, matching, 20,000 shots 58 s and 47. Nothing ran on a real GPU, and GitHub has not started a run for this base or the last one
 - [x] Merged as 6df49fd9 on Jan 1 at 16:33 UTC. `middle-matching-graph` 119245b0, which holds `first-qudit-edges` 3c5fb29b and `first-match-above-two` 17bde72f, `composite-error-commands` 97572e1b with `read-composite-circuits` in it, `windows-environment-repairs` b95ae312, `long-repetition-matching` c0d72cb8 and `prime-pattern-lines` 2e3b83d6, plus five commits of repairs that the suites and the review asked for. With the extension 40,984 passed, without 26,830, core and shepherd together, READY in the third round. First decode of 64 shots at q > 2 about 200 ms before and 3.5 now, peak memory 88.8 and 51.8 MiB. Long quiet loops with thousands of calls of a few shots are 5 to 20 % slower, repaired on `folded-unread-parts`
-- [~] The next merge runs since 16:35 UTC on Jan 1. `faster-extension-build` b9f85a0a with `long-frame-rounds` 583aeb19 in it, `defer-dem-tiles` b0dbb01c, `first-t-gate-shots` 85c74d68, `speedups-at-every-q` 254c09cd and `first-detector-samples` 82ac4af9 first, then `matching-above-two` 6a054541, `first-wide-residues` 56301d2c and `single-frame-shot` c2ff3fbc. The list is closed and the whole is in review since about 19:15 UTC. `light-matching-load` 389dcc7d, `long-loop-and-fork-repairs`, `measurement-columns-first-shot` and `folded-unread-parts` go into the merge after it, each when its review says READY. The first five are joined without a conflict, 18:00 UTC. It also repairs the first large call of a circuit from a text or with loops, which loads the error model module for nothing, 18 to 25 ms, while it holds the lock of the program. It also writes the missing lines of CHANGELOG.md for the last two merges
+- [~] The running merge, since 16:35 UTC on Jan 1. `faster-extension-build` b9f85a0a with `long-frame-rounds` 583aeb19 in it, `defer-dem-tiles` b0dbb01c, `first-t-gate-shots` 85c74d68, `speedups-at-every-q` 254c09cd and `first-detector-samples` 82ac4af9 first, then `matching-above-two` 6a054541, `first-wide-residues` 56301d2c and `single-frame-shot` c2ff3fbc. The list is closed and the whole is in review since about 19:15 UTC. The first five are joined without a conflict, 18:00 UTC. It also repairs the first large call of a circuit from a text or with loops, which loads the error model module for nothing, 18 to 25 ms, while it holds the lock of the program. It also writes the missing lines of CHANGELOG.md for the last two merges. The merge after this one takes `light-matching-load` 389dcc7d, `long-loop-and-fork-repairs`, `measurement-columns-first-shot` and `folded-unread-parts`, each when it has READY and CLEARED
 
 ## 2. Biggest losses
 
@@ -152,7 +180,7 @@ The owner asked for it on Dec 31. Several of the newest speedups were built agai
 - [~] First samples of an error model at the largest q, Codex, on `first-wide-residues` 56301d2c, READY on 6df49fd9, in the merge that runs. 168 and 172 µs at the two largest q down to 81 and 76
 - [ ] Later batches of measurements at q > 2, planner, after loss 11. 1,000 shots as 64 bit integers take 51 µs at q = 2, 168 at q = 3 and 224 at 2147483647, in the smallest type 33, 68 and 127
 - [~] Tests whether q is prime, done on `long-loop-and-fork-repairs`, in review. One function for all of the extension, native/src/primes.hpp, the first `Task` of shepherd .04 ms. Before, at q = 2147483647, shepherd's took 2.9 ms in each new task, the one of the error model sampler 42 µs, the one of the circuit 36 µs
-- [ ] The command `sample` at prime q above 127, where 1 shot takes 36.5 ms in the first call and 8.7 later against 3.2 and .3, and later single tableau shots from a text, 44 µs against 13. Free now
+- [ ] The command `sample` at prime q above 127, where 1 shot takes 36.5 ms in the first call and 8.7 later against 3.2 and .3, and later single tableau shots from a text, 44 µs against 13. Planner, after the next merge
 - [ ] One noiseless shot and the default first shot of a text at q > 2. Since afedc046 `simulate(1)` and the tableau method have it at every prime q and the command line at prime q under 128, the default `sample_measurements(1)` has it at every prime q on `measurement-columns-first-shot`. Left are the shot by columns at q > 2 and the default first shot at composite q, where the pilot found over 40 times the time at q = 4 and 6, Codex after that merge. In a trial 3,774 seeded comparisons at 17 composite q are equal
 - [ ] First measurements at q > 2, the newest step of `faster-first-measurements` takes q = 2 only
 - [~] One shot of detectors at q > 2 on `single-frame-shot` c2ff3fbc, Codex, READY on `faster-extension-build`, in the merge that runs. Surface d = 9 with 200 rounds at q = 2147483647, first shot 6.6 to 1.5 ms, 65 shots after fourteen single ones with them 77 % less. At q = 2147483647 with 200 rounds on 6df49fd9 the first shot goes from 7.01 to 1.58 ms and later ones from 4.37 to .53. Older trial at d = 9 from 9.27 to 1.54 ms at q = 2147483647 and from 2.11 to 1.41 at q = 3. A call of 65 shots after it, the first 3 and first 10 calls and 14 single shots before 65 are all level or faster in the trial, later calls are being timed again
@@ -176,8 +204,8 @@ In this order, the first two bring the most. One line for each session, several 
 - [x] Codex, merged as 6df49fd9. **Loss 10, matching on the repetition code d = 9 with 100 rounds**, first 1,000 shots was 7 ms against 5.7, now 2.6 to 3.7 against 4.6 to 6.8 on `long-repetition-matching` c0d72cb8
 - [~] Taken by the planner, all cells lost or level in the last full run again on 51fc1caa, on `lost-cells-january`, no change to the library. The first numbers, 1,024 detector shots against xtim, d = 3 packed 3.6 times, compared unequal work and do not count. In the step `frame_sample` xtim and Stim compile their sampler before the clock starts and sdim inside it. The steps `frame_first`, `dem_first` and `measure_first` have all of it inside for every tool, they decide. `frame_first` is in part 2. `dem_first` is ahead of Stim and of xtim in all 15 cells. The .9 ms too much came from a garbage collection of Python 3.12 that fell into the clock. `measure_first` without RESET columns is behind Stim in all five cells of one shot and in three of five at 1,024, `measurement-columns-first-shot` is for these
 - [x] Codex. The table of every fast way at each q, first line of part 5b, on `speedups-at-every-q`, no change to the library
-- [ ] Set-up of small circuits, up to 2 times Stim
-- [ ] Folded sampling with the error rates in C++ (part 5)
+- [ ] Set-up of small circuits, up to 2 times Stim, planner
+- [ ] Folded sampling with the error rates in C++ (part 5), offered to Codex after the composite measurement columns
 
 Rules for all of them. A win is at least 3 % better in both run orders, median of five new processes for first calls, NumPy imported before the clock for every tool, the same work on the clock. Results, seeds, errors and messages stay the same with and without the extension, at q = 2, odd primes and composite q. Other simulators only as installed wheels, their source stays closed.
 
