@@ -1566,6 +1566,60 @@ int short_btpe(ShortPcg& rng, int n, double p, double mean) {
     return -1;
 }
 
+// Private CPU preparation of a large, ordinary packed GPU draw. Keep
+// the caller's PCG64 untouched until every count has been accepted.
+// Optional single-line NumPy retries consume only private state. A refusal
+// anywhere discards the entire attempt, including all successful retries.
+nb::object gpu_firing_offsets(int shots, const Probabilities& p, uint64_t lo, uint64_t hi,
+                              uint64_t inc_lo, uint64_t inc_hi, nb::object retry) {
+    const size_t n = p.shape(0);
+    if (shots < 16384 || shots > 65536 || !std::has_single_bit(static_cast<unsigned>(shots)) ||
+        n < 4096 || n > 262144 || !(inc_lo & 1) || reinterpret_cast<uintptr_t>(p.data()) % alignof(double))
+        return nb::none();
+    RateIndex index;
+    std::unique_ptr<Binomial[]> laws(new Binomial[RateIndex::limit]);
+    if (!index.build(p, shots, laws.get(), n / 8) || index.mass > 8) return nb::none();
+    for (size_t j = 0; j < index.used; ++j) {
+        const double rate = laws[j].p;
+        const double mean = shots * rate;
+        // Stay well inside the respective inversion and BTPE domains.
+        if (rate < 0x1p-32 || mean > 256 || std::abs(mean - 30) < 1e-8) return nb::none();
+    }
+    using U128 = ShortPcg::U128;
+    ShortPcg pcg((U128{hi} << 64) | lo, (U128{inc_hi} << 64) | inc_lo);
+    std::vector<int64_t> first(n + 1);
+    unsigned retries = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const auto& law = laws[index.which[i]];
+        int k;
+        if (law.last >= 0) {
+            k = law.invert(pcg.unit());
+            if (k < 0) return nb::none();
+        } else {
+            const U128 before = pcg.state;
+            k = short_btpe(pcg, shots, law.p, shots * law.p);
+            if (k < 0) {
+                // The proposal may have used several pairs of uniforms.
+                // Replay the full line from its *initial* state. No reads
+                // of p or writes through caller buffers after calling Python.
+                if (retry.is_none() || ++retries > 8) return nb::none();
+                const nb::object result = retry(shots, law.p, static_cast<uint64_t>(before),
+                                                static_cast<uint64_t>(before >> 64), inc_lo, inc_hi);
+                if (!PyTuple_CheckExact(result.ptr())) return nb::none();
+                const auto parts = nb::borrow<nb::tuple>(result);
+                uint64_t next_lo, next_hi;
+                if (parts.size() != 3 || !nb::try_cast(parts[0], k, false) || k < 0 || k > shots ||
+                    !nb::try_cast(parts[1], next_lo, false) || !nb::try_cast(parts[2], next_hi, false))
+                    return nb::none();
+                pcg.state = (U128{next_hi} << 64) | next_lo;
+            }
+        }
+        first[i + 1] = first[i] + k;  // at most 2^18 lines, 2^16 shots
+    }
+    return nb::make_tuple(sdim_native::numpy_array(std::move(first)),
+                          static_cast<uint64_t>(pcg.state), static_cast<uint64_t>(pcg.state >> 64));
+}
+
 // Use the same subtractive recurrence on both cold and warm paths. Replay
 // the original NumPy stream near either boundary or at the restart cutoff.
 int short_invert(int shots, double rate, double u, double mass, int last) {
@@ -1718,6 +1772,29 @@ bool short_fired(int shots, const double* rates, size_t lines, const uint32_t* p
     ShortPcg pcg(pool);
     return short_fired(shots, rates, lines, pcg, fs, first, saved);
 }
+
+// A private GPU host transaction. There is no caller-owned output,
+// mutable generator or retained rate index. The existing short sampler
+// declines ambiguous probabilities before the caller commits either word.
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_GIL_DISABLED) && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
+nb::object gpu_short_firings(int shots, const Probabilities& p, uint64_t lo, uint64_t hi,
+                             uint64_t inc_lo, uint64_t inc_hi, nb::handle empty) {
+    const size_t n = p.shape(0);
+    if (shots < 2 || shots > 1024 || n < 128 || n >= 4096 || !(inc_lo & 1) ||
+        !p.data() || reinterpret_cast<uintptr_t>(p.data()) % alignof(double))
+        return nb::none();
+    using U128 = ShortPcg::U128;
+    ShortPcg pcg((U128{hi} << 64) | lo, (U128{inc_hi} << 64) | inc_lo);
+    ShortInversions scratch;
+    std::vector<int64_t> hits, first;
+    if (!short_fired(shots, p.data(), n, pcg, hits, first, scratch)) return nb::none();
+    auto& np = sdim_native::numpy_out_detail::numpy();
+    if (!np.ok() || !np.new_from_descr || np.empty_fn != empty.ptr()) return nb::none();
+    return nb::make_tuple(sdim_native::numpy_array(std::move(hits)), sdim_native::numpy_array(std::move(first)),
+                          static_cast<uint64_t>(pcg.state), static_cast<uint64_t>(pcg.state >> 64),
+                          static_cast<int>(pcg.held), pcg.high);
+}
+#endif
 
 // Read the native loader's one-dimensional columns without coercions. A
 // contiguous view can still be unaligned. Its owner stays pinned until the
@@ -2106,6 +2183,10 @@ namespace sdim_native {
 
 void register_xdem_shots(nb::module_& m) {
     register_redraw(m);
+    m.def("_xdem_gpu_firing_offsets", &gpu_firing_offsets, nb::arg("shots"), nb::arg("p").noconvert(),
+          nb::arg("lo"), nb::arg("hi"), nb::arg("inc_lo"), nb::arg("inc_hi"), nb::arg("retry") = nb::none());
+    m.attr("_stock_xdem_gpu_firing_offsets") = m.attr("_xdem_gpu_firing_offsets");
+    m.attr("_stock_xdem_gpu_retry_offsets") = m.attr("_xdem_gpu_firing_offsets");
     // `write` copies words into rows of bytes. Without the class sdim takes the numba path.
     if constexpr (std::endian::native != std::endian::little) return;
     nb::class_<XdemShots>(m, "XdemShots")
@@ -2122,6 +2203,9 @@ void register_xdem_shots(nb::module_& m) {
              nb::arg("hi"), nb::arg("prefix").noconvert(), nb::arg("nd"), nb::arg("dets").noconvert(),
              nb::arg("obs").noconvert().none(), nb::arg("isa"));
 #if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_GIL_DISABLED) && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
+    m.def("_xdem_gpu_short_firings", &gpu_short_firings, nb::arg("shots").noconvert(), nb::arg("p").noconvert(),
+          nb::arg("lo"), nb::arg("hi"), nb::arg("inc_lo"), nb::arg("inc_hi"), nb::arg("empty"));
+    m.attr("_stock_xdem_gpu_short_firings") = m.attr("_xdem_gpu_short_firings");
     m.def("_xdem_same_bindings", &same_short_bindings, nb::arg("groups").noconvert(), nb::arg("state").noconvert());
     m.attr("_stock_xdem_same_bindings") = m.attr("_xdem_same_bindings");
 #endif
