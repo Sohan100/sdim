@@ -51,8 +51,11 @@ in `comparisons.csv` with `work` set to `unequal` and in their own tables below.
   cell, the figures differ by a median of about 6 % for first calls and 5 % for repeated calls,
   and one figure in ten differs by more than 20 %.
 - A second pass ran Stim without NumPy loaded in its process. A third ran `stages.py` on the
-  lost memory cells.
-- The three passes ran from 12:50 to 20:50 UTC, and the commit comparison from 21:05 to 21:08.
+  lost memory cells. Two Stim memory figures have no reading without NumPy, `dem_first` and
+  `frame_first` on rot-d3-r5000 at 65,536 packed shots, because one call took more than 60 s
+  there. sdim wins both with NumPy loaded.
+- The three passes ran from 12:50 to 20:50 UTC, the commit comparison from 21:05 to 21:08, and the
+  extra cells of the second pass after that.
 - No cell was left out on purpose. The grid's limits are 2 GB for a cell, 60 s for one call and
   300 s for a cell. "Old comparisons without a result" lists what they stopped.
 
@@ -71,7 +74,7 @@ Python 3.12 runs a scheduled garbage collection at the next function call. The o
 cell's `prepare` creates can leave one due, and it then runs just after the clock starts. sdim
 creates the most objects there, so it paid the most. `dem_first` on rep-d9 at 1 shot read about
 1 ms for sdim and reads 138 us with a young-generation collection before the clock. In the same
-cell Stim and xtim moved by 15 to 26 %. Over all `dem_first` cells, the median of the reading
+cell Stim and xtim read 17 to 27 % higher before it than after. Over all `dem_first` cells, the median of the reading
 before over the reading after is 1.48 for sdim, 1.12 for Stim and 1.09 for xtim. Over
 `dem_setup` it is 2.11, 0.98 and 0.99. The December run used Python 3.12 and the same timing
 code, so its first-call figures for these two steps were probably too high for sdim. The files
@@ -234,17 +237,17 @@ peak. Rows are the default columns.
 | frame_sample | yes | 0 / 2 / 78 | 0 / 3 / 77 |
 | frame_setup | yes | 0 / 1 / 11 | 0 / 1 / 11 |
 | loop_dem | no | 0 / 0 / 2 | 0 / 0 / 2 |
-| measure_first | yes | 0 / 0 / 40 | 0 / 0 / 40 |
+| measure_first | yes | 0 / 1 / 49 | 0 / 2 / 48 |
 | measure_sample | yes | 1 / 1 / 97 | 1 / 7 / 91 |
 | one_shot | no | 0 / 0 / 12 | 0 / 1 / 11 |
 | one_shot_again | no | 0 / 0 / 12 | 0 / 1 / 11 |
 | read | no | 0 / 0 / 2 | 0 / 0 / 2 |
-| measure_first, measured columns | yes | 0 / 0 / 40 | 0 / 0 / 40 |
+| measure_first, measured columns | yes | 4 / 0 / 46 | 4 / 0 / 46 |
 | measure_sample, measured columns | yes | 19 / 0 / 80 | 19 / 0 / 80 |
 | one_shot, measured columns | no | 0 / 0 / 12 | 0 / 0 / 12 |
 | one_shot_again, measured columns | no | 0 / 0 / 12 | 0 / 0 / 12 |
-| all | | 33 / 17 / 371 | 45 / 19 / 357 |
-| all, measured columns | | 19 / 0 / 144 | 19 / 0 / 144 |
+| all | | 33 / 18 / 380 | 45 / 21 / 365 |
+| all, measured columns | | 23 / 0 / 150 | 23 / 0 / 150 |
 
 ## First calls with unequal work
 
@@ -262,16 +265,16 @@ The ten largest of them:
 
 | # | Circuit | Step | Batch | Output | Kind | Rival | Ratio | Old ratio | sdim, both orders | Rival, both orders | sdim with RESET columns |
 |---:|---|---|---:|---|---|---|---:|---:|---:|---:|---:|
-| 1 | rot-d21 | measure_sample | 1 | packed, measured columns | first | stim | 6.87 | 5.50 | 8.19 ms / 10.1 ms | 1.17 ms / 1.49 ms | not timed |
-| 2 | rot-d21 | measure_sample | 1 | default, measured columns | first | stim | 6.62 | 5.37 | 8.45 ms / 9.05 ms | 1.17 ms / 1.49 ms | not timed |
-| 3 | rot-d5-r1000 | measure_sample | 1 | default, measured columns | first | stim | 6.00 | 4.22 | 16.6 ms / 16.6 ms | 2.56 ms / 2.99 ms | not timed |
-| 4 | fresh-rot-d11 | measure_sample | 1 | default, measured columns | first | stim | 5.92 | 3.13 | 3.15 ms / 4.36 ms | 598 us / 656 us | not timed |
-| 5 | rot-d5-r1000 | measure_sample | 1 | packed, measured columns | first | stim | 5.16 | 4.39 | 14.5 ms / 14.1 ms | 2.56 ms / 2.99 ms | not timed |
-| 6 | rot-d3-r5000 | measure_sample | 1 | default, measured columns | first | stim | 4.96 | 3.47 | 29.9 ms / 29.8 ms | 5.9 ms / 6.13 ms | not timed |
-| 7 | fresh-rot-d11 | measure_sample | 64 | packed, measured columns | first | stim | 4.89 | 2.49 | 58.8 us / 71.2 us | 12.1 us / 14.5 us | not timed |
-| 8 | rot-d11-p0.01 | measure_sample | 1 | default, measured columns | first | stim | 4.77 | 1.90 | 2.59 ms / 2.15 ms | 513 us / 477 us | not timed |
-| 9 | rot-d11 | measure_sample | 1 | default, measured columns | first | stim | 4.61 | 1.75 | 2.72 ms / 2.41 ms | 529 us / 584 us | not timed |
-| 10 | fresh-rot-d11 | measure_sample | 64 | default, measured columns | first | stim | 4.56 | 2.56 | 58.8 us / 54.8 us | 12.1 us / 12.8 us | not timed |
+| 1 | rot-d21 | measure_sample | 1 | packed, measured columns | first | stim | 6.87 | 5.50 | 8.19 ms / 10.1 ms | 1.17 ms / 1.49 ms | 4.76 ms / 5.12 ms, ratio 3.74 |
+| 2 | rot-d21 | measure_sample | 1 | default, measured columns | first | stim | 6.62 | 5.37 | 8.45 ms / 9.05 ms | 1.17 ms / 1.49 ms | 4.55 ms / 5.08 ms, ratio 3.64 |
+| 3 | rot-d5-r1000 | measure_sample | 1 | default, measured columns | first | stim | 6.00 | 4.22 | 16.6 ms / 16.6 ms | 2.56 ms / 2.99 ms | 10.5 ms / 10.6 ms, ratio 3.80 |
+| 4 | fresh-rot-d11 | measure_sample | 1 | default, measured columns | first | stim | 5.92 | 3.13 | 3.15 ms / 4.36 ms | 598 us / 656 us | 2.55 ms / 2.52 ms, ratio 4.05 |
+| 5 | rot-d5-r1000 | measure_sample | 1 | packed, measured columns | first | stim | 5.16 | 4.39 | 14.5 ms / 14.1 ms | 2.56 ms / 2.99 ms | 8.47 ms / 8.93 ms, ratio 3.14 |
+| 6 | rot-d3-r5000 | measure_sample | 1 | default, measured columns | first | stim | 4.96 | 3.47 | 29.9 ms / 29.8 ms | 5.9 ms / 6.13 ms | 24.5 ms / 21.5 ms, ratio 3.82 |
+| 7 | fresh-rot-d11 | measure_sample | 64 | packed, measured columns | first | stim | 4.89 | 2.49 | 58.8 us / 71.2 us | 12.1 us / 14.5 us | 45.8 us / 40.2 us, ratio 3.24 |
+| 8 | rot-d11-p0.01 | measure_sample | 1 | default, measured columns | first | stim | 4.77 | 1.90 | 2.59 ms / 2.15 ms | 513 us / 477 us | 1.28 ms / 1.35 ms, ratio 2.66 |
+| 9 | rot-d11 | measure_sample | 1 | default, measured columns | first | stim | 4.61 | 1.75 | 2.72 ms / 2.41 ms | 529 us / 584 us | 1.14 ms / 1.28 ms, ratio 2.18 |
+| 10 | fresh-rot-d11 | measure_sample | 64 | default, measured columns | first | stim | 4.56 | 2.56 | 58.8 us / 54.8 us | 12.1 us / 12.8 us | 49.4 us / 41.5 us, ratio 3.64 |
 
 ## Old comparisons without a result
 
@@ -515,7 +518,9 @@ Ranked with NumPy loaded for both.
 - `ab-637af054/` and `ab-51fc1caa/` are the two passes of the commit comparison.
 - `scripts/` has the work lists, the driver and the analysis. To repeat a run, check out the
   grid at `1d031c92` with `grid.patch`, set the interpreters as in `env.sh`, and run
-  `driver.py OUTDIR` with `WORKLIST=scripts/worklist-extra.json PREFIX=x-`, then again with
-  neither, and then `driver.py OUTDIR --asis` under `GRID_NO_NUMPY=1`, with
-  `GRID_DIR` and `GRID_REPO` pointing at the grid and the built sdim. `analyze.py OUTDIR` writes
-  `comparisons.csv` and the tables.
+  these from this folder, with `GRID_DIR` and `GRID_REPO` pointing at the grid and the built
+  sdim. First `WORKLIST=scripts/worklist-extra.json PREFIX=x- python scripts/driver.py OUTDIR`, then
+  `WORKLIST=scripts/worklist.json python scripts/driver.py OUTDIR`. Then the same work list under
+  `GRID_NO_NUMPY=1` with `python scripts/driver.py OUTDIR/asis --asis`, and once more with
+  `WORKLIST=scripts/worklist-asis-extra.json PREFIX=x-`. `python scripts/analyze.py OUTDIR` writes
+  `comparisons.csv` and the tables, and reads `OUTDIR/main/` and `OUTDIR/asis/`.

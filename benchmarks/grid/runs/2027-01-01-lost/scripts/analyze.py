@@ -175,8 +175,9 @@ def default_columns(r):
     """The same comparison with sdim's default columns, for a row that leaves out the RESET columns."""
     if r['reference'] != 'sdim_measured':
         return ''
-    for x in main_rows('sdim'):
-        if all(x[f] == r[f] for f in ('circuit', 'step', 'batch', 'output', 'mode', 'tool')):
+    for x in rows:
+        if (x['reference'] == 'sdim' and x['stim_process'] not in ('no NumPy', 'loads NumPy itself')
+                and all(x[f] == r[f] for f in ('circuit', 'step', 'batch', 'output', 'mode', 'tool', 'work'))):
             return f"{pair(x, 'sdim')}, ratio {x['ratio']:.2f}"
     return 'not timed'
 

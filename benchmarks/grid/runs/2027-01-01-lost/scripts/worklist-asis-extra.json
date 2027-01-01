@@ -1,0 +1,122 @@
+[
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "extra"
+}
+}
+]
