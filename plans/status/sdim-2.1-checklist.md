@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 03:57 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 04:27 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -32,12 +32,13 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Free | Noiseless, error model and peak memory cells again on 637af054. The 104 cells on 1a0c91ad gave 72 won, 7 level, 25 behind | `less-memory-at-start` |
 | Free | Loss 10, matching on the repetition code d = 9 with 100 rounds, after the next merge | new branch |
 | Free | The table of every fast way at each q, first line of part 5b, no change to the library | new branch `speedups-at-every-q` |
-| Planner | First measurements, done | `faster-first-measurements` |
+| Planner | First measurements with the columns of RESET, done. Without them see loss 11 | `faster-first-measurements` |
 | Planner | Loss 7, strings and single gates, done | `faster-small-strings` |
 | Planner | Piece two of the large branch, extended error models on the CPU, done | `extended-model-upgrades` |
 | Planner | Studies of repeated rounds, READY on e369a843, in the merge that runs | `decoders-keep-loops` |
+| Planner | Loss 11, first measurements with one column for each measurement, and of small circuits in a running process, after the merge | `measurement-columns-first-shot` |
 | Codex | `skip-unread-parts`, then `label-times-charge`, `grid-first-measurements` and `read-wide-circuit-rounds` | part 0 |
-| Codex | Next, first decode and repeated rounds with matching at q > 2, part 5b, from the new base | new branch `qudit-matching-in-loops` |
+| Codex | First decode and repeated rounds with matching at q > 2, part 5b, looking into it since 04:00 UTC | new branch `qudit-matching-in-loops` |
 | Codex | The GPU files, piece three of the large branch, READY | `gpu-sampling-upgrades` 8657cb24 |
 
 Every line above is taken now but the ones marked free.
@@ -50,13 +51,13 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 |---|---|---|
 | `restore-gc-after-read` 6460f48d | Garbage collector can stay off after Ctrl+C | archive only, `collector-after-interrupts` does it for all 45 places |
 | `one-gpu-event-key` 73037a5e | GPU draws without a seed used two different keys | needed, READY, in the merge that runs |
-| `skip-unread-parts` ce866cb3 | Decoders leave out detectors no observable can see | structural, on 637af054 now, no conflict with the open branches. Set-up with one shot level, two of 80 cells up to 4 % over the base with the first 1,000 shots |
-| `label-times-charge` 0bfbfbc0 | Shortcut in union-find, after the one above | speed, a draft on the one above |
+| `skip-unread-parts` 2bf6d629 | Decoders leave out detectors no observable can see | structural, on 637af054 now, no conflict with the open branches. All 80 cells within the limits, matching at d = 11 with set-up and the first 1,001 shots 2.31 ms before and .82 now at q = 6. Review runs |
+| `label-times-charge` ef8f8a77 | Shortcut in union-find, after the one above | speed, review runs |
 | `read-wide-circuit-rounds` 63de9dc2 | First shot of long circuits at d = 21 | speed, an experiment on the old large branch, has to be cut out of it |
-| `grid-first-measurements` 1d031c92 | Fair timing step for first measurements | final table, only files of the benchmarks. Found four warm cells lost on the repetition code d = 9, 110 to 118 us against 37 to 52 |
+| `grid-first-measurements` 1d031c92 | Fair timing step for first measurements | final table, only files of the benchmarks. Found loss 11 |
 
 - [x] Codex pushed them on Jan 1 at 02:07 UTC and goes on with them
-- [ ] `one-gpu-event-key` is in the merge that runs, the others go in with the one after it. The planner's sessions don't build them
+- [ ] `one-gpu-event-key` is in the merge that runs, the next one takes `gpu-sampling-upgrades`, then `skip-unread-parts` and `label-times-charge`. `grid-first-measurements` and `read-wide-circuit-rounds` follow when they are ready. The planner's sessions don't build them
 
 ## 1. First merges (Dec 30 to 31)
 
@@ -82,15 +83,16 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` d45d48aa | won, merged on Dec 31. All 13 cells ahead in a new process and prepared, against scaled numbers of ultsim. New process, sdim and ultsim, one string of 100 qubits 31 and 61 microseconds, 10,000 qubits 441 and 616, 300,000 qubits 14.1 and 16.0 ms, generators at 10,000 qubits 15.3 and 39.6 ms. Every Clifford name that `from_stim` accepts now gives the fast circuit object | done |
 | 8 | One shot at composite q, QuickQudits | was up to 2 times, 6 cells | no change needed | won. All six cells in both orders, one shot .04 to .09 ms against 2.6 to 3.2, first calls too. Timed on two machines | done |
 | 9 | First shot of circuits read from a Stim text | about 10 times, found on Dec 31 | `faster-first-text-shot` 002c7a2e, reading and first shot together, microseconds now and Stim | READY. Two of three calls won, nine texts each, both orders. `sample_measurements(1)` at d = 3, 11, 21 and the repetition code at d = 81 209 and 626, 686 and 1,263, 2,232 and 6,211, 586 and 1,456, before 570, 3,757, 17,784 and 9,511. With method="tableau" 181 and 518, 483 and 1,247, 1,821 and 6,228, 416 and 1,491. `simulate(1)` loses eight of nine against TableauSimulator, 189 and 148 at d = 3, it needs another result type. At q = 3, 101 and 2147483647 no call slower. The command line takes 25 ms in place of 105 below q = 128 and is level from there on. Suites with and without the extension 36,985 and 24,182 passed, none failed | Jan 1 to 2 |
-| 10 | Matching on the repetition code d = 9 with 100 rounds, first 1,000 shots | 1.2 times, 7 against 5.7 ms, found on Jan 1 | not started | the id of the task and the first batch are what loses it | first half of January |
+| 10 | Matching on the repetition code d = 9 with 100 rounds, first 1,000 shots | 1.2 times, 7 against 5.7 ms, found on Jan 1 | new branch | not started. The id of the task and the first batch are what loses it | first half of January |
+| 11 | First measurements with one column for each measurement, the layout of Stim, and of small circuits in a running process | up to 1.5 times in a new process, up to 4.8 in a running one, found on Jan 1 | `measurement-columns-first-shot` | starts on the new base, right after the merge that runs. Codex timed 637af054. One shot, microseconds sdim and Stim, new process d = 9 repetition code 620 and 512, d = 11 1,950 and 1,344, d = 21 10,080 and 8,330, running process 174 and 37 at d = 9, 164 and 35 at surface d = 3. With the columns of RESET, our normal output, a new process is level or ahead, a running one still loses up to d = 5, 100 and 35 at d = 3 | Jan 3 to 6 |
 
-- [x] First measurements on `faster-first-measurements` c158b134, merged on Dec 31. 38 of 160 cells were not won, now all are ahead of Stim, one of them only with 41 runs. One shot, milliseconds before, now and Stim, d = 5 .481, .341, .445, d = 11 1.030, .750, .864, d = 81 of the repetition code 1.374, .948, 1.119
-- [ ] First measurements in the default 64 bit integers from 64 shots on, 12 of 18 cells tried are behind Stim, d = 11 with 1,024 shots 8.6 against 4.2 ms. The 160 cells above use dtype="auto" and packed rows
+- [x] First measurements on `faster-first-measurements` c158b134, merged on Dec 31. 38 of 160 cells were not won, now all are ahead of Stim, with the columns of RESET in our rows, one of them only with 41 runs. One shot, milliseconds before, now and Stim, d = 5 .481, .341, .445, d = 11 1.030, .750, .864, d = 81 of the repetition code 1.374, .948, 1.119
+- [~] With loss 11. First measurements in the default 64 bit integers from 64 shots on, 12 of 18 cells tried are behind Stim, d = 11 with 1,024 shots 8.6 against 4.2 ms. The 160 cells above use dtype="auto" and packed rows
 - [ ] `Program(circuit).simulate(1)` in a new process still loses to TableauSimulator, see loss 9. On small texts reading alone takes longer than the whole call of Stim. At d = 21 the gap is 4 to 6 %
 - [ ] Set-up of small circuits, up to 2 times Stim
 - [ ] Small T gate circuits, 10 of 220 cells behind Clifft
 
-Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those branches. In loss 4 the planner writes the code. Losses 6 and 7 are with the planner too, loss 8 is won. Time moved from a call into an import doesn't count as a win.
+Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those branches. In loss 4 the planner writes the code. Losses 6, 7, 9 and 11 are with the planner too, loss 8 is won, loss 10 is free. Time moved from a call into an import doesn't count as a win.
 
 ## 3. Ctrl+C, threads and Macs (Dec 31 to Jan 3)
 
@@ -126,7 +128,7 @@ The large branch goes in as three pieces, so that the five branches on top of it
 
 ## 5b. Every speedup at every q (Jan 5 to 16)
 
-The owner asked for it on Dec 31. Several of the newest speedups were built against Stim and only take q = 2. The table is free to take on 637af054, the code after the next merge and the split of `program.py`, all of it before the full grid of part 7.
+The owner asked for it on Dec 31. Several of the newest speedups were built against Stim and only take q = 2. The table is free to take on 637af054, the code for it comes after the next merge and the split of `program.py`, all of it before the full grid of part 7.
 
 - [ ] A table of every fast way at q = 2, 3, 5, 101, 65537, 2147483647 and at 4, 6, 36 and 2147483646, first and later calls
 - [ ] One noiseless shot and the default first shot of a text at q > 2. `simulate(1)`, the tableau method and the command line have it at every prime q on `faster-first-text-shot`, the default `sample_measurements(1)` and the shot by columns only at q = 2
@@ -147,6 +149,9 @@ In this order, the first two bring the most. One line for each session, several 
 - [x] Done, bc2a98ca, reading won, building d = 3 and the repetition code at d = 9 still behind, see part 2. **Loss 6, reading and building small circuits in a new process against Stim**, branch `faster-circuit-reading` from the base. Reading loop text up to 2.3 times (168 against 72 microseconds for d = 3 with 5,000 rounds in a REPEAT block), building a small surface code up to 2 times (467 against 236 microseconds at d = 3). Split the first `from_stim` call and the first append loop into import, tables, parsing and object. Done when all six cells are won or level and large files aren't slower
 - [x] Won on 1a78b677 without a change. **Loss 8, one shot at composite q against QuickQudits**. 6 cells, 5.2 to 5.9 against 3.0 ms with 10 qudits, timed before the C++ engine for composite q came in. Time the six cells again first, with QuickQudits from its wheel as on `quickqudits-comparison`. If they still lose, split the call and give a single shot a short way. Exact probabilities stay exact. Done when each cell is won or explained with its number
 - [x] Done, d45d48aa. **Loss 7, Pauli strings, generators and single gates against ultsim**, branch `faster-small-strings`. All 13 cells won. What was asked, 7 of 13 cells, up to 4 times at 100 qubits, timed before `string-kernel-on-circuit-core` 42ebb011. Time the 13 cells again on the base and on that branch. Take ultsim's numbers from `ultsim-comparison`, don't install ultsim or open its source. Then cut the start cost of a small call, argument checks, conversions, result objects. Done when each cell is won or explained with its number
+- [ ] **Loss 10, matching on the repetition code d = 9 with 100 rounds**, first 1,000 shots 7 ms against 5.7, after the merge that runs
+- [ ] The cells on 637af054 again, noiseless shot, error model and peak memory, on `less-memory-at-start`, no change to the library
+- [ ] The table of every fast way at each q, first line of part 5b, on `speedups-at-every-q`, no change to the library
 - [ ] Set-up of small circuits, up to 2 times Stim
 - [ ] Folded sampling with the error rates in C++ (part 5)
 
