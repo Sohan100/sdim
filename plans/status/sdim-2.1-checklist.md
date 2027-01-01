@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 06:28 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 06:30 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -39,6 +39,7 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Loss 11, first measurements with one column for each measurement, and of small circuits in a running process, after the merge | `measurement-columns-first-shot` |
 | Codex | `skip-unread-parts` and `label-times-charge`, READY. Later `grid-first-measurements` and `read-wide-circuit-rounds` | part 0 |
 | Codex | Direct matching of small error models at q > 2, trial | `first-qudit-edges` |
+| Codex | A folded matching decoder at q = 2 names its lines in another order after a pickle, and other lines of the same weight at a tie, on `decoders-keep-loops`. Predictions and counts are right, no public call shows it | repair from `qudit-matching-in-loops` |
 | Codex | First direct decode with matching at q > 2, part 5b, reviewed, tests go on | `first-match-above-two` b7ac6558 |
 | Codex | The GPU files, piece three of the large branch, READY | `gpu-sampling-upgrades` 8657cb24 |
 
