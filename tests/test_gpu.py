@@ -17,7 +17,7 @@ import signal
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -149,6 +149,23 @@ def test_the_pieces_of_a_call_do_not_show(gpu, monkeypatch):
         drawn.piece_tiles = tiles
         assert np.array_equal(drawn.tiles(2, 11), expected)
         drawn.close()
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [2, 3, 6, 2147483646, 2147483647])
+def test_unseeded_event_stream_uses_one_key_for_partial_and_whole_tiles(gpu, q):
+    model = DetectorErrorModel(q, 1, 1, [ErrorMechanism(0.4, [{0: 1, 1: q - 1}])])
+    with closing(GpuEventStream(model, None, gpu)) as stream:
+        args = stream.tiles._args
+        assert (args.start, args.gamma) == (stream._cpu._start, stream._cpu._gamma)
+        # Ask for the first few shots on the CPU and the rest of that same tile on the GPU.
+        expected = stream._cpu.tiles(0, 1)
+        det, obs = stream.sample(3)
+        first = np.hstack((det, obs))
+        if q == 2:
+            first = np.packbits(first.astype(np.uint8), axis=1, bitorder="little")
+        np.testing.assert_array_equal(first, expected[:3])
+        np.testing.assert_array_equal(stream.packed(len(expected) - 3), expected[3:])
 
 
 @needs_compiler
