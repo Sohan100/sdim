@@ -1226,6 +1226,7 @@ void bind_circuit_core(nb::module_& m) {
         .def_prop_ro("shots", [](const HeldFrame& f) { return core_frame_tile(*f.frame); })
         .def_prop_ro("pairs", [](const HeldFrame& f) { return core_frame_pairs(*f.frame); })
         .def_prop_ro("q", [](const HeldFrame& f) { return core_frame_circuit(*f.frame).dimension(); })
+        .def_prop_ro("work", [](const HeldFrame& f) { return core_frame_work(*f.frame); })      // for sdim._frame_forward._work_ns
         .def("fill", &fill_frame);
     m.def("circuit_of_text", &circuit_of_text);
     m.def("text_state", &text_state);

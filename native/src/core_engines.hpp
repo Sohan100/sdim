@@ -111,6 +111,8 @@ std::size_t core_frame_bytes(const CoreFrame& frame);
 std::int64_t core_frame_tile(const CoreFrame& frame);
 std::uint64_t core_frame_pairs(const CoreFrame& frame);
 const CircuitCore& core_frame_circuit(const CoreFrame& frame);
+// (q > 2, records, columns, events of a shot, whether it has a table), from which Python finds how long some shots take.
+nanobind::tuple core_frame_work(const CoreFrame& frame);
 // Shots first .. first + count - 1, the rows that FrameForward gives for this key, the same with and without the table. The rows
 // have `item` bytes for a value, or packed bits with item = 0. share is sdim._circuit_core._share_shots, which spreads a large call
 // over threads. `first` is a multiple of the larger of a tile and 512, or some tiles are drawn twice. Raises value_error if the

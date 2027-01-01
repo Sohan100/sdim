@@ -1223,7 +1223,7 @@ class XdemModel:
                 if threads is None or threads == 1 or len(keys) < 2:
                     done = [draw(k) for k in keys]
                 else:
-                    from .dem import _run_tasks
+                    from ._tasks import _run_tasks
 
                     done = [None] * len(keys)
                     _run_tasks(lambda k: done.__setitem__(k, draw(k)), len(keys), threads)
@@ -1282,7 +1282,7 @@ class XdemModel:
         if workers == 1:
             draw(0)
         else:
-            from .dem import _run_tasks
+            from ._tasks import _run_tasks
 
             _run_tasks(draw, workers, workers)
         return dets, obs

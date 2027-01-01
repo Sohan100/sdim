@@ -5569,6 +5569,16 @@ def _under_program(program, work, *args):
 _NUMPY = vars(np)      # has "random" once numpy.random is loaded
 
 
+def _under_program_with_threads(program, work, *args):
+    """_under_program for a call that can need the module for threads, which is loaded without the locks (see ThreadsNotLoaded)."""
+    try:
+        return _under_program(program, work, *args)
+    except _circuit_object.ThreadsNotLoaded:
+        pass
+    _load_first(functools.partial(_load_sdim_module, "_tasks"))
+    return _under_program(program, work, *args)
+
+
 def _load_for(program, call: str) -> None:
     """Loads the modules that the first call of a kind needs, so that nothing loads for the first time under a lock."""
     kind = type(program.__dict__.get("initial_tableau"))
@@ -6446,8 +6456,8 @@ class Program:
                     if rows:
                         return rows
                 _load_for(self, "detectors")
-            return _under_program(self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method, reference,
-                                  rows is not False)
+            return _under_program_with_threads(self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method, reference,
+                                               rows is not False)
         except ObservablePartsError:
             pass
         return self._run_with_parts("sample_detectors", shots, chunk_size=chunk_size, dtype=dtype, bit_packed=bit_packed,
@@ -6523,7 +6533,7 @@ class Program:
             def make():
                 return self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
             _load_for(self, "detectors")
-            sampler = _under_program(self, make)
+            sampler = _under_program_with_threads(self, make)
             return sampler.chunks(sampler.chunk_size)
         except ObservablePartsError:
             pass
@@ -7324,7 +7334,7 @@ class Program:
                 ways.append(lambda: self._event_records(shots, bit_packed, reset_columns))
             elif (events := _frame_forward(self)) is not None:
                 if forward:
-                    ways.append(lambda: events.frame_sampler(self, shots, True, bit_packed))
+                    ways.append(lambda: events.frame_sampler(self, shots, True, bit_packed, locked=True))
                 ways.append(lambda: self._event_detectors(shots, bit_packed))
                 if forward and self.__dict__.get("_event_sums") is not None and self._kept_sums() is not None:
                     del ways[0]     # it left out these detectors in the call before

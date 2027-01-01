@@ -1879,3 +1879,64 @@ for c, shots, rows, after in checks:
 def test_plain_detector_limits(q):
     """First and cached draws agree with the general sampler across the shot and output limits."""
     subprocess.run([sys.executable, "-P", "-c", _PLAIN_LIMITS, str(q)], check=True, timeout=120)
+
+
+_FIRST_LARGE_CALL = r"""
+import random
+import sys
+
+import numpy as np
+from sdim import Circuit, Program, _lazy_jit
+from sdim.stim_io import from_stim
+
+_lazy_jit.thread_count = lambda: 2
+q, form, method = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+block = "X_ERROR(0.1) 0 1 2 3 4 5 6 7\nM 0 1 2 3 4 5 6 7\nDETECTOR rec[-1]\nDETECTOR rec[-2]\n"
+if form == "calls":
+    c = Circuit(8, q)
+    for _ in range(40):
+        c.add_gates("N1", list(range(8)), noise_channel="f", prob=0.1)
+        c.add_gates("M", list(range(8)))
+        c.add_gate("DETECTOR", expr="rec[-1]")
+else:
+    c = from_stim(block * 40 if form == "text" else block + "REPEAT 300 {\n" + block + "}\n", dimension=q)
+p = Program(c)
+held, loaded = [], []
+
+class Look:
+    def find_spec(self, name, path=None, target=None):
+        if name.startswith("sdim."):
+            loaded.append(name)
+            if p._lock._is_owned():
+                held.append(name)
+
+def rows(program, shots, **kwargs):
+    np.random.seed(91)
+    random.seed(17)
+    made = getattr(program, method)(shots, **kwargs)
+    if method.startswith("iter"):
+        made = [part if type(part) is tuple else (part,) for part in made]
+        made = [np.concatenate(parts) for parts in zip(*made)]
+    return made if type(made) in (tuple, list) else (made,), (np.random.bytes(16), random.random())
+
+sys.meta_path.insert(0, Look())
+if sys.argv[4] == "later":
+    rows(p, 600)            # 600 shots have no use for a second thread at q = 2
+first = rows(p, int(sys.argv[5]))
+assert not held, held
+assert "sdim._tasks" in sys.modules and "sdim.dem" not in loaded
+one = rows(Program(c), int(sys.argv[5]), chunk_size=500)
+assert first[1] == one[1]
+for a, b in zip(first[0], one[0], strict=True):
+    np.testing.assert_array_equal(a, b)
+"""
+
+
+@pytest.mark.skipif(sdim._backend._native() is None, reason="requires native sampling")
+@pytest.mark.parametrize("method", ["sample_detectors", "iter_detectors"])
+@pytest.mark.parametrize("q,form,before,shots", [
+    (2, "text", "first", 65536), (2, "loop", "later", 65536), (3, "text", "first", 4000), (3, "calls", "first", 20000),
+    (3, "loop", "later", 20000), (6, "text", "first", 20000), (2147483647, "text", "later", 4000), (2147483646, "loop", "first", 4000),
+])
+def test_threads_load_before_a_call_takes_its_locks(method, q, form, before, shots):
+    subprocess.run([sys.executable, "-P", "-c", _FIRST_LARGE_CALL, str(q), form, method, before, str(shots)], check=True, timeout=120)

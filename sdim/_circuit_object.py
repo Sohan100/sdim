@@ -32,6 +32,13 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
 # A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
 _MOST_WRITTEN = 1 << 26
 
+class ThreadsNotLoaded(Exception):
+    """
+    A call that holds locks is about to share its shots among threads, and sdim._tasks isn't loaded yet. It comes before anything is
+    drawn, so the caller gives its locks back, loads the module and calls again.
+    """
+
+
 _loaded_core = None     # sdim._circuit_core, once a call has needed it
 
 

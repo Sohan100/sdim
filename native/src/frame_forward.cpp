@@ -2297,6 +2297,10 @@ size_t core_frame_bytes(const CoreFrame& f) { return f.frame->bytes(); }
 int64_t core_frame_tile(const CoreFrame& f) { return f.frame->shots(); }
 uint64_t core_frame_pairs(const CoreFrame& f) { return f.frame->pairs(); }
 const CircuitCore& core_frame_circuit(const CoreFrame& f) { return *f.core; }
+nb::tuple core_frame_work(const CoreFrame& f) {
+    const CoreTotals& all = f.core->totals();
+    return nb::make_tuple(f.core->dimension() > 2, all.records, all.detectors + all.observables, f.expected, f.from_table);
+}
 
 std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nb::handle rate_of, nb::object slow_count,
                                                  int64_t per_word, int64_t fill_width, int64_t most_work, int64_t most_written, bool table) {

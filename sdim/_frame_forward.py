@@ -75,6 +75,18 @@ def _work_ns(count: int, large: bool, records: int, columns: int, events: float,
     return count * events * _EVENT_NS[large] + rows
 
 
+def ask_for_threads(shots: int, size: int, work) -> None:
+    """
+    ThreadsNotLoaded for a call that will share its shots among threads, in parts of `size`, while the module for that isn't loaded.
+    `work()` is the time of the call on one thread in ns. For a caller that holds locks, before it draws anything.
+    """
+    if shots > size and "sdim._tasks" not in sys.modules and work() >= 2 * _THREAD_NS:
+        from ._lazy_jit import thread_count
+
+        if thread_count() > 1:
+            raise _circuit_object.ThreadsNotLoaded
+
+
 class _Unusual(Exception):
     """The circuit has something that the forward sampler leaves to the other one."""
 
@@ -576,6 +588,11 @@ class ForwardPlan:
         fast. It uses nothing but the circuit, q and the number of shots.
         """
         return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and not self.of_core and self.make_table()
+
+    def ask_for_threads(self, shots: int) -> None:
+        """ThreadsNotLoaded as in the function of this name."""
+        ask_for_threads(shots, max(self.shots, 512), lambda: _work_ns(
+            shots, self.q > 2, self.records, sum(self.widths), self.expected, self.takes_table(shots)))
 
     def gates(self) -> list:
         """The gates as (gate id, qudits, targets) for each run of equal ones. The target of a MUL is its number."""
@@ -1455,12 +1472,13 @@ def plain_detectors(program, shots: int, dtype, bit_packed: bool, few: bool, tas
 
 
 def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_columns: bool = True,
-                  *, plain_plan: ForwardPlan | None = None):
+                  *, plain_plan: ForwardPlan | None = None, locked: bool = False):
     """
     The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
     left to the other frame sampler. Nothing has been drawn then, and nothing about the program has changed.
 
-    A call takes one draw of 64 bits from NumPy's global generator and one from `random`.
+    A call takes one draw of 64 bits from NumPy's global generator and one from `random`. `locked` is for a caller that gives its locks
+    back and calls again after ThreadsNotLoaded (see ask_for_threads).
     """
     n, q = program._tableau_size()
     circuits = program.circuits
@@ -1483,6 +1501,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         from ._object_shot import PendingShot
 
         core, frame = frame
+        if locked:
+            ask_for_threads(shots, max(frame.shots, 512), lambda: _work_ns(shots, *frame.work))
         source = CoreShots(frame, _draw_seed(), shots)
         source.pending = program._pending_reference = PendingShot(core, program._reference_seed())
         program._measurement_results = program._stabilizer_tableau = None
@@ -1490,6 +1510,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         return source, lambda records, outs: source.fill(records, outs, bit_packed), widths
     if made is not None:
         core, plan = made
+        if locked:
+            plan.ask_for_threads(shots)
         seed = _draw_seed()
         from ._object_shot import PendingShot
 
@@ -1500,6 +1522,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
             plan = _kept_plan(program, circuits, n, q, not detectors if reset_columns or detectors else MEASURED)
         if plan is None:
             return None
+        if locked:
+            plan.ask_for_threads(shots)
         seed = _draw_seed()
         pending = _pending(plan, initial, program._reference_seed())
     source = ForwardShots(plan, seed, shots)

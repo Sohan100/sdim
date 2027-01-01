@@ -20,6 +20,7 @@ import numpy as np
 from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
+from . import _circuit_object
 from . import gatedata
 from ._circuit_object import _MOST_WRITTEN, _engine_kind, arrays_of, core_of_store, fixed_reference, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
@@ -255,6 +256,22 @@ def text_frame(circuit, n: int, shots: int):
     return None if frame is None else (core, frame)
 
 
+def _waits_for_threads(core, shots: int, objects) -> bool:
+    """
+    Whether a call of a few thousand shots goes to sdim._frame_forward.frame_sampler, whose caller loads the module for threads without
+    the locks that are held here.
+    """
+    if shots <= 512 or "sdim._tasks" in sys.modules:
+        return False
+    try:
+        frame, forward = core_frame(core, shots, objects, False), _shot_modules()[1]
+        if frame is not None:
+            forward.ask_for_threads(shots, max(frame.shots, 512), lambda: forward._work_ns(shots, *frame.work))
+    except _circuit_object.ThreadsNotLoaded:
+        return True
+    return False
+
+
 def counted_shot(core, seed: int, objects=()):
     records = counted_records(core, seed, objects)
     return None if records is None else records.row()
@@ -275,7 +292,7 @@ def _share_shots(draw, count: int, size: int, *facts) -> None:
     if capacity <= 1 or (threads := min(thread_count(), capacity)) <= 1:
         draw(0, count)
         return
-    from .dem import _run_tasks     # which takes long to import
+    from ._tasks import _run_tasks
     groups = -(-count // size)
     parts = min(4 * threads, groups)
     edges = [min(count, groups * i // parts * size) for i in range(parts + 1)]
@@ -745,6 +762,8 @@ def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed
             or (packed and shots < forward._TABLE_SHOTS[q > 2] and shots * columns > _MOST_UNPACKED)
             or (more and not forward.is_small(shots, detectors, observables, dtype, packed, 0))):
         return None
+    if more and _waits_for_threads(core, shots, objects):
+        return None
     draw = forward._draw_seed
     seed = draw(calls) if draw is forward._DEFAULT_DRAW_SEED else draw()
     rows = frame_shots(core, shots, seed, dtype, objects, True, packed)
@@ -768,7 +787,7 @@ def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, referenc
     if (ready := known.get("frames")) is None:
         # Whether the frames can run doesn't depend on the seed. They stay with the object.
         ready = known["frames"] = core_frame(core, shots, objects, False) is not None
-    if not ready:
+    if not ready or _waits_for_threads(core, shots, objects):
         return None
     reference, forward = _shot_modules()
     rows = frame_shots(core, shots, forward._draw_seed(), dtype, objects, True, bit_packed)
