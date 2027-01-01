@@ -317,13 +317,13 @@ def xdem_times(say, quick):
     from sdim import _gpu_xdem
 
     say("\nxDEM, seconds including preparation and return of the arrays to the host")
-    say("encoding       q     shots         cpu         gpu")
+    say("encoding           q     shots         cpu         gpu")
     for name, q, model, options in xdem_models():
         for shots in ((100000,) if quick else (100000, 1000000)):
             watch(f"times of xDEM {name}, q={q}, {shots} shots")
             cpu = timed(lambda: model.sample(shots, seed=17, **options))
             gpu = timed(lambda: _gpu_xdem._sample(model, shots, seed=17, **options))
-            say(f"{name:>8}{q:8}{shots:10}{text(cpu):>12}{text(gpu):>12}")
+            say(f"{name:>8}{q:12}{shots:10}{text(cpu):>12}{text(gpu):>12}")
             if max(cpu, gpu) * 10 > LONGEST:
                 break
 

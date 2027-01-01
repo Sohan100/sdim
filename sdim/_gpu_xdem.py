@@ -747,8 +747,11 @@ def _plain_piece(gpu, args, arrays, cuts, lines, out, obs=None, *, model=None):
         return False
     with gpu.current():
         cap = _SCRATCH_LIMIT
-        large = (total > cap and cap == 2 << 20 and direct and args.sources >= 4096
-                 and type(gpu) is _gpu.Device)
+        # A long packed draw can outgrow the small buffer on output alone,
+        # even with very few source lines. The device still has just one
+        # large reservation, shared under the same memory and ownership limits.
+        large = (total > cap and cap == 2 << 20 and direct
+                 and (args.sources >= 4096 or args.items >= 65536) and type(gpu) is _gpu.Device)
         if large:
             cap = min(16 << 20, gpu.memory // 64)
         # Free memory limits new reservations. An existing reservation

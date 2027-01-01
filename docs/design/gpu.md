@@ -170,8 +170,9 @@ the longer argument list.
 
 For repeated packed draws of a compact ordinary binary file, the model
 can normally keep one idle device allocation of at most 2 MiB. For the
-direct kernels on files with at least 4,096 lines, **one** model per
-device can retain a larger block. Its limit is the smallest of 16 MiB,
+direct kernels, a file with at least 4,096 lines or a draw of at least
+65,536 shots qualifies for a larger block. **One** model per device
+can retain such a block. Its limit is the smallest of 16 MiB,
 1/64 of total device memory and 1/32 of free memory at admission.
 The device holds only a weak reference. Other models never borrow the
 pointer. A first draw retains no allocation.

@@ -1384,6 +1384,39 @@ def test_gpu_grid_different_lengths_and_cached_hit_limit(gpu, monkeypatch):
 
 
 @needs_compiler
+@pytest.mark.parametrize("observables", [0, 1])
+def test_long_packed_draw_uses_one_large_reservation(gpu, observables):
+    from sdim._magic_xdem import XdemModel, _LineTable
+
+    if not np.little_endian:
+        pytest.skip("direct packed kernels require little endian")
+    held = gpu.driver.library.sdim_test_held
+    before = held()
+    targets = np.array([0, 256, 257][:2 + observables], np.int64)
+    ptr = np.arange(41, dtype=np.int64) * len(targets)
+    model = XdemModel(257, observables, tc=40, lines=_LineTable(np.full(40, 0.001), ptr, np.tile(targets, 40), {}))
+    try:
+        for seed in (8, 17, 23):
+            kw = dict(seed=seed, bit_packed=True)
+            got = _gpu_xdem._sample(model, 65536, gpu=gpu, **kw)
+            _same_rows(got, model.sample(65536, **kw))
+            if seed == 8:
+                assert held() == before and not model._gpu_workspace.idle
+            else:
+                block = model._gpu_workspace.idle[0]
+                assert held() == before + 1 and _gpu_xdem._large_owner(gpu) is block
+                assert 2 << 20 < block.capacity <= 16 << 20
+                if seed == 17:
+                    base = block.base
+                else:
+                    assert block.base == base
+                del block
+    finally:
+        model.__getstate__()
+    assert held() == before and _gpu_xdem._large_owner(gpu) is None
+
+
+@needs_compiler
 def test_one_large_workspace_per_device(gpu, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from sdim._magic_xdem import XdemModel, _LineTable
