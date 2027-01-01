@@ -15,6 +15,9 @@ them against native/src/pauli_rows.cpp, the same in fewer lines.
 from __future__ import annotations
 
 import math
+from collections import deque
+from itertools import repeat
+from operator import setitem
 
 import numpy as np
 
@@ -79,9 +82,8 @@ def _run_parts(module, run, arrays, inverse, start, count, tile, threads):
         try:
             _run_parts(module, run, copies, inverse, start, count, tile, threads)
         finally:
-            for array, copy in zip(arrays, copies):
-                if array is not None:
-                    array[...] = copy
+            # One call from C for all of them. Ctrl+C between two would leave x and z of different states.
+            deque(map(setitem, given, repeat(...), [copy for copy in copies if copy is not None]), 0)
         return
     x, z, phase, letters = arrays
     _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), start, letters), count, tile, threads)

@@ -118,6 +118,45 @@ def test_threads_that_fill_the_letters_of_generators(q, by):
 
 
 @needs_native
+def test_an_interrupt_between_any_two_lines_leaves_strings_of_one_state():
+    """KeyboardInterrupt at the first, second, ... line that _run_parts runs, where Python would raise Ctrl+C."""
+    run, count = PauliRun(layered(5, 3)), 3000
+    rng = np.random.default_rng(0)
+    old = [rng.integers(0, 3, (count, 5), _state_type(3)) for _ in "xz"] + [np.zeros(count, np.int64) for _ in "pl"]
+    new = [array.copy() for array in old]
+    run_rows(run, *new[:3], threads=4, letters=new[3])
+    assert all((a != b).any() for a, b in zip(old, new))
+    ends = []
+    for stop in range(1, 200):
+        arrays, left = [shifted(array, 1) for array in old], stop
+
+        def trace(frame, event, arg):
+            nonlocal left
+            if frame.f_code.co_name != "_run_parts":
+                return None
+            if event == "line":
+                left -= 1
+                if left == 0:
+                    raise KeyboardInterrupt
+            return trace
+
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            run_rows(run, *arrays[:3], threads=4, letters=arrays[3])
+        except KeyboardInterrupt:
+            pass
+        finally:
+            sys.settrace(before)
+        whole = [all(np.array_equal(a, b) for a, b in zip(arrays, state)) for state in (old, new)]
+        assert any(whole), stop
+        ends.append(whole[1])
+        if left > 0:
+            break
+    assert left > 0 and ends[-1] and not ends[0]
+
+
+@needs_native
 @pytest.mark.parametrize("threads", [1, 4])
 def test_letters_that_are_read_only_or_strided_leave_the_strings(threads):
     run, count = PauliRun(layered(5, 3)), 3000
