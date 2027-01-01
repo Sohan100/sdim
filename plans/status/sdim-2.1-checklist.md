@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 20:00 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 20:30 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -36,11 +36,11 @@ The owner's rule of Jan 1, on top of the review agents above. Nobody does the ot
 | `light-matching-load` 389dcc7d on 6a054541 | Codex | READY | Planner | in work since 19:41 UTC |
 | `long-loop-and-fork-repairs` 7bd9ba2b on 51fc1caa | Planner | second round open | Codex | HOLD, two new faults and two smaller points from Codex, 19:43 to 19:55 UTC, repairs in work |
 | `measurement-columns-first-shot` | Planner | last round open | Codex | waits for the commit |
-| `folded-unread-parts` | Planner | open | Codex | waits for the commit |
+| `folded-unread-parts` dbbdb17a on 6df49fd9 | Planner | in work since 20:12 UTC | Codex | now or after READY, as it suits |
 | The eight branches in the running merge | Codex | READY | Planner | in the review of the merge |
 | The running merge, its joins and its own repair | Planner | in work | Codex | after the push |
 | `distillation-compile` | Codex | open | Planner | waits for the commit |
-| `random-t-state-sampling` | Codex | open | Planner | profiling |
+| `random-t-state-sampling` | Codex | open | Planner | in work on 6df49fd9 |
 | `shared-dimension-check` | Codex | open | Planner | after the merge that holds the new prime tests |
 
 | Side | Files it edits until the next merge is pushed |
@@ -67,7 +67,7 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Piece two of the large branch, extended error models on the CPU, done | `extended-model-upgrades` |
 | Planner | Studies of repeated rounds, merged | `decoders-keep-loops` |
 | Planner | Loss 11, first measurements with one column for each measurement, and of small circuits in a running process, in work since 06:41 UTC on Jan 1 | `measurement-columns-first-shot` |
-| Planner | Folded decoders of repeated rounds leave out detectors no observable can see, every prime q, and long quiet loops with thousands of tiny calls, 5 to 20 % slower since the last merge, back to where they were. In work since 16:35 UTC on Jan 1 | `folded-unread-parts` |
+| Planner | Folded decoders of repeated rounds leave out detectors no observable can see, every prime q, and long quiet loops with thousands of tiny calls, 5 to 20 % slower since the last merge, back to where they were. Pushed as dbbdb17a at 20:12 UTC on Jan 1, in review | `folded-unread-parts` |
 | Planner | Environment variables on Windows, and two errors with NumPy before 2, merged as 6df49fd9. Windows itself is checked by GitHub, result open | `windows-environment-repairs` b95ae312 |
 | Codex | `skip-unread-parts` and `label-times-charge`, READY. Later `grid-first-measurements` and `read-wide-circuit-rounds` | part 0 |
 | Codex | First decoder from a small error model at q > 2, part 5b, and a graph between the short and the full one for long loops, both merged as 6df49fd9. The second holds the first. Worst of its 96 cells 1.03 in time and 1.01 in memory, at p = .001 .35 to .48 of the time | `first-qudit-edges` 3c5fb29b and `middle-matching-graph` 119245b0 |
@@ -168,7 +168,7 @@ The large branch goes in as three pieces, so that the five branches on top of it
 - [~] Split `native/src/frame_forward.cpp` by number type on `faster-extension-build`, taken by Codex, on top of `long-frame-rounds`, pushed as b9f85a0a, READY, the first large batch at q = 32769 was noise, .9 % over 100 pairs. Trial with 4 jobs and GCC 13, a clean build in 296 seconds where it took 749, 97 with the unchanged files cached, largest memory of one compiler 1,118 MiB where it took 1,814
 - [ ] Folded sampling with the error rates in C++
 - [x] Decoders leave out detectors no observable can see (part 0, Codex), merged as 51fc1caa
-- [~] The same for the folded decoders of repeated rounds, `folded-unread-parts`, planner, in work since 16:35 UTC on Jan 1. In a trial half of the detectors went, decoding took a half to a third of the time and the predictions were equal
+- [~] The same for the folded decoders of repeated rounds, `folded-unread-parts`, planner, pushed as dbbdb17a on Jan 1, in review. In a trial half of the detectors went, decoding took a half to a third of the time and the predictions were equal
 - [ ] Review of `gpu-decoding` bb114e25, then sampling and decoding in one call on the GPU
 
 ## 5b. Every speedup at every q (Jan 5 to 16)
