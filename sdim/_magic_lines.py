@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ._dem_primality import _is_prime
 from .dem import (DetectorErrorModel, ErrorMechanism, _held_mechanisms, line_probability,
                   merge_subgroup_probabilities)
 
@@ -1364,6 +1365,10 @@ def _model_of(source, expectations: bool = True, found: list | None = None):
             pass
         return magic.model(source, merge=False), source
     if isinstance(source, DetectorErrorModel):
+        # A compact model can be sampled at composite q. Check before splitting it, since a
+        # model with no Pauli mechanisms can otherwise skip the dimension check in to_lines.
+        if not _is_prime(source.dimension):
+            raise ValueError(f"pattern and erasure lines require a prime dimension (got q = {source.dimension})")
         return _CliffordModel(source), None
     return source, None
 
@@ -1450,7 +1455,7 @@ def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
         LineForm: The lines and the records.
 
     Raises:
-        ValueError: For a cutoff that is not valid, over the budget, for a Pauli channel with no
+        ValueError: For a composite dimension, an invalid cutoff, a budget overrun, a Pauli channel with no
             exact split unless `approximate_disjoint_errors`, and for a record whose offset law
             mixes fully (p q / (q - 1) >= 1).
     """
@@ -1470,7 +1475,7 @@ def erasure_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
 
     Each record is written as `erasure[clifford:f<id>](p) <offset> | <gen 1> | ... | <gen v>` at
     q = 2: with probability p, the offset plus a uniform element of the span of the v generators.
-    Nothing is enumerated, so a record costs its v generators whatever q is. The Pauli lines are
+    The dimension must be prime. Nothing is enumerated, so a record costs its v generators. The Pauli lines are
     those of `pattern_lines`. The number of records is at most the number of alternatives of the
     rotating mechanisms, q**r - 1 for one of rank r, and `max_lines` bounds that count.
     `clifford_cutoff` does not apply to erasure lines. It is checked and written in the summary

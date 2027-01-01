@@ -346,6 +346,35 @@ def test_records_of_the_weighted_gates_are_the_statevector_laws(d):
     assert checked >= 40
 
 
+@pytest.mark.parametrize("q", (4, 6, 9, 2**31 - 2))
+@pytest.mark.parametrize("with_noise", (False, True))
+def test_compact_composite_models_need_prime_q_for_lines(q, with_noise):
+    from sdim.dem import DetectorErrorModel
+
+    circuit = sdim.Circuit(1, q)
+    if with_noise:
+        circuit.add_gate("N1", 0, prob=0.25, noise_channel="f")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    model = DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False)
+    before = str(model)
+    for convert in (magic.pattern_lines, magic.erasure_lines, magic.detector_error_model_text):
+        with pytest.raises(ValueError, match="prime dimension"):
+            convert(model)
+    assert str(model) == before
+    assert model.sample(8, seed=3)[0].shape == (8, 1)
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537, 2**31 - 1))
+def test_compact_prime_models_need_no_faults_for_lines(q):
+    from sdim.dem import DetectorErrorModel
+
+    model = DetectorErrorModel(q, num_detectors=1)
+    for convert in (magic.pattern_lines, magic.erasure_lines):
+        result = convert(model)
+        assert result.dimension == q and result.num_detectors == 1 and not result.num_lines
+
+
 @pytest.mark.parametrize("d", SMALL)
 def test_pattern_lines_of_circuits_are_exact_per_record(d):
     """On the records of real circuits, the exact split (no offset) and the offset split hold as above."""
