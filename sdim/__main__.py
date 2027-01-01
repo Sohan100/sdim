@@ -221,10 +221,24 @@ def _binary_outputs(path, obs_path=None):
     from ._shots import _output
 
     with contextlib.ExitStack() as stack:
-        target = stack.enter_context(_output(path)) if path is not None else None
-        other = stack.enter_context(_output(obs_path)) if obs_path is not None else None
-        out = sys.stdout.buffer if target is None else stack.enter_context(open(target, "wb"))
-        obs = stack.enter_context(open(other, "wb")) if other is not None else None
+        def staged(path):
+            try:
+                return stack.enter_context(_output(path))
+            except OSError:
+                # A folder that takes no new file can hold one that can be written.
+                opened(path, "ab").close()
+                return path
+
+        def opened(path, mode, name=None):
+            try:
+                return open(path, mode)
+            except OSError as error:
+                raise _Exit(_USAGE, f"cannot write {name or path}: {error}") from None
+
+        target = None if path is None else staged(path)
+        other = None if obs_path is None else staged(obs_path)
+        out = sys.stdout.buffer if target is None else stack.enter_context(opened(target, "wb", path))
+        obs = None if other is None else stack.enter_context(opened(other, "wb", obs_path))
         yield out, obs
 
 
@@ -254,7 +268,9 @@ def _detect(args) -> None:
         write_obs = None
         if obs_out is not None:
             write_obs = outputs.enter_context(_row_writer(obs_out, fmt, "L", q, obs.shape[1]))
-        while det is not None:
+        while True:
+            if det is None:
+                break
             write(np.asarray(det))
             if write_obs is not None:
                 write_obs(np.asarray(obs))

@@ -282,6 +282,43 @@ def test_detect_needs_two_writable_outputs(tmp_path, capsys, q):
         assert not list(tmp_path.glob(".sdim-*.tmp"))
 
 
+@pytest.mark.parametrize("q", (2, 3, 6))
+@pytest.mark.parametrize("verb", ("detect", "analyze_errors"))
+def test_refused_outputs_are_named(tmp_path, capsys, verb, q):
+    """The message has the path of the command and not that of a temporary file."""
+    path = tmp_path / "c.stim"
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    args = [verb, "--in", str(path), "--dimension", str(q)] + (["--shots", "5"] if verb == "detect" else [])
+    for out in (tmp_path, tmp_path / "missing" / "out"):
+        assert main([*args, "--out", str(out)]) == 1
+        error = capsys.readouterr().err
+        assert f"cannot write {out}: " in error and ".sdim-" not in error
+
+
+@pytest.mark.parametrize("q", (2, 3, 6))
+@pytest.mark.parametrize("verb", ("detect", "analyze_errors"))
+def test_writable_file_in_a_folder_that_takes_no_new_file(tmp_path, monkeypatch, capsys, verb, q):
+    from contextlib import contextmanager
+
+    from sdim import _shots
+
+    path, out, obs, expected = (tmp_path / name for name in ("c.stim", "out", "obs", "expected"))
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    args = [verb, "--in", str(path), "--dimension", str(q)] + (["--shots", "50", "--seed", "3"] if verb == "detect" else [])
+    assert not main([*args, "--out", str(expected)])
+
+    @contextmanager
+    def no_new_file(target):
+        raise PermissionError(13, "Permission denied", str(target) + ".tmp")
+        yield
+
+    monkeypatch.setattr(_shots, "_output", no_new_file)
+    out.write_bytes(b"longer than what comes now" * 100)
+    obs.write_bytes(b"old")
+    assert not main([*args, "--out", str(out), *(["--obs_out", str(obs)] if verb == "detect" else [])])
+    assert out.read_bytes() == expected.read_bytes() and (verb != "detect" or obs.read_bytes() != b"old")
+
+
 @pytest.mark.parametrize("verb", ("detect", "analyze_errors"))
 def test_write_failure_preserves_prior_contents(tmp_path, monkeypatch, capsys, verb):
     from sdim import __main__ as cli
