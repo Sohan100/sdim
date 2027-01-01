@@ -101,6 +101,7 @@ class RecordPlan:
             the noise has changed.
         slots (np.ndarray | None): Where the values of each record go, or None if each has a column (see _measured_only).
         columns (int): The columns of the rows.
+        reset_columns (bool): Whether a RESET has a column. The extension asks for it in each call.
     """
 
     def __init__(self, n: int, q: int, noise: frame.ForwardPlan, relations: tuple, constants: np.ndarray,
@@ -112,6 +113,7 @@ class RecordPlan:
         self.radix = np.full(self.records, q, dtype=np.int64)
         self.radix[rows[ends[1:] - 1]] = coefs[ends[1:] - 1]
         self.slots, self.columns = slots, self.records if slots is None else columns
+        self.reset_columns = slots is None
         if slots is not None:
             self.radix[slots == _LEFT_OUT] = 1      # it had no fill
         self.noisy = noise.n_blocks > 0 and len(constants) > 0
@@ -202,15 +204,13 @@ class RecordPlan:
 
 class CoreRecordPlan(RecordPlan):
     """
-    The RecordPlan of the _PlannedRecords of a circuit object, which has a column for each record. `kinds` are those of noise that
-    `sdim._frame_forward` makes tables for. The arrays of the relations are made when something asks for them.
+    The RecordPlan of the _PlannedRecords of a circuit object. `kinds` are those of noise that
+    `sdim._frame_forward` makes tables for. The arrays of the relations and the slots are made when something asks for them.
     """
-
-    slots = None
 
     def __init__(self, n: int, q: int, made, kinds=None, tables=()):
         self.n, self.q, self.made, self.tables = n, q, made, tables
-        self.records = self.columns = made.records
+        self.records, self.columns, self.reset_columns = made.records, made.columns, made.reset_columns
         if made.expected is None:
             self.noise = frame.ForwardPlan(n, q, made.frame, None, kinds, made.frame.counts(len(kinds.kinds)))
         else:
@@ -227,6 +227,10 @@ class CoreRecordPlan(RecordPlan):
             ends, rows, _, _ = self.relations
             value = np.full(self.records, self.q, dtype=np.int64)
             value[rows[ends[1:] - 1]] = 1
+            if self.slots is not None:
+                value[self.slots == _LEFT_OUT] = 1
+        elif name == "slots":
+            value = self.made.slots
         else:
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
         return self.__dict__.setdefault(name, value)
@@ -795,10 +799,10 @@ def _tables_of(store, objects: list) -> list | None:
     return tables if all([id(value) in known for value in store.params if type(value) is dict]) else None
 
 
-def _core_plan(circuit, n: int, q: int):
+def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None):
     """
     (key, plan) for an open circuit, with the plan of `_first_plan` made from its object (sdim._circuit_core), and the key that
-    `_is_core` takes. A text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the
+    `_is_core` takes. `known` is a kept (key, plan, ..) for the same circuit with the other columns. It spares the search. A text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the
     place of the plan if the relations are over the limit. None for a circuit that the way through the arrays has to take. That is
     also so for one without noise that forms may serve.
     """
@@ -841,7 +845,8 @@ def _core_plan(circuit, n: int, q: int):
 
     try:
         made = native.planned_records(core, ways, (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING,
-                                                   _MOST_REACHED, _FEWEST_QUDITS, _PROBED, _PROBED_PER), kind_of)
+                                                   _MOST_REACHED, _FEWEST_QUDITS, _PROBED, _PROBED_PER), kind_of, reset_columns,
+                                      known[1].made if known is not None and known[0][0] == "core" and known[0][1] is core else None)
     except frame._Unusual:
         return None
     if made is None:
@@ -889,14 +894,36 @@ def _is_kept(store, n: int, q: int, kept: tuple | None) -> bool:
             and kept[0][1:] == frame._store_key(store, n, q, None)[1:] and kept[1].same_noise())
 
 
+def _with_columns(program, kept: tuple, reset_columns: bool) -> RecordPlan | None:
+    """
+    The plan that a program keeps for circuits that are still the same, with the columns of a call, or None if there is none yet.
+    `kept` is (key, plan) or (key, plan, a copy or None, the plan with the other columns or None). The plan of the last call
+    comes first, where the extension looks for it. Without a RESET one plan has both layouts.
+    """
+    plan = kept[1]
+    if plan.reset_columns is reset_columns or plan.columns == plan.records:
+        return plan
+    other = kept[3] if len(kept) > 3 else None
+    if other is None or other.tables is not None and not other.same_noise():
+        return None
+    program.__dict__["_record_plan"] = kept[0], other, kept[2], plan
+    return other
+
+
+def _keep(program, key: tuple, plan: RecordPlan, copy_of, same: tuple | None) -> None:
+    """Keeps the plan of a call, and that of `same` for the calls with the other columns if it is of the same circuits."""
+    if same is not None and same[0] == key:
+        program.__dict__["_record_plan"] = key, plan, copy_of, same[1]
+    else:
+        program.__dict__["_record_plan"] = (key, plan) if copy_of is None else (key, plan, copy_of)
+
+
 def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
     if is_refused(program, circuits, n, q):
         return None
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = frame.kept_by(program, "_record_plan")
-    if kept is not None and (kept[1].slots is None) is not reset_columns:
-        kept = None
     if initial is not None:
         from ._form_shots import form_plan
 
@@ -915,22 +942,27 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
             _refuse(program, circuits, n, q, stopped, start)
             return None
         return plan
+    same = None         # `kept` with its plan for the other columns, if the circuit is as it was
     if type(store) is _OperationStore and not store.closed:
         if kept is not None and kept[0][0] == "core" and _is_core(store, n, q, kept[0]) and kept[1].same_noise():
-            return kept[1]
+            if (plan := _with_columns(program, kept, reset_columns)) is not None:
+                return plan
+            same = kept
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         # So can that of any dict of params that somebody has asked for. The store adds those to its params.
         # The sizes are read before the plan is made, since making it can ask for params too.
         if store.unread is None and not store.folded and not store.pending and _is_kept(store, n, q, kept):
-            return kept[1]
+            if (plan := _with_columns(program, kept, reset_columns)) is not None:
+                return plan
+            same = kept
         if frame.is_long(circuits):
             return None
         # A circuit that is compared with a copy has something that the object leaves out.
-        found = _core_plan(circuits[0], n, q) if reset_columns and (kept is None or kept[0][0] != "copy") else None
+        found = _core_plan(circuits[0], n, q, reset_columns, same) if kept is None or kept[0][0] != "copy" else None
         if found is not None:
             key, plan = found
             if plan is not STOPPED:
-                program.__dict__["_record_plan"] = key, plan
+                _keep(program, key, plan, None, same)
                 return plan
             if _is_core(store, n, q, key):       # a signal handler can have changed it
                 _refuse(program, circuits, n, q, True, _start(circuits, n, q))
@@ -938,7 +970,9 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         store._packed()
         key = frame._store_key(store, n, q, None)
         if _is_kept(store, n, q, kept):         # before its loops were written out again
-            return kept[1]
+            if (plan := _with_columns(program, kept, reset_columns)) is not None:
+                return plan
+            same = kept
         if not store.odd and dict not in map(type, store.params):
             start = store, key[1:], None
             plan = _first_plan(circuits, n, q, reset_columns)
@@ -946,18 +980,22 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
                 _refuse(program, circuits, n, q, plan is STOPPED, start)
                 return None
             if plan.tables is not None and not store.closed:
-                program.__dict__["_record_plan"] = key, plan
+                _keep(program, key, plan, None, same)
                 return plan
     if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
-        return kept[1]
+        if (plan := _with_columns(program, kept, reset_columns)) is not None:
+            return plan
+        same = kept
     if frame.is_long(circuits):
         return None
     copy_of = frame._snapshot(circuits)
+    if same is not None and not (same[0][0] == "copy" and same[2].same_circuits(circuits)):     # as they are in this copy
+        same = None
     plan = _first_plan(circuits, n, q, reset_columns)
     if plan is None or plan is STOPPED:
         program.__dict__["_record_plan"] = None
         _refuse(program, circuits, n, q, plan is STOPPED, (None, None, copy_of))
         return None
-    program.__dict__["_record_plan"] = ("copy", n, q), plan, copy_of
+    _keep(program, ("copy", n, q), plan, copy_of, same)
     return plan
 

@@ -1,6 +1,9 @@
 """Program.sample_measurements without a column for each RESET: every other column is as it is with them."""
 
+import copy
+import pickle
 import random
+import threading
 
 import numpy as np
 import pytest
@@ -180,6 +183,144 @@ def test_calls_of_both_kinds_on_one_program(q, switch):
             fresh, *_ = call(Program(circuit), seed, shots)
             found, *_ = call(program, seed, shots, _reset_columns=not short)
             assert (found == (fresh[:, places] if short else fresh)).all()
+
+
+TURNS = ("H 0\nR 1 0\nREPEAT 30 {\nX_ERROR(0.1) 0\nCX 0 1\nMR 1\nH 2\nMXX 0 2\nMPP X0*X1 Z1*Z2\nR 2\n}\nM 0 1 2\nR 1 2\n",
+         "R 0 1 2\nDEPOLARIZE1(0.1) 0 1 2\nMR 0 1\nR 0\n", "R 0 1 2\n", "H 0\nX_ERROR(0.2) 1\n")
+
+
+@pytest.mark.parametrize("q", (2, 3, 6, LARGE, 2147483646))
+@pytest.mark.parametrize("text", TURNS)
+def test_turns_on_one_program_with_edits_between(q, text, switch):
+    """Calls with both layouts on one program give the rows of fresh programs, also once the circuit has been edited."""
+    if q > 2:       # the text has H 0, X_ERROR and DEPOLARIZE1 for any q, and MXX and MPP for qubits
+        text = text.replace("MXX 0 2\nMPP X0*X1 Z1*Z2\n", "M 0\nMX 2\n")
+    circuit = from_stim(text, q)
+    program = Program(circuit)
+    seed = 0
+    for edit in (None, "M", "RESET", "N1"):
+        if edit == "N1":
+            circuit.add_gate("N1", 0, noise_channel="f", prob=0.3)
+            circuit.add_gate("M", 0)
+        elif edit:
+            circuit.add_gate(edit, 1)
+        places = measured([circuit])
+        for shots, packed, on in ((1, False, True), (1, False, False), (70, False, True), (5, False, False), (600, False, False),
+                                  (600, False, True), (1, True, False), (70, True, True)):
+            if packed and q != 2:
+                continue
+            seed += 1
+            fresh, *drawn = call(Program(circuit), seed, shots)
+            found, *own = call(program, seed, shots, _reset_columns=on, bit_packed=packed)
+            expected = fresh if on else fresh[:, places]
+            if packed:
+                expected = np.packbits(expected.astype(np.uint8), axis=1, bitorder="little")
+            assert found.shape == expected.shape and (found == expected).all(), (edit, shots, packed, on)
+            assert drawn[0] == own[0] and all(np.array_equal(a, b) for a, b in zip(drawn[1], own[1]))
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+@pytest.mark.parametrize("q", (2, 3, LARGE))
+def test_both_plans_are_kept(q, monkeypatch):
+    """A program searches the relations once for both layouts, and keeps a plan for each until the circuit changes."""
+    circuit = surface_like(q, 3, 3)
+    program, made, way = Program(circuit), [], records._core_plan
+
+    def core_plan(circuit, n, dimension, reset_columns, known):
+        made.append((reset_columns, known is not None))
+        return way(circuit, n, dimension, reset_columns, known)
+
+    monkeypatch.setattr(records, "_core_plan", core_plan)
+    plans = set()
+    for on in (True, False, True, False, False, True):
+        program.sample_measurements(3, _reset_columns=on)
+        plan = program._record_plan[1]
+        assert plan.reset_columns is on and plan.columns == (plan.records if on else len(measured([circuit])))
+        plans.add(id(plan))
+    assert made == [(True, False), (False, True)] and len(plans) == 2
+    circuit.add_gate("M", 0)
+    program.sample_measurements(3, _reset_columns=False)
+    assert made[2:] == [(False, False)] and len(program._record_plan) == 2
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+@pytest.mark.parametrize("q", (2, 3, 257, LARGE))
+def test_a_plan_from_the_object_is_that_of_the_arrays(q):
+    for seed in range(8):
+        circuit = mixed_circuit(q, 7, 200, seed, resets=0.3)
+        for other in (False, True):
+            first = records._core_plan(circuit, 7, q, other)
+            for plan in (first[1], records._core_plan(circuit, 7, q, not other, first)[1]):
+                twin = records.plan_of([circuit], 7, q, reset_columns=plan.reset_columns)
+                assert (plan.columns, plan.records) == (twin.columns, twin.records)
+                assert (plan.slots is None) is plan.reset_columns and (plan.slots is None or (plan.slots == twin.slots).all())
+                assert all(np.array_equal(a, b) for a, b in zip(plan.relations, twin.relations))
+                assert np.array_equal(plan.radix, twin.radix)
+    small = Circuit(1, q)
+    small.add_gate("M", 0)
+    small.add_gate("M", 0)
+    with pytest.raises(ValueError, match="another circuit"):
+        native, one = _backend._native(), first[1].made
+        ways = frame_ways(q)
+        native.planned_records(records._core_plan(small, 1, q)[0][1], ways, (1 << 16, 0, 8, 1 << 22, 1 << 22, 64, 1024, 64, 192, 16),
+                               None, False, one)
+
+
+def frame_ways(q):
+    from sdim import _frame_forward as frame
+    return frame._plain_rate, frame._slow_count, *frame._digits(q), frame.rules.MAX_BLOCK_WORK
+
+
+@pytest.mark.parametrize("q", (2, 3, 6))
+def test_two_threads_with_both_layouts(q):
+    circuit = mixed_circuit(q, 6, 150, 1)
+    program, places, errors = Program(circuit), measured([circuit]), []
+    total = program.sample_measurements(1).shape[1]
+
+    def run(on):
+        try:
+            for shots in (1, 64, 300) * 15:
+                rows = program.sample_measurements(shots, _reset_columns=on)
+                assert rows.shape == (shots, total if on else len(places)) and rows.min() >= 0 and rows.max() < q
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=run, args=(on,)) for on in (True, False, True, False)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+
+
+@pytest.mark.parametrize("q", (2, 3, 6))
+def test_copies_of_a_program_between_both_layouts(q):
+    circuit = mixed_circuit(q, 5, 90, 1)
+    program, places = Program(circuit), measured([circuit])
+    program.sample_measurements(2)
+    program.sample_measurements(2, _reset_columns=False)
+    for twin in (copy.copy(program), copy.deepcopy(program), pickle.loads(pickle.dumps(program))):
+        for seed, on in enumerate((False, True, False)):
+            found, expected = (call(p, seed, 9, _reset_columns=value)[0] for p, value in ((twin, on), (Program(circuit), True)))
+            assert (found == (expected if on else expected[:, places])).all()
+
+
+TEXTS = ("H 0\nCX 0 1\nMR 1\nM 0 1\nR 0\n", "R 0 1 2\nH 0\nREPEAT 9 {\nCX 0 1\nMR 1 2\nMX 0\nR 1\n}\nMRX 0\nM 0 1 2\n", "R 0 1\n", "M 0\nM 0\n")
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_the_first_row_of_a_text(text):
+    for dtype, packed in ((np.int64, False), ("auto", False), (np.int64, True)):
+        for seed in range(6):
+            whole, *states = call(Program(from_stim(text)), seed, 1, dtype=dtype)
+            program = Program(from_stim(text))
+            found, *own = call(program, seed, 1, dtype=dtype, bit_packed=packed, _reset_columns=False)
+            expected = whole[:, measured([from_stim(text)])]
+            if packed:
+                expected = np.packbits(expected.astype(np.uint8), axis=1, bitorder="little")
+            assert found.dtype == expected.dtype and found.shape == expected.shape and (found == expected).all()
+            assert states[0] == own[0] and all(np.array_equal(a, b) for a, b in zip(states[1], own[1]))
+            assert program.measurement_results == (lambda p: (call(p, seed, 1), p.measurement_results))(Program(from_stim(text)))[1]
 
 
 @pytest.mark.skipif(not NATIVE, reason="compares the extension with numba")

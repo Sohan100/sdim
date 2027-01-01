@@ -6654,8 +6654,9 @@ class Program:
                     return row
             records = None
             if (type(shots) is int and shots == 1 and "_record_plan" not in self.__dict__ and chunk_size is None and method == "frame"
-                    and reference == "tableau" and _reset_columns is True and type(self) is Program
-                    and _unread_store(self.circuits) is not None and (row := self._text_row(dtype, bit_packed)) is not None):
+                    and reference == "tableau" and type(_reset_columns) is bool and type(self) is Program
+                    and _unread_store(self.circuits) is not None
+                    and (row := self._text_row(dtype, bit_packed, _reset_columns)) is not None):
                 return row
             if type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
                 if _RECORD_CALLS is not None and "_record_plan" in self.__dict__:
@@ -6679,12 +6680,12 @@ class Program:
                                     bit_packed=bit_packed, method=method, reference=reference,
                                     **({} if _reset_columns else {"_reset_columns": False}))
 
-    def _text_row(self, dtype, bit_packed) -> np.ndarray | None:
+    def _text_row(self, dtype, bit_packed, reset_columns: bool) -> np.ndarray | None:
         """The row of sample_measurements(1) for the first call on a circuit from a text (see _object_shot.first_row), or None."""
         if ("_first_row" in self.__dict__ or _backend._native() is None or not _streams.EVENTS
                 or _chain() is not None or _own_shots(self)):
             return None
-        return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed)
+        return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
 
     def _draw_measurements(self, shots, chunk_size, dtype, bit_packed, method, reference, _reset_columns, records):
         if reference != "tableau":

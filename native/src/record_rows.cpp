@@ -10,6 +10,7 @@
 #include "fork_lock.hpp"
 #include "frame_small.hpp"
 #include "poisson_rows.hpp"
+#include "record_columns.hpp"
 #include "record_draw.hpp"
 #include "record_plan.hpp"
 #include "record_shifts.hpp"
@@ -880,36 +881,13 @@ public:
         const auto all = [](const I64& a) { return std::span<const int64_t>(a.data(), a.shape(0)); };
         fill(q, records, fill_width, all(ends), all(rows), all(factors), all(constants), some ? given.data() : nullptr, columns);
     }
-    // A column for each record. This needs no GIL.
-    RecordRows(int64_t q, int64_t records, int64_t fill_width, const Relations& relations) {
-        const size_t n = relations.constants.size();
-        plan_.q = q;
-        plan_.fill_width = fill_width;
-        plan_.detectors = static_cast<int64_t>(n);
-        plan_.columns = plan_.slots = records;
-        plan_.fills = records - static_cast<int64_t>(n);
-        plan_.records.resize(static_cast<size_t>(records));
-        plan_.terms.resize(relations.terms.size() - n);      // without the leading ones
-        Record* record = plan_.records.data();
-        Term* to = plan_.terms.data();
-        const sum_texts::Term* from = relations.terms.data();
-        int32_t next = 0;
-        uint32_t end = 0;
-        const auto random_to = [&](int32_t stop) {
-            for (; next < stop; ++next) *record++ = {0, end, -1, static_cast<uint32_t>(q), next};
-        };
-        for (size_t i = 0; i < n; ++i) {
-            const sum_texts::Term* const lead = relations.terms.data() + relations.ends[i + 1] - 1;
-            random_to(lead->row);
-            for (; from < lead; ++from) *to++ = {static_cast<uint32_t>(from->row), static_cast<uint32_t>(q - from->coef)};
-            ++from;
-            end = static_cast<uint32_t>(to - plan_.terms.data());
-            *record++ = {relations.constants[i], end, static_cast<int32_t>(i), 1, next++};
-        }
-        random_to(static_cast<int32_t>(records));
+    // The slots are those of the relations, or a column for each record if there are none. This needs no GIL.
+    RecordRows(int64_t q, int64_t records, int64_t fill_width, const Relations& relations, const RecordSlots& slots = {}) {
+        slots.all() ? fill_known(q, records, fill_width, relations, records, records, [](int32_t r) { return r; })
+                    : fill_known(q, records, fill_width, relations, slots.columns, slots.count, [of = slots.of.data()](int32_t r) { return of[r]; });
     }
 
-    // Those that the constructor above got.
+    // Those that the constructor above got without slots.
     Relations relations() const {
         Relations out;
         uint32_t t = 0;
@@ -925,6 +903,41 @@ public:
     }
 
 private:
+    // For relations that are right, from the search.
+    template <class Slot>
+    void fill_known(int64_t q, int64_t records, int64_t fill_width, const Relations& relations, int64_t columns, int64_t slots, Slot slot) {
+        const size_t n = relations.constants.size();
+        plan_.q = q;
+        plan_.fill_width = fill_width;
+        plan_.detectors = static_cast<int64_t>(n);
+        plan_.columns = columns;
+        plan_.slots = slots;
+        plan_.records.resize(static_cast<size_t>(records));
+        plan_.terms.resize(relations.terms.size() - n);      // without the leading ones
+        Record* record = plan_.records.data();
+        Term* to = plan_.terms.data();
+        const sum_texts::Term* from = relations.terms.data();
+        int32_t next = 0;
+        uint32_t end = 0;
+        const auto random_to = [&](int32_t stop) {
+            for (; next < stop; ++next) {
+                const int32_t at = slot(next);
+                if (at != RecordSlots::kLeftOut) *record++ = {0, end, -1, static_cast<uint32_t>(q), at};
+            }
+        };
+        for (size_t i = 0; i < n; ++i) {
+            const sum_texts::Term* const lead = relations.terms.data() + relations.ends[i + 1] - 1;
+            random_to(lead->row);
+            for (; from < lead; ++from) *to++ = {static_cast<uint32_t>(slot(from->row)), static_cast<uint32_t>(q - from->coef)};
+            ++from;
+            end = static_cast<uint32_t>(to - plan_.terms.data());
+            *record++ = {relations.constants[i], end, static_cast<int32_t>(i), 1, slot(next++)};
+        }
+        random_to(static_cast<int32_t>(records));
+        plan_.records.resize(static_cast<size_t>(record - plan_.records.data()));
+        plan_.fills = static_cast<int64_t>(plan_.records.size() - n);
+    }
+
     using Numbers = std::span<const int64_t>;
     static nb::builtin_exception invalid() { return nb::value_error("RecordRows: the relations are not valid"); }
     void fill(int64_t q, int64_t records, int64_t fill_width, Numbers ends, Numbers rows, Numbers factors, Numbers constants,
@@ -1176,6 +1189,9 @@ private:
 void FreeRows::operator()(RecordRows* rows) const { delete rows; }
 SDIM_FIRST_CALL RowsPointer make_record_rows(int64_t q, int64_t records, int64_t fill_width, const Relations& relations) {
     return RowsPointer(new RecordRows(q, records, fill_width, relations));
+}
+SDIM_FIRST_CALL RowsPointer make_record_rows(int64_t q, int64_t records, int64_t fill_width, const Relations& kept, const RecordSlots& slots) {
+    return RowsPointer(new RecordRows(q, records, fill_width, kept, slots));
 }
 SDIM_FIRST_CALL bool record_sizes(nb::handle rows, RecordSizes& out) {
     if (!nb::isinstance<RecordRows>(rows)) return false;

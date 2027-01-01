@@ -1,8 +1,10 @@
 // The records of a circuit object: record_plan.hpp from the object to the two samplers, without arrays of Python. Private.
 #include "compile.hpp"
 #include "core_engines.hpp"
+#include "first_call_place.hpp"
 #include "long_run.hpp"
 #include "numpy_out.hpp"
+#include "record_columns.hpp"
 #include "record_plan.hpp"
 
 #include <nanobind/nanobind.h>
@@ -14,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -47,10 +50,11 @@ struct Limits {
 class PlannedRecords {
 public:
     // `ways` has _plain_rate, _slow_count, the digits of a word, the width of a fill and MAX_BLOCK_WORK.
-    PlannedRecords(const CircuitCore& core, nb::object frame, RecordFrame* made, const Limits& limits, nb::tuple ways)
+    // `known` has the relations of all records of this circuit, if an earlier search has found them.
+    PlannedRecords(const CircuitCore& core, nb::object frame, RecordFrame* made, const Limits& limits, nb::tuple ways, bool resets, const Relations* known)
         : frame_(std::move(frame)), ways_(std::move(ways)), made_(made), n_(core.qudits()), q_(core.dimension()),
           records_(core.totals().records), limits_(limits), per_word_(nb::cast<I64>(ways_[2])), width_(nb::cast<I64>(ways_[3])),
-          most_work_(nb::cast<I64>(ways_[4])) {
+          most_work_(nb::cast<I64>(ways_[4])), resets_(resets), known_(known) {
         made_->ask_for_counts(ways_[1]);
     }
 
@@ -111,15 +115,29 @@ public:
         if (rows_made_) rows_ = own_rows(std::move(rows_made_));
         return rows_;
     }
+    // Of the records that have a slot.
     nb::tuple relations() {
-        const Relations all = rows().is_none() ? Relations{} : relations_of(rows_);
+        const Relations all = slots_.all() ? whole() : kept_relations(relations_, slots_);
         return nb::make_tuple(column(all.ends), column(all.terms, &sum_texts::Term::row), column(all.terms, &sum_texts::Term::coef),
                               column(all.constants));
+    }
+
+    bool reset_columns() const { return resets_; }
+    I64 columns() const { return slots_.all() ? records_ : slots_.columns; }
+    nb::object slots() const { return slots_.all() ? nb::none() : column(slots_.of); }
+    // Of all records.
+    Relations whole() {
+        if (!slots_.all()) return relations_;
+        return rows().is_none() ? Relations{} : relations_of(rows_);
     }
 
 private:
     // None of these needs the GIL.
     void search() {
+        if (known_) {
+            relations_ = *known_;
+            return finish();
+        }
         const GateList gates = made_->gate_list();
         gates_ = static_cast<I64>(gates.count);
         SearchLimits most{most_terms(), limits_.solving};
@@ -137,10 +155,18 @@ private:
         if (end == SearchEnd::found) finish();
     }
     void finish() {
-        rows_made_ = make_record_rows(q_, records_, width_, relations_);
-        detectors_ = static_cast<I64>(relations_.constants.size());
-        made_->take(std::move(relations_));
-        relations_ = {};
+        if (!resets_) slots_ = measured_slots(made_->gate_list(), records_, relations_);
+        if (slots_.all()) {
+            rows_made_ = make_record_rows(q_, records_, width_, relations_);
+            detectors_ = static_cast<I64>(relations_.constants.size());
+            made_->take(std::move(relations_));
+            relations_ = {};
+        } else {
+            Relations kept = kept_relations(relations_, slots_);
+            rows_made_ = make_record_rows(q_, records_, width_, kept, slots_);
+            detectors_ = static_cast<I64>(kept.constants.size());
+            made_->take(std::move(kept));
+        }
         if (!kinds_) expected_ = made_->get_ready(per_word_, width_, most_work_);
         state_ = "ready";
     }
@@ -151,37 +177,46 @@ private:
     I64 n_, q_, records_, gates_ = 0, detectors_ = 0;
     Limits limits_;
     I64 per_word_, width_, most_work_;
-    Relations relations_;
+    bool resets_;                   // whether a RESET has a column
+    const Relations* known_;        // only valid while the object is made
+    RecordSlots slots_;
+    Relations relations_;           // of all records, if some have no slot
     RowsPointer rows_made_;
     const char* state_ = "stopped";
     bool kinds_ = false;        // ForwardPlan makes the tables of the noise
     double expected_ = 0.0;
 };
 
-// The PlannedRecords of a circuit object at prime q for qudits that start in |0>. kind_of is for noise that _plain_rate leaves out, see
+// The PlannedRecords of a circuit object at prime q for qudits that start in |0>, with a column for each RESET or without. `known` is one of
+// the same circuit with the other columns, or None. It spares the search. kind_of is for noise that _plain_rate leaves out, see
 // FrameForward::read_core_kinds. None for a circuit that the way through the arrays has to take, such as one with a detector that isn't a
 // sum of records, whose error that way words.
 nb::object planned_records(nb::handle object, nb::tuple ways, const std::tuple<I64, I64, I64, I64, I64, I64, I64, I64, I64, I64>& limits,
-                           nb::handle kind_of) {
+                           nb::handle kind_of, bool resets, nb::handle other) {
     const std::shared_ptr<const CircuitCore> core = core_of(object);
     if (core->in_loop()) return nb::none();
     const auto& [usual, for_gate, for_record, solving, clearing, clearing_for_gate, reached, fewest, probed, probed_per] = limits;
     const Limits all{usual, for_gate, for_record, solving, clearing, clearing_for_gate, reached, fewest, probed, probed_per};
+    Relations known;
+    if (!other.is_none()) {
+        known = nb::cast<PlannedRecords&>(other).whole();
+        if (known.ends.back() && known.terms.back().row >= core->totals().records) throw nb::value_error("the relations are of another circuit");
+    }
     const auto fresh = [&] {
         RecordFrame* frame = nullptr;
         nb::object made = new_record_frame(core->qudits(), core->dimension(), frame);
-        return std::make_unique<PlannedRecords>(*core, std::move(made), frame, all, ways);
+        return std::make_unique<PlannedRecords>(*core, std::move(made), frame, all, ways, resets, other.is_none() ? nullptr : &known);
     };
     auto made = fresh();
-    bool known = false, read = false;
+    bool listed = false, read = false;
     without_gil([&] {
         {
             CoreRuns runs;
-            known = list_runs(*core, CoreList::frames, kMostRuns, runs, true);
+            listed = list_runs(*core, CoreList::frames, kMostRuns, runs, true);
         }
-        read = known && made->read(*core);
+        read = listed && made->read(*core);
     });
-    if (!known) return nb::none();
+    if (!listed) return nb::none();
     if (!read) {
         made = fresh();
         if (!made->read_kinds(core, kind_of)) return nb::none();
@@ -190,6 +225,60 @@ nb::object planned_records(nb::handle object, nb::tuple ways, const std::tuple<I
 }
 
 }  // namespace
+
+// A record reads earlier ones only, so one way back through the relations finds the RESET records that something reads.
+SDIM_FIRST_CALL RecordSlots measured_slots(const GateList& gates, I64 records, const Relations& relations) {
+    RecordSlots out;
+    constexpr std::int32_t kReset = -3, kRead = -4;     // until they have their slots
+    std::size_t at = 0;
+    std::int64_t resets = 0;
+    std::vector<std::int32_t> of;
+    of.reserve(static_cast<std::size_t>(records));
+    for (std::size_t run = 0; run < gates.run_count; ++run) {
+        const std::size_t end = gates.runs[run].end, count = end - std::exchange(at, end);
+        const auto code = gates.runs[run].code;
+        if (code < 14 || code > 16) continue;
+        if (code == 16) resets += static_cast<I64>(count);
+        of.insert(of.end(), count, code == 16 ? kReset : 0);
+    }
+    if (!resets) return out;
+    if (static_cast<I64>(of.size()) != records) throw std::logic_error("the gates have another number of records");
+    const sum_texts::Term* const terms = relations.terms.data();
+    for (std::size_t i = relations.constants.size(); i-- > 0;) {
+        const I64 last = relations.ends[i + 1] - 1;
+        std::int32_t& lead = of[static_cast<std::size_t>(terms[last].row)];
+        if (lead == kReset) {
+            lead = RecordSlots::kLeftOut;
+            continue;
+        }
+        for (I64 t = relations.ends[i]; t < last; ++t) {
+            std::int32_t& read = of[static_cast<std::size_t>(terms[t].row)];
+            if (read == kReset) read = kRead;
+        }
+    }
+    out.columns = records - resets;
+    std::int32_t column = 0, slot = static_cast<std::int32_t>(out.columns);
+    for (std::int32_t& now : of) now = now == 0 ? column++ : now == kRead ? slot++ : now == kReset ? RecordSlots::kUnread : now;
+    out.count = slot;
+    out.of = std::move(of);
+    return out;
+}
+
+SDIM_FIRST_CALL Relations kept_relations(const Relations& relations, const RecordSlots& slots) {
+    Relations out;
+    const std::size_t n = relations.constants.size();
+    out.ends.reserve(n + 1);
+    out.constants.reserve(n);
+    out.terms.reserve(relations.terms.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto from = relations.terms.begin() + relations.ends[i], to = relations.terms.begin() + relations.ends[i + 1];
+        if (slots.of[static_cast<std::size_t>((to - 1)->row)] == RecordSlots::kLeftOut) continue;
+        out.terms.insert(out.terms.end(), from, to);
+        out.ends.push_back(static_cast<I64>(out.terms.size()));
+        out.constants.push_back(relations.constants[i]);
+    }
+    return out;
+}
 
 void bind_core_records(nb::module_& m) {
     nb::class_<PlannedRecords>(m, "_PlannedRecords")
@@ -200,9 +289,13 @@ void bind_core_records(nb::module_& m) {
         .def_prop_ro("expected", &PlannedRecords::expected)
         .def_prop_ro("frame", &PlannedRecords::frame)
         .def_prop_ro("rows", &PlannedRecords::rows)
+        .def_prop_ro("reset_columns", &PlannedRecords::reset_columns)
+        .def_prop_ro("columns", &PlannedRecords::columns)
+        .def_prop_ro("slots", &PlannedRecords::slots)
         .def("relations", &PlannedRecords::relations)
         .def("go_on", &PlannedRecords::go_on, nb::arg("found").none());
-    m.def("planned_records", &planned_records, nb::arg("core"), nb::arg("ways"), nb::arg("limits"), nb::arg("kind_of"));
+    m.def("planned_records", &planned_records, nb::arg("core"), nb::arg("ways"), nb::arg("limits"), nb::arg("kind_of"),
+          nb::arg("reset_columns") = true, nb::arg("known").none() = nb::none());
 }
 
 }  // namespace sdim_native

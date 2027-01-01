@@ -160,10 +160,30 @@ Guess guess_terms(const CircuitCore& core, std::int64_t most) {
     return {terms <= static_cast<double>(most), late};
 }
 
-// text_row(core, limits, isa, draw, wide): the row of the first shot of sdim._measurement_records as uint8, or int64 if `wide`, for a
+// Takes the values of the RESET records out of the records of a shot.
+void leave_out_resets(const CircuitCore& core, std::vector<std::uint32_t>& values) {
+    CoreRuns runs;
+    if (!list_runs(core, CoreList::gates, kMostRuns, runs, true)) throw std::logic_error("a shot has unknown gates");
+    std::size_t from = 0, to = 0;
+    RunWalk walk(runs);
+    while (const CoreRun* const run = walk.next()) {
+        const auto count = static_cast<std::size_t>(run->count);
+        if (run->gate == kMeasureReset) {
+            for (std::size_t i = 0; i < count; ++i, from += 2) values[to++] = values.at(from);
+        } else if (run->gate == kCoreM || run->gate == kCoreMX) {
+            for (std::size_t i = 0; i < count; ++i) values[to++] = values.at(from++);
+        } else if (run->gate == kCoreReset) {
+            from += count;
+        }
+    }
+    if (from != values.size()) throw std::logic_error("a shot has another number of records");
+    values.resize(to);
+}
+
+// text_row(core, limits, isa, draw, free, wide, resets): the row of the first shot of sdim._measurement_records as uint8, or int64 if `wide`, for a
 // circuit on qubits without noise, once it is sure that the circuit has a plan. `draw` gives the seed. None for any other circuit, with
-// nothing drawn, or with a seed drawn if `free`, which says that a draw leaves no trace.
-nb::object text_row(nb::handle object, const RowLimits& limits, const char* isa_text, nb::handle draw, bool free, bool wide) {
+// nothing drawn, or with a seed drawn if `free`, which says that a draw leaves no trace. Without `resets` it has no column for a RESET.
+nb::object text_row(nb::handle object, const RowLimits& limits, const char* isa_text, nb::handle draw, bool free, bool wide, bool resets) {
     const std::shared_ptr<const CircuitCore> core = core_of(object);
     Isa isa;
     if (!isa_from_name(isa_text, isa) || !isa_supported(isa)) throw nb::value_error("this CPU or build has no kernels for this isa");
@@ -190,7 +210,10 @@ nb::object text_row(nb::handle object, const RowLimits& limits, const char* isa_
     });
     if (!done) return nb::none();
     SymbolDraws draws(2, nb::cast<std::uint64_t>(draw()), 0);
-    without_gil([&] { done = counted_records(*core, isa, sure ? std::numeric_limits<std::int64_t>::max() : most, &draws, values); });
+    without_gil([&] {
+        done = counted_records(*core, isa, sure ? std::numeric_limits<std::int64_t>::max() : most, &draws, values);
+        if (done && !resets) leave_out_resets(*core, values);
+    });
     if (!done) {
         if (sure) throw std::logic_error("a shot has no records");
         return nb::none();
@@ -315,7 +338,8 @@ bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, Co
 }
 
 void bind_text_shot(nb::module_& m) {
-    m.def("text_row", &text_row, nb::arg("core"), nb::arg("limits"), nb::arg("isa"), nb::arg("draw"), nb::arg("free"), nb::arg("wide"));
+    m.def("text_row", &text_row, nb::arg("core"), nb::arg("limits"), nb::arg("isa"), nb::arg("draw"), nb::arg("free"), nb::arg("wide"),
+          nb::arg("resets") = true);
     m.def("text_bytes", &text_bytes, nb::arg("core"), nb::arg("seed"));
 }
 

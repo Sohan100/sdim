@@ -184,7 +184,7 @@ def _keeps_shot_arrays(unread) -> bool:
     return True
 
 
-def first_row(program, dtype, bit_packed: bool):
+def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True):
     """
     The array of `Program.sample_measurements(1)` for the first call of a program without noise on qubits whose one circuit has only been
     read from a text, or None for any other call, with nothing drawn. The row and the draws are those of `few_records` of
@@ -211,7 +211,8 @@ def first_row(program, dtype, bit_packed: bool):
     records, forms = _measurement_records, _form_shots
     limits = (_frame_forward._LONG, forms.MOST_WORK, *forms._MOST_TERMS, records._MOST_REACHED, records._FEWEST_QUDITS, records._PROBED,
               records._PROBED_PER)
-    row = _backend._native().text_row(core, limits, _backend.native_isa(), _frame_forward._draw_seed, lacks_random(), wide)
+    row = _backend._native().text_row(core, limits, _backend.native_isa(), _frame_forward._draw_seed, lacks_random(), wide,
+                                     reset_columns)
     if row is None:
         return None
     state.update(_pending_reference=PendingShot(core, program._reference_seed()), _reference_records=None, _measurement_results=None,

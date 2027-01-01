@@ -38,9 +38,9 @@ constexpr int64_t kFirstShots = 64;
     X(_TABLE_CALLS) X(_TABLE_SHOTS) X(__dict__) X(_lock) X(acquire) X(release) X(_calls) X(_chain) X(_default_isa) X(_draw_seed) \
     X(_fallback_threads) X(_native) X(_native_module) X(_own_shots) X(_pending_reference) X(_record_plan) X(_reference_seed) \
     X(_reference_records) X(_measurement_results) X(_lazy_tableau) X(_stabilizer_tableau) X(_sample_dtype) X(apply_gate) X(circuits) \
-    X(closed) X(dimension) X(expect) X(exposed) X(few) X(folded) X(from_table) X(initial) X(initial_tableau) X(itemsize) X(kept_core) \
-    X(native) X(native_isa) X(nodes) X(noise) X(noisy) X(num_qudits) X(operations) X(params) X(pending) X(piece) X(plan) X(results) \
-    X(rows) X(same_noise) X(seed) X(slots) X(tableau) X(tables) X(unread) X(version)
+    X(closed) X(columns) X(dimension) X(expect) X(exposed) X(few) X(folded) X(from_table) X(initial) X(initial_tableau) X(itemsize) X(kept_core) \
+    X(native) X(native_isa) X(nodes) X(noise) X(noisy) X(num_qudits) X(operations) X(params) X(pending) X(piece) X(plan) X(records) X(reset_columns) X(results) \
+    X(rows) X(same_noise) X(seed) X(tableau) X(tables) X(unread) X(version)
 
 struct Names {
 #define X(name) PyObject* name = PyUnicode_InternFromString(#name);
@@ -141,7 +141,8 @@ public:
         if (!has_usual_shots(program, state)) return nb::none();
         const nb::object plan = item(kept, 1), noise = attr(plan, N.noise);
         const bool packed = truth(bit_packed);
-        if (attr(plan, N.slots).is_none() != truth(reset_columns)) return nb::none();
+        // Another layout of the columns has another plan, but for a circuit without a RESET.
+        if (!attr(plan, N.reset_columns).is(reset_columns) && !equal(attr(plan, N.columns), attr(plan, N.records))) return nb::none();
         if (!made && (!attr(pending, N.plan).is(noise) || !attr(pending, N.initial).is_none() || !truth(attr(pending, N.results))
                       || !truth(attr(pending, N.tableau)))) {
             return nb::none();
