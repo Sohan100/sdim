@@ -624,9 +624,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             state["edge_obs"] = state.pop("_batch_obs").copy()
         fixed = state.get("_fixed_edges")
         if fixed is not None:
-            # copy.copy passes this state straight to the other decoder.
-            # Its public arrays must not give out our private snapshots.
-            state.update(edge_u=fixed[0].copy(), edge_v=fixed[1].copy(), edge_weight=fixed[2].copy(), dimension=fixed[3])
+            # A new graph reads the caller's current weights. The fixed
+            # weights belong to the running graph, including its retries.
+            # Keep its private endpoint arrays out of the public state.
+            state.update(edge_u=fixed[0].copy(), edge_v=fixed[1].copy(), dimension=fixed[3])
         if type(self) is CompiledMatchingDecoder and "_coef_u" in state and not self._batch:
             # Once a lift has read caller-owned arrays it uses its own
             # residues. Preserve the original spelling unless the caller

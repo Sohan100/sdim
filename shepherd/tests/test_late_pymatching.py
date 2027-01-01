@@ -679,3 +679,33 @@ import pymatching
 assert isinstance(d._matching, pymatching.Matching)
 assert d._matching.num_detectors == 0
 """)
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_a_copy_builds_its_graph_with_the_edited_weights(public):
+    _run(f"public = {public!r}\n" + """
+import copy
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
+
+if public:
+    import pymatching
+for q in (3, 6, 2147483646, 2147483647):
+    for replace in (False, True):
+        d = CompiledMatchingDecoder(
+            dimension=q, num_detectors=2, num_observables=2,
+            edge_u=np.array([0, 0, 1]), edge_v=np.array([-1, 1, -1]),
+            edge_cu=np.ones(3, dtype=np.int64), edge_cv=np.array([0, q - 1, 0]),
+            edge_obs=np.array([[1, 0], [0, 0], [0, 1]]), edge_weight=np.array([1., 2., 8.]))
+        shot = np.array([[1, 0]], dtype=np.int64)
+        assert d.decode_shots(shot).tolist() == [[1, 0]]
+        if replace:
+            d.edge_weight = np.array([8., 2., 1.])
+        else:
+            d.edge_weight[:] = [8., 2., 1.]
+        for other in (copy.copy(d), copy.deepcopy(d), pickle.loads(pickle.dumps(d))):
+            assert not np.shares_memory(d.edge_weight, other.edge_weight)
+            assert other.decode_shots(shot).tolist() == [[0, 1]]
+        assert d.decode_shots(shot).tolist() == [[1, 0]]
+        d._forget_graphs()
+        assert d.decode_shots(shot).tolist() == [[1, 0]]
+""")
