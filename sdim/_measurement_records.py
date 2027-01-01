@@ -884,7 +884,7 @@ def wants_object(native, store, n: int, q: int) -> bool:
     """
     Whether the plan of an open store comes from its object. Else it comes from the store itself, which spares the object. A circuit
     that was made gate by gate has a row for each gate, and reading all of them twice takes up to a third of the plan's time. Small
-    circuits at q = 2 have an object, since their first rows are the fastest with one, see sdim._object_shot.
+    circuits at q = 2 whose gates come in layers have an object, since their first rows are the fastest with one, see sdim._object_shot.
     """
     kept = store.kept_core
     if store.folded or kept is not None and kept[2] is not None and kept[:2] == (store.version, len(store.rows)) and not store.pending:
@@ -895,7 +895,7 @@ def wants_object(native, store, n: int, q: int) -> bool:
     if counts is None or counts[0] > _SMALL[1]:
         return False
     noisy = bool(store.pending) or native.store_has_gate(store, _NOISE_BYTES) is not False
-    return counts[0] <= _SMALL[noisy] and (noisy or not _has_forms(False, counts, n))
+    return counts[0] <= _SMALL[noisy] and (noisy or not _has_forms(False, counts, n)) and native.store_fits_shot(store, n)
 
 
 def _made_plan(n: int, q: int, made, kinds, tables):
@@ -1072,6 +1072,7 @@ def _keep(program, key: tuple, plan: RecordPlan, copy_of, same: tuple | None) ->
 
 def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True, locked: bool = False) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since. `locked` is that of `held_core`."""
+    searched = program.__dict__.pop("_record_search", None)     # only for this call, also if the circuit has changed
     if is_refused(program, circuits, n, q):
         return None
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
@@ -1110,7 +1111,6 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         if frame.is_long(circuits):
             return None
         # A circuit that is compared with a copy has something that the object leaves out.
-        searched = program.__dict__.pop("_record_search", None)
         found = (_core_plan(circuits[0], n, q, reset_columns, same, locked, searched) if kept is None or kept[0][0] != "copy"
                  else None)
         if found is not None:

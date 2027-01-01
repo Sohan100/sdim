@@ -96,6 +96,7 @@ CALLS = {
     "store_arrays": lambda s, c: (s,),
     "store_close_loop": lambda s, c: (s,),
     "store_cut": lambda s, c: (s, 0, 0),
+    "store_fits_shot": lambda s, c: (s, 2),
     "store_has_gate": lambda s, c: (s, bytes(64)),
     "store_instructions": lambda s, c: (s, CircuitInstruction, 0, 0),
     "store_length": lambda s, c: (s,),

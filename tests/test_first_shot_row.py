@@ -556,9 +556,9 @@ def test_texts_without_noise(q, tmp_path):
 
 @pytest.mark.parametrize("reset_columns", [True, False])
 @pytest.mark.parametrize("noisy", [True, False])
-@pytest.mark.parametrize("size", [1000, 1100, 1500, 1600, 2400, 2600])
+@pytest.mark.parametrize("size", [200, 1000, 1100, 1600, 2400, 2600])
 def test_dense_circuits_around_the_limits(size, noisy, reset_columns):
-    """Which circuits made gate by gate get an object and a plan in the first call at q = 2, with the rows of a call with a plan."""
+    """Random gates have a run for nearly each operation, so above 256 runs these circuits get a plan at once and no object."""
     def make():
         rng, circuit = random.Random(size), Circuit(6, 2)
         for k in range(size - 6):
@@ -576,8 +576,8 @@ def test_dense_circuits_around_the_limits(size, noisy, reset_columns):
     same(*both_ways(make, 5, _reset_columns=reset_columns))
     program = Program(make())
     program.sample_measurements(1, _reset_columns=reset_columns)
-    assert (operations_of(program.circuits[0]).kept_core is not None) is (size <= (2500 if noisy else 1536))
-    assert "_record_plan" in program.__dict__
+    assert (operations_of(program.circuits[0]).kept_core is not None) is (size == 200)
+    assert ("_record_plan" in program.__dict__) is (size > 200 or reset_columns)     # a shot leaves it to the next call
 
 
 @pytest.mark.parametrize("q", [2, 3])
@@ -632,8 +632,7 @@ def test_noisy_circuits_with_an_object_take_their_row_first(rounds):
     """The lower limit for texts is not for a second program on a circuit that has an object."""
     circuit = chain_code(2, 8, rounds)
     assert 1536 < native_counts(circuit) <= 2500
-    Program(circuit).sample_measurements(1)
-    assert operations_of(circuit).kept_core is not None
+    assert held_core(circuit) is not None       # as a simulation makes it
     searches, own = [], _measurement_records._search
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_measurement_records, "_search", lambda *args: searches.append(len(args) > 6 and args[6]) or own(*args))
@@ -645,8 +644,8 @@ def native_counts(circuit) -> int:
     return _backend._native().store_counts(operations_of(circuit))[0]
 
 
-def fresh_surface_code(d: int, rounds: int) -> Circuit:
-    """A rotated surface code on qubits with new ancillas in each round and a noise gate at each place where an error can happen."""
+def fresh_surface_code(d: int, rounds: int, noisy: bool = True) -> Circuit:
+    """A rotated surface code on qubits with new ancillas in each round and, if `noisy`, a noise gate wherever an error can happen."""
     faces = [(r, c, (r + c) % 2) for r in range(d + 1) for c in range(d + 1)
              if 0 < r < d and 0 < c < d or r in (0, d) and 0 < c < d and (r + c) % 2 == 1 or c in (0, d) and 0 < r < d and (r + c) % 2 == 0]
     assert len(faces) == d * d - 1
@@ -658,7 +657,7 @@ def fresh_surface_code(d: int, rounds: int) -> Circuit:
             for place in places:
                 if late:
                     circuit.add_gate(name, *place)
-                else:
+                elif noisy:
                     for qubit in place:
                         circuit.add_gate("N1", qubit, prob=.001, noise_channel="d")
     data = [(qubit,) for qubit in range(d * d)]
@@ -667,7 +666,7 @@ def fresh_surface_code(d: int, rounds: int) -> Circuit:
     for k in range(rounds):
         ancillas = range(d * d + k * len(faces), d * d + (k + 1) * len(faces))
         layer("RESET", *((ancilla,) for ancilla in ancillas))
-        for place in data:
+        for place in data if noisy else ():
             circuit.add_gate("N1", *place, prob=.001, noise_channel="d")
         circuit.add_gate("TICK")
         turned = [(ancilla,) for ancilla, face in zip(ancillas, faces) if face[2]]
@@ -700,3 +699,125 @@ def test_a_surface_code_with_new_ancillas_keeps_its_shot(monkeypatch):
     del used[:]
     same(*both_ways(make, 5, _reset_columns=False))
     assert used == ["shot"]
+
+
+@pytest.mark.parametrize("noisy, most", [(True, 2500), (False, 1536)])
+def test_limits_of_codes_with_an_object(noisy, most, monkeypatch):
+    """A code made gate by gate in layers has its first row from a shot up to a number of operations, and a plan at once above it."""
+    used = ways(monkeypatch)
+    for size in most, most + 1:
+        circuit = fresh_surface_code(5, 5, noisy)
+        for k in range(size - native_counts(circuit)):
+            circuit.add_gate("TICK")
+        assert native_counts(circuit) == size
+        del used[:]
+        Program(circuit).sample_measurements(1, _reset_columns=False)
+        assert used == ["shot"] * (size == most)
+        assert (operations_of(circuit).kept_core is not None) is (size == most)
+
+
+@pytest.mark.parametrize("reset_columns", [True, False])
+@pytest.mark.parametrize("rounds", [5, 20, 38, 39, 49, 50, 51, 61, 63])
+def test_codes_ordered_by_check_have_a_plan_at_once(rounds, reset_columns, monkeypatch):
+    """A tableau shot gives up on circuits with a run for each gate. Such a code gets no object for it then and isn't searched twice."""
+    used, searches, own = ways(monkeypatch), [], _measurement_records._search
+    monkeypatch.setattr(_measurement_records, "_search", lambda *args: searches.append(1) or own(*args))
+    make = partial(chain_code, 2, 8, rounds)
+    small = rounds == 5         # at most 256 operations, which always take the shot
+    circuit = make()
+    Program(circuit).sample_measurements(1, _reset_columns=reset_columns)
+    assert (operations_of(circuit).kept_core is not None) is small
+    assert used == (["search" if reset_columns else "shot"] if small else []) and len(searches) == (small and reset_columns)
+    same(*both_ways(make, 207, _reset_columns=reset_columns))
+
+
+def test_no_shot_is_refused_for_its_runs():
+    """What `store_fits_shot` says about the rows of a store is what `shot_row` finds in the object of the same circuit."""
+    native, seen = _backend._native(), set()
+    names = ["H", "X", "M", "RESET", "CNOT", "N1", "DETECTOR", "TICK"]
+    for seed in range(150):
+        rng = random.Random(seed)
+        circuit, longest = Circuit(40, 2), rng.choice([1, 2, 4, 8, 16])
+        circuit.add_gate("M", 0)
+        records, several = 1, rng.random() < .5
+        for _ in range(1200 // longest):
+            name = rng.choice(names if seed % 2 else [x for x in names if x != "CNOT"])      # a shot takes only pairs with a check
+            for qubit in rng.sample(range(0, 40, 2), rng.randint(1, longest)):
+                if name == "N1":
+                    circuit.add_gate(name, qubit, prob=rng.choice([.01, .02]) if several else .01, noise_channel="d")
+                elif name == "CNOT":
+                    circuit.add_gate(name, qubit, qubit + 1)
+                elif name == "DETECTOR":
+                    circuit.add_gate("DETECTOR", expr=f"rec[-{rng.randint(1, records)}]")
+                elif name == "TICK":
+                    circuit.add_gate(name)
+                else:
+                    circuit.add_gate(name, qubit)
+                    records += name == "M"
+        store = operations_of(circuit)
+        fits, counts = native.store_fits_shot(store, 40), native.store_counts(store)
+        core = held_core(circuit)[0]
+        runs = gate_runs(circuit)
+        assert fits is (runs <= max(256, counts[0] // 3))
+        row = native.shot_row(core, _measurement_records.ways_of(2), _backend.native_isa(), lambda: 5, True) if counts[0] <= 2500 else None
+        assert fits or row is None
+        seen.add((fits, row is not None))
+    assert seen == {(True, True), (True, False), (False, False)}
+
+
+def gate_runs(circuit) -> int:
+    """The runs of equal gates in a circuit, without TICK and Paulis. A Pauli ends a run."""
+    runs, last = 0, None
+    for op in circuit.operations:
+        if op.gate_name == "TICK":
+            continue
+        kind = None if op.gate_name == "X" else (op.gate_name, None if op.gate_name == "DETECTOR" else str(op.params))
+        runs += kind is not None and kind != last
+        last = kind
+    return runs
+
+
+@pytest.mark.parametrize("noisy", [True, False])
+@pytest.mark.parametrize("text", [True, False])
+@pytest.mark.parametrize("n", [1023, 1024, 40000])
+def test_wide_circuits_with_noise_take_no_shot(n, text, noisy, monkeypatch):
+    """The tableau of a shot grows with the square of the qubits, and the search for the relations doesn't."""
+    def make():
+        if text:
+            return from_stim(("X_ERROR(0.1) 0\n" if noisy else "") + f"R 0\nX {n - 1}\nM 0 {n - 1}\n")
+        circuit = Circuit(n, 2)
+        if noisy:
+            circuit.add_gate("N1", 0, prob=.1, noise_channel="f")
+        circuit.add_gate("RESET", 0)
+        circuit.add_gate("X", n - 1)
+        circuit.add_gate("M", [0, n - 1])
+        return circuit
+    used = ways(monkeypatch)
+    row = Program(make()).sample_measurements(1, dtype=np.int64, _reset_columns=False)
+    assert row.tolist() == [[0, 1]]
+    assert ("shot" in used) is (noisy and n < 1024)
+    left = []
+    for planned in False, True:         # without the reference, whose tableau is large here
+        program = Program(make())
+        if planned:
+            program.__dict__["_first_row"] = True
+        seeded(3)
+        left.append([program.sample_measurements(shots, _reset_columns=False) for shots in (1, 1, 70)] + [random.random(), np.random.random()])
+    same(*left)
+
+
+@pytest.mark.parametrize("change", ["copy", "deepcopy", "instructions"])
+def test_a_search_goes_when_its_circuit_has_changed(change):
+    """A first call at a large q keeps its search for the next call, and a call after an edit drops it."""
+    program = Program(with_object(partial(chain_code, 131, 8, 110))())
+    program.sample_measurements(1)
+    assert "_record_search" in program.__dict__
+    other = copy.deepcopy(program) if change == "deepcopy" else copy.copy(program) if change == "copy" else None
+    if other is None:
+        operations = program.circuits[0].operations
+        operations.append(operations[0])
+    else:
+        program.circuits[0].add_gate("X", 0)
+    fresh = Program(program.circuits[0].copy())
+    assert program.sample_measurements(3).shape == fresh.sample_measurements(3).shape
+    assert "_record_search" not in program.__dict__

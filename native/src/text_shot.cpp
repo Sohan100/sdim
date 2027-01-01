@@ -134,7 +134,7 @@ bool has_plan(const CircuitCore& core, const RowLimits& limits, RecordFrame* fra
     return !tangled_gates(n, 2, frame->gate_list(), frame->gate_factors().data(), core.totals().records, reached, 1, last);
 }
 
-constexpr std::int64_t kWide = 1024;      // qubits from which a shot in vain costs too much
+constexpr std::int64_t kWide = 1024;      // qubits from which a shot in vain, or one with noise, costs too much
 
 // What the runs of a text say about the terms of its records. A random record needs an H or an M_X of its own before it.
 struct Guess {
@@ -240,6 +240,38 @@ nb::object text_row(nb::handle object, const RowLimits& limits, const char* isa_
 // Up to this many operations a shot on qubits takes less time than the search for the relations, on any circuit and on one of `has_checks`.
 constexpr std::int64_t kAnyShot = 1 << 8, kCheckShot = 2500;
 
+// The most runs of a circuit that takes the shot. One with random gates, or a code whose gates are ordered by check, has nearly as many
+// runs as operations.
+constexpr std::int64_t most_runs(std::int64_t operations) { return std::max(kAnyShot, operations / 3); }
+
+// store_fits_shot(store, n): whether shot_row may take a circuit on n qubits that was made gate by gate, by the runs of its rows. The caller
+// has looked at its size. False for a loop. The runs are those of CoreList::frames, or a few more where equal noise has params of its own.
+bool store_fits_shot(nb::handle store, std::int64_t n) {
+    check_store(store);
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    if (n >= kWide) return false;
+    std::int64_t operations = 0, runs = 0, param = 0;
+    std::int32_t gate = kNoGate;       // of the run that the next row may go on with
+    for (std::int64_t row = 0; row < view.count; ++row) {
+        const StoreRow& at = view.rows[row];
+        if (at.gate == kLoopGate) return false;
+        const std::int64_t count = at.end - view.start(row);
+        operations += count;
+        if (count == 0 || at.gate == 0 || at.gate == kCoreTick || at.gate == kCoreOutput || at.gate == kCoreDecision) continue;
+        if (at.gate >= 1 && at.gate <= 4) {      // a Pauli moves no error
+            gate = kNoGate;
+            continue;
+        }
+        const bool sum = at.gate == kCoreDetector || at.gate == kCoreObservable;
+        if (at.gate == gate && (sum || at.param == param)) continue;
+        gate = at.gate;
+        param = at.param;
+        ++runs;
+    }
+    return runs <= most_runs(operations);
+}
+
 // Whether the gates on two qubits join a check with a qubit of a code, but for one in eight. A check has a record after at most six of
 // these gates, and the other qubit has more than six or 1.5 times as many between its records. The rows of the tableau stay short then,
 // and in a circuit with random gates many pairs are not like that.
@@ -279,7 +311,8 @@ nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_te
     out.core = core_of(object);
     const CircuitCore& core = *out.core;
     const std::int64_t operations = core.totals().operations;
-    if (core.in_loop() || core.dimension() != 2 || operations > kCheckShot) return nb::none();
+    // The tableau of a wide circuit takes more time and memory than the search, 48 MiB for 40,000 qubits.
+    if (core.in_loop() || core.dimension() != 2 || operations > kCheckShot || core.qudits() >= kWide) return nb::none();
     Isa isa;
     if (!isa_from_name(isa_text, isa) || !isa_supported(isa)) throw nb::value_error("this CPU or build has no kernels for this isa");
     for (const CoreKind& kind : core.kinds()) {
@@ -290,8 +323,8 @@ nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_te
         const RateFound found = uniform_rate(two ? '2' : kind.channel, kind.p, 2, rate);
         if (found != RateFound::none && found != RateFound::some) return nb::none();
     }
-    CoreRuns runs;      // so that the detectors and observables are sums. A circuit with random gates has nearly as many runs as gates.
-    if (!list_runs(core, CoreList::frames, std::max(kAnyShot, operations / 3), runs, true)) return nb::none();
+    CoreRuns runs;      // so that the detectors and observables are sums
+    if (!list_runs(core, CoreList::frames, most_runs(operations), runs, true)) return nb::none();
     if (operations > kAnyShot && !has_checks(core, runs)) return nb::none();
     std::uint64_t start, gamma;
     stream_key_of(nb::cast<std::uint64_t>(draw()), start, gamma);
@@ -446,6 +479,7 @@ bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, Co
 }
 
 void bind_text_shot(nb::module_& m) {
+    m.def("store_fits_shot", &store_fits_shot, nb::arg("store"), nb::arg("n"));
     m.def("shot_row", &shot_row, nb::arg("core"), nb::arg("ways"), nb::arg("isa"), nb::arg("draw"), nb::arg("wide"));
     m.def("text_row", &text_row, nb::arg("core"), nb::arg("limits"), nb::arg("isa"), nb::arg("draw"), nb::arg("free"), nb::arg("wide"),
           nb::arg("resets") = true);
