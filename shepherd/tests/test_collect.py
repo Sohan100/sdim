@@ -93,9 +93,21 @@ def test_strong_id_is_stable_and_sensitive():
     assert len(ids) == 5
 
 
-def test_composite_dimension_is_rejected():
-    with pytest.raises(ValueError, match=r"prime .*; got q = 4$"):
-        Task(Circuit(2, 4), "none")
+@pytest.mark.parametrize("q", [4, 65535, 46337**2, 2**31 - 2])
+def test_composite_dimension_is_rejected(q):
+    with pytest.raises(ValueError, match=rf"prime .*; got q = {q}$"):
+        Task(Circuit(2, q), "none")
+
+
+def test_task_dimensions_with_and_without_the_circuit_test(monkeypatch):
+    import shepherd.task as task
+
+    for q in (2, 3, 65537, 2**31 - 1):
+        assert Task(Circuit(2, q), "none").dimension == q
+    monkeypatch.setattr(task, "_dimension_prime", None)
+    assert Task(Circuit(2, 65537), "none").dimension == 65537
+    with pytest.raises(ValueError, match="prime"):
+        Task(Circuit(2, 65535), "none")
 
 
 @pytest.mark.parametrize("postselection", [[1.7], (0, 2.0), "12", ["1"], [True], np.array([False, True]),

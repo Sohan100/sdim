@@ -34,6 +34,7 @@ import numpy as np
 
 from sdim import Circuit
 from sdim import circuit as _circuit_module
+from sdim import gatedata as _gatedata
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
 from sdim.gatedata import (MAGIC_ONLY_CLIFFORD_GATE_IDS, MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATE_IDS,
                            NON_CLIFFORD_GATES, GateData)
@@ -51,7 +52,14 @@ _LINE_READING = 2
 LOOP_CORRECTIONS = ("r2b", "optimal")
 
 
+_dimension_prime = getattr(_gatedata, "_is_prime_dimension", None)
+
+
 def _is_prime(n: int) -> bool:
+    # Use the same cached test as the circuit for ordinary dimensions. Keep the old check for older sdim,
+    # other number types and integers outside the range of the native simulator.
+    if type(n) is int and 2 <= n < 2**31 and _dimension_prime is not None:
+        return _dimension_prime(n)
     if n < 2:
         return False
     i = 2

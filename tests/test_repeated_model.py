@@ -308,6 +308,47 @@ def test_flat_text_is_written_out_at_once():
     assert len(model.mechanisms) == 1
 
 
+@pytest.mark.parametrize("merge", [False, True])
+def test_folded_rounds_snapshot_shared_probabilities(merge):
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    body = _unit()
+    params = operations_of(body)[1].params
+    circuit = body * 256
+    assert dem._held_core(circuit) is not None
+    params["prob"] = 0.25
+    old = DetectorErrorModel.from_circuit(circuit, merge=merge)
+    assert _keeps_loops(old)
+    params["prob"] = 0.125
+    new = DetectorErrorModel.from_circuit(circuit, merge=merge)
+    assert [m.probability for m in old.mechanisms] == [0.5] * 256
+    assert [m.probability for m in new.mechanisms] == [0.25] * 256
+    # Reading an individual round can expose a dictionary independent of the original body.
+    operations_of(circuit)[1 + 4 * 103].params["prob"] = 0.0625
+    edited = DetectorErrorModel.from_circuit(circuit, merge=merge)
+    with patch.object(dem, "_repeated_model", return_value=None):
+        flat = DetectorErrorModel.from_circuit(circuit, merge=merge)
+    _same_mechanisms(edited, flat)
+
+
+def test_a_change_during_the_snapshot_retries_on_the_live_rows(monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    body = _unit()
+    params = operations_of(body)[1].params
+    circuit = body * 256
+    build = dem._core_of_store
+
+    def change(*args):
+        made = build(*args)
+        params["prob"] = 0.25
+        return made
+
+    monkeypatch.setattr(dem, "_core_of_store", change)
+    model = DetectorErrorModel.from_circuit(circuit)
+    assert [m.probability for m in model.mechanisms] == [0.5] * 256
+
+
 def test_an_edit_after_the_call_does_not_change_the_lines():
     circuit, flat = _looped()
     model = DetectorErrorModel.from_circuit(circuit)
