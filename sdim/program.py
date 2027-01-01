@@ -5569,6 +5569,15 @@ def _under_program(program, work, *args):
 _NUMPY = vars(np)      # has "random" once numpy.random is loaded
 
 
+def _under_loaded(program, work, *args):
+    """_under_program for a call that can need sdim._circuit_core. That is loaded without the locks, before anything is drawn."""
+    try:
+        return _under_program(program, work, *args)
+    except _circuit_object.NotLoaded:
+        _circuit_object.circuit_core()
+        return _under_program(program, work, *args)
+
+
 def _load_for(program, call: str) -> None:
     """Loads the modules that the first call of a kind needs, so that nothing loads for the first time under a lock."""
     kind = type(program.__dict__.get("initial_tableau"))
@@ -6674,8 +6683,8 @@ class Program:
                 records = _record_fills(self)
             if (call := "tableau" if method == "tableau" else "records", type(self.__dict__.get("initial_tableau"))) not in _READY:
                 _load_for(self, call)
-            rows = _under_program(self, self._draw_measurements, shots, chunk_size, dtype, bit_packed, method,
-                                  reference, _reset_columns, records)
+            rows = _under_loaded(self, self._draw_measurements, shots, chunk_size, dtype, bit_packed, method,
+                                 reference, _reset_columns, records)
             if rows is _object_shot.LOAD:
                 rows = _object_shot.with_random(self, _under_program, self, self._draw_measurements, shots, chunk_size, dtype,
                                                 bit_packed, method, reference, _reset_columns, records)
@@ -6692,12 +6701,10 @@ class Program:
                 or _chain() is not None or _own_shots(self)):
             return None
         if _unread_store(self.circuits) is not None:
-            return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
-        try:
-            return _under_program(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
-        except _circuit_object.NotLoaded:
-            _circuit_object.circuit_core()
-            return None
+            row = _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
+        else:
+            row = _under_loaded(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
+        return _under_program(self, _object_shot.planned_row, self, *row, dtype, bit_packed, reset_columns) if type(row) is tuple else row
 
     def _draw_measurements(self, shots, chunk_size, dtype, bit_packed, method, reference, _reset_columns, records):
         if reference != "tableau":
@@ -7145,7 +7152,7 @@ class Program:
                 return self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
                                            reference=reference, reset_columns=bool(_reset_columns))
             _load_for(self, "records")
-            sampler = _under_program(self, make)
+            sampler = _under_loaded(self, make)
             return sampler.chunks(sampler.chunk_size)
         except ObservablePartsError:
             pass
@@ -7319,7 +7326,7 @@ class Program:
         ways = []
         if shots < _BEYOND_INT64:
             if not detectors:
-                ways.append(lambda: self._event_records(shots, bit_packed, reset_columns))
+                ways.append(lambda: self._event_records(shots, bit_packed, reset_columns, True))
             elif (events := _frame_forward(self)) is not None:
                 if forward:
                     ways.append(lambda: events.frame_sampler(self, shots, True, bit_packed))
@@ -7450,13 +7457,13 @@ class Program:
         """The seed of the reference shot that a call of an event sampler leaves."""
         return random.getrandbits(64)
 
-    def _event_records(self, shots: int, bit_packed: bool = False, reset_columns: bool = True):
+    def _event_records(self, shots: int, bit_packed: bool = False, reset_columns: bool = True, locked: bool = False):
         """
         The (source, compute, widths) of sample_measurements on an event sampler, or None if none is on or none takes the
         program. Then nothing has been drawn.
         """
         if (records := _record_fills(self)) is not None:
-            made = records.record_sampler(self, shots, bit_packed, reset_columns)
+            made = records.record_sampler(self, shots, bit_packed, reset_columns, locked)
             if made is not None:
                 return made
             n, q = self._tableau_size()

@@ -10,7 +10,7 @@ from functools import partial
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _frame_forward, _object_shot
+from sdim import Circuit, Program, _backend, _frame_forward, _object_shot, read_circuit, write_circuit
 from sdim.pauli_channel import canonical_pauli_probs
 from sdim.stim_io import from_stim
 
@@ -58,8 +58,27 @@ def chain_code(q: int, checks: int, rounds: int, fresh: bool = False) -> Circuit
     return circuit
 
 
+def gauge_code(q: int, checks: int, rounds: int) -> Circuit:
+    """Checks of two kinds in turn that don't commute, so that they are random in every round."""
+    circuit = Circuit(2 * checks, q)
+    for r in range(rounds):
+        for a in range(checks):
+            circuit.add_gate("RESET", checks + a)
+            circuit.add_gate("N1", a, prob=0.02, noise_channel="d")
+            if r % 2:
+                circuit.add_gate("H", a)
+        for a in range(checks):
+            circuit.add_gate("CNOT", a, checks + a)
+            circuit.add_gate("CNOT_INV", (a + 1) % checks, checks + a)
+        for a in range(checks):
+            circuit.add_gate("M", checks + a)
+            if r % 2:
+                circuit.add_gate("H_INV", a)
+    return circuit
+
+
 def ways(monkeypatch) -> list:
-    """Notes for each later `shot_row` whether it gave a row."""
+    """Notes for each later `shot_row` whether it gave a row, or "seed" if it stopped."""
     native, found = _backend._native(), []
 
     class Seen:
@@ -69,7 +88,7 @@ def ways(monkeypatch) -> list:
         @staticmethod
         def shot_row(*args):
             row = native.shot_row(*args)
-            found.append(row is not None)
+            found.append("seed" if type(row) is int else row is not None)
             return row
 
     seen = Seen()
@@ -159,6 +178,55 @@ def test_codes_take_one_shot_and_long_dense_circuits_a_plan(q, monkeypatch):
         del used[:]
         same(*both_ways(make, 3, _reset_columns=False))
         assert used == asked
+
+
+@pytest.mark.parametrize("reset_columns", [True, False])
+@pytest.mark.parametrize("q", [2, 3, LARGE])
+def test_a_shot_with_many_random_outcomes_stops(q, reset_columns, monkeypatch):
+    """The plan then gives the row for the same draw, and the whole shot does if there is no plan."""
+    from sdim import _measurement_records as records
+
+    used, make = ways(monkeypatch), partial(gauge_code, q, 20, 8)
+    for options in [{}, {"dtype": "auto"}, {"dtype": np.uint32}] + [{"bit_packed": True}] * (q == 2):
+        same(*both_ways(make, 4, _reset_columns=reset_columns, **options))
+    assert used == ["seed"] * len(used) and used
+    del used[:]
+    monkeypatch.setattr(records, "_kept_plan", lambda *args, **kwargs: None)
+    seeded(4)
+    program = Program(make())
+    row = program.sample_measurements(1, _reset_columns=reset_columns)
+    after, left = (random.random(), np.random.random()), str(program.measurement_results)
+    monkeypatch.undo()
+    assert used == ["seed", True]
+    program = Program(make())
+    program.__dict__["_first_row"] = True
+    seeded(4)
+    same((row, after, left), (program.sample_measurements(1, _reset_columns=reset_columns), (random.random(), np.random.random()),
+                              str(program.measurement_results)))
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("text", [True, False])
+def test_a_change_after_a_shot_has_stopped(q, text, monkeypatch, tmp_path):
+    """The row is that of the circuit from before, as if the change came after the call."""
+    def make():
+        if not text:
+            return gauge_code(q, 20, 8)
+        write_circuit(gauge_code(q, 20, 8), str(tmp_path / "c.chp"))
+        return read_circuit(str(tmp_path / "c.chp"))
+
+    seeded(4)
+    wanted = Program(make()).sample_measurements(1), random.random(), np.random.random()
+    circuit, own = make(), _object_shot.planned_row
+    program = Program(circuit)
+
+    def change(*args):
+        circuit.add_gate("M", 0)
+        return own(*args)
+    monkeypatch.setattr(_object_shot, "planned_row", change)
+    seeded(4)
+    same((program.sample_measurements(1), random.random(), np.random.random()), wanted)
+    assert program.sample_measurements(1).shape[1] == wanted[0].shape[1] + 1
 
 
 def test_noise_with_a_table_takes_a_plan(monkeypatch):
@@ -287,7 +355,10 @@ def test_how_new_pages_are_written(q, dtype, around, monkeypatch):
     assert seen == [True, around and not shifted]
 
 
-def test_nothing_loads_under_a_lock():
+@pytest.mark.parametrize("call", ["sample_measurements(1", "sample_measurements(64", "sample_measurements(6000",
+                                  "iter_measurements(64, chunk_size=10"])
+@pytest.mark.parametrize("reset_columns", [True, False])
+def test_nothing_loads_under_a_lock(call, reset_columns):
     """A detector that isn't a sum needs sdim._circuit_core, which a first call in a new process loads before it takes the locks."""
     code = """
 import builtins, sys
@@ -305,9 +376,12 @@ def load(name, *args, **kwargs):
         held.append(name)
     return made
 builtins.__import__ = load
-assert p.sample_measurements(1).shape == (1, 2)
+made = p.CALL, _reset_columns=LAYOUT)
+builtins.__import__ = own
+rows = made if hasattr(made, "shape") else next(made)
+assert rows.shape[1] == 2 and "sdim._circuit_core" in sys.modules
 assert not held, held
-"""
+""".replace("CALL", call).replace("LAYOUT", str(reset_columns))
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 

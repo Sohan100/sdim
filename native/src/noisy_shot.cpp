@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 
 namespace sdim_native {
 
@@ -186,7 +187,7 @@ class Errors final : public OutcomeSource {
 public:
     Errors(const CircuitCore& core, const std::vector<CoreRun>& runs, Draws& draws, CoreRecords& out, U32 q)
         : kinds_(core.kinds()), runs_(runs), draws_(draws), out_(out), r_{q},
-          f_(static_cast<std::size_t>(2 * core.qudits())), rates_(kinds_.size()) {
+          f_(static_cast<std::size_t>(2 * core.qudits())), had_(static_cast<std::size_t>(core.qudits())), rates_(kinds_.size()) {
         shifts_.reserve(static_cast<std::size_t>(core.totals().records));
         out_.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         for (std::size_t k = 0; k < kinds_.size(); ++k) {
@@ -196,6 +197,10 @@ public:
 
     U32 outcome(I64 record) override {
         go(record);
+        if constexpr (std::is_same_v<Draws, CounterDraws>) {
+            if (before_) draws_.count_again();
+            had_[static_cast<std::size_t>(last_)] = 1;
+        }
         out_.deterministic.at(static_cast<std::size_t>(record)) = 0;
         return r_.add(static_cast<T>(draws_.outcome(r_.q)), r_.minus(static_cast<T>(shifts_.back())));
     }
@@ -255,7 +260,12 @@ private:
                     const I64 size = run.gate == kMeasureReset ? 2 * n : n;
                     while (k_ < size) {
                         if (shifts_.size() == wanted && last >= 0) return;
-                        T* const a = f + 2 * std::size_t(w[run.gate == kMeasureReset ? k_ >> 1 : k_]);
+                        last_ = w[run.gate == kMeasureReset ? k_ >> 1 : k_];
+                        if constexpr (std::is_same_v<Draws, CounterDraws>) {
+                            before_ = had_[static_cast<std::size_t>(last_)];
+                            if (run.gate != kCoreReset) had_[static_cast<std::size_t>(last_)] = 1;
+                        }
+                        T* const a = f + 2 * std::size_t(last_);
                         shifts_.push_back(a[run.gate == kCoreMX]);
                         if (run.gate == kCoreReset || (run.gate == kMeasureReset && (k_ & 1))) a[0] = a[1] = 0;
                         ++k_;
@@ -290,10 +300,13 @@ private:
     CoreRecords& out_;
     const R r_;
     std::vector<T> f_;                  // x and z of each qudit
+    std::vector<U8> had_;               // whether a qudit had a measurement or a random outcome
     std::vector<typename Draws::Rate> rates_;
     std::vector<T> shifts_;             // of the records so far
     std::size_t run_ = 0;               // where it stands, a run and a record in it
     I64 k_ = 0;
+    I32 last_ = 0;                      // the qudit of the last record, and had_ before it
+    bool before_ = false;
     I64 gates_ = 0;                     // noise gates before it
     SignalWatch watch_;
     bool any_ = false;                  // whether there was an error, since without one no gate changes a zero

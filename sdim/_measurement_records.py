@@ -564,8 +564,9 @@ class RecordShots:
         plan.fill(self.key, first, out, packed, stream)
 
 
-def _seed_key() -> tuple:
-    seed = frame._draw_seed()
+def _seed_key(seed: int | None = None) -> tuple:
+    """The key of the stream of a seed, or of the next draw."""
+    seed = frame._draw_seed() if seed is None else seed
     native = _backend._native()
     key = native.seed_stream_key(seed) if native is not None else None
     if key is None:
@@ -624,7 +625,7 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     The array of `Program.sample_measurements` for a few shots, or None for a call that `record_sampler` or the sampler
     with a reference shot has to answer. It gives what `record_sampler` gives and leaves the program and both generators in
     the same state, with less work before the first shot. With `more` there are more shots, up to `sdim.program._MORE_SHOTS`,
-    and it gives None if threads would pay or the output is large.
+    and it gives None if threads would pay or the output is large. NotLoaded of sdim._circuit_object goes to the caller.
     """
     state = program.__dict__
     if type(state.get("initial_tableau")) not in (PendingIdentity, PendingWeyl):
@@ -642,7 +643,7 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
-    plan = _kept_plan(program, circuits, n, q, None, reset_columns)
+    plan = _kept_plan(program, circuits, n, q, None, reset_columns, True)
     if plan is None:
         return None
     width = plan.packed_width if bit_packed else plan.columns
@@ -659,12 +660,13 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     return out
 
 
-def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = True):
+def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = True, locked: bool = False):
     """
     The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
     left to another sampler. Nothing has been drawn then, and nothing about the program has changed.
 
-    A call takes one draw of 64 bits from NumPy's global generator and one from `random`.
+    A call takes one draw of 64 bits from NumPy's global generator and one from `random`. `locked` is that of `held_core`, for a
+    caller that gives its locks back and calls again.
     """
     n, q = program._tableau_size()
     circuits = program.circuits
@@ -676,7 +678,7 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
         if type(initial) is WeylTableau and frame._is_default(initial):
             initial = None
     initial = None if type(initial) in (PendingIdentity, PendingWeyl) else copy.deepcopy(initial)
-    plan = _kept_plan(program, circuits, n, q, initial, reset_columns)
+    plan = _kept_plan(program, circuits, n, q, initial, reset_columns, locked)
     if plan is None:
         return None
     plan.expect(shots)
@@ -804,13 +806,13 @@ def _tables_of(store, objects: list) -> list | None:
     return tables if all([id(value) in known for value in store.params if type(value) is dict]) else None
 
 
-def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None):
+def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None, locked: bool = False):
     """
     (key, plan) for an open circuit, with the plan of `_first_plan` made from its object (sdim._circuit_core), and the key that
     `_is_core` takes. `known` is a kept (key, plan, ..) for the same circuit with the other columns, which spares the search. A
     text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the place of the plan if
     the relations are over the limit. None for a circuit that the way through the arrays has to take. That is also so for one
-    without noise that forms may serve.
+    without noise that forms may serve. `locked` is that of `held_core`.
     """
     native = _backend._native()
     store = operations_of(circuit)
@@ -825,7 +827,7 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None):
         if (q == 2 and not store.pending and native.store_has_gate(store, _NOISE_BYTES) is False
                 and _has_forms(False, native.store_counts(store), n)):
             return None         # without making an object
-        held = held_core(circuit)
+        held = held_core(circuit, locked)
     else:
         held = unread[1]
     if held is None or held[0].num_qudits != n or held[0].dimension != q:
@@ -923,8 +925,8 @@ def _keep(program, key: tuple, plan: RecordPlan, copy_of, same: tuple | None) ->
         program.__dict__["_record_plan"] = (key, plan) if copy_of is None else (key, plan, copy_of)
 
 
-def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True) -> RecordPlan | None:
-    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True, locked: bool = False) -> RecordPlan | None:
+    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since. `locked` is that of `held_core`."""
     if is_refused(program, circuits, n, q):
         return None
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
@@ -963,7 +965,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         if frame.is_long(circuits):
             return None
         # A circuit that is compared with a copy has something that the object leaves out.
-        found = _core_plan(circuits[0], n, q, reset_columns, same) if kept is None or kept[0][0] != "copy" else None
+        found = _core_plan(circuits[0], n, q, reset_columns, same, locked) if kept is None or kept[0][0] != "copy" else None
         if found is not None:
             key, plan = found
             if plan is not STOPPED:

@@ -237,16 +237,20 @@ nb::object text_row(nb::handle object, const RowLimits& limits, const char* isa_
     return one_row(values, wide);
 }
 
-// Up to this many operations a shot takes less time than a plan on any circuit, and up to the second number on those of
-// `has_checks`, as long as their loops are written out. A plan reads the rounds of a loop once, so there the limit is the third.
-// On dense circuits at q = 3 with 4,000 operations the shot took up to 1.7 times as long as the plan.
-constexpr std::int64_t kAnyShot = 1 << 11, kCheckShot = 1 << 15, kLoopShot = 1 << 13;
+// Up to this many operations a shot takes less time than a plan on any circuit. On dense circuits with 500 operations it took up to 1.4
+// times as long at q = 3. Up to the second number it takes those of `has_checks`, as long as their loops are written out. A plan reads the
+// rounds of a loop once, so there the limit is the third.
+constexpr std::int64_t kAnyShot = 1 << 8, kCheckShot = 1 << 15, kLoopShot = 1 << 13;
+// A random outcome costs the shot a pass over the tableau. In a memory experiment a qudit has one at its first measurement at most. Codes
+// that measure checks which don't commute have them in all rounds, and a whole shot took up to 16 times as long as a plan. So the shot ends
+// at this many random outcomes on qudits that have been measured before, and the plan gives the row for the same seed.
+constexpr std::int64_t kMostAgain = 16;
 // A wide circuit costs the shot a row of the tableau for each qudit.
 constexpr std::int64_t kWidestShot = 1 << 11;
 
 // Whether the gates on two qudits join a check with a qudit of a code, but for one in eight. A check has a record after at most six of
-// these gates, and the other qudit has more of them between its records. The rows of the tableau stay short then, and in a circuit
-// with random gates at most about half of them are like that.
+// these gates, and the other qudit has more than six or 1.5 times as many between its records. The rows of the tableau stay short then,
+// and in a circuit with random gates many pairs are not like that.
 bool has_checks(const CircuitCore& core, const CoreRuns& runs) {
     constexpr std::int32_t kMostOfCheck = 6;
     std::vector<std::int32_t> part(static_cast<std::size_t>(core.qudits())), gates(part.size(), 0), pairs;   // from one record of a qudit to the next
@@ -268,7 +272,8 @@ bool has_checks(const CircuitCore& core, const CoreRuns& runs) {
     }
     std::size_t others = 0;
     for (std::size_t k = 0; k < pairs.size(); k += 2) {
-        others += (gates[static_cast<std::size_t>(pairs[k])] <= kMostOfCheck) == (gates[static_cast<std::size_t>(pairs[k + 1])] <= kMostOfCheck);
+        const auto [few, many] = std::minmax(gates[static_cast<std::size_t>(pairs[k])], gates[static_cast<std::size_t>(pairs[k + 1])]);
+        others += few > kMostOfCheck || (many <= kMostOfCheck && 2 * many < 3 * few);
     }
     return 16 * others <= pairs.size();
 }
@@ -295,7 +300,8 @@ bool worth_shot(const CircuitCore& core) {
 // shot_row(core, ways, isa, draw, wide, resets): the first row of a call as uint8 or int64 (`wide`), at a prime q with or without noise,
 // from one shot on the circuit and not from a plan. It is the row of docs/design/measurement-records.md, "The first row". `ways` are
 // (_plain_rate, _slow_count, *_digits(q), MAX_BLOCK_WORK) of sdim._frame_forward and `draw` gives the seed. None, with nothing drawn,
-// where a plan takes less time or the shot doesn't know the circuit.
+// where a plan takes less time or the shot doesn't know the circuit. The seed alone where that shows in the middle of the shot. With a
+// seed in the place of `draw` it gives the row for that seed in any case.
 nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_text, nb::handle draw, bool wide, bool resets) {
     CoreRecords out;
     out.core = core_of(object);
@@ -303,22 +309,30 @@ nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_te
     Isa isa;
     if (!isa_from_name(isa_text, isa) || !isa_supported(isa)) throw nb::value_error("this CPU or build has no kernels for this isa");
     if (!wide && core.dimension() > 256) throw nb::value_error("a byte doesn't hold the values");
-    if (core.in_loop() || !worth_shot(core)) return nb::none();
+    const bool sure = PyLong_Check(draw.ptr());
+    if (core.in_loop() || (!sure && !worth_shot(core))) return nb::none();
+    const nb::object drawn = sure ? nb::borrow(draw) : draw();
     std::uint64_t start, gamma;
-    stream_key_of(nb::cast<std::uint64_t>(draw()), start, gamma);
+    stream_key_of(nb::cast<std::uint64_t>(drawn), start, gamma);
     const auto words = nb::cast<std::int64_t>(ways[3]);
     std::vector<CoreRecords::Error> errors;
     CoreRuns runs;
     bool done = core_events(core, runs, ways[0], ways[1], nb::cast<std::int64_t>(ways[2]), words, nb::cast<std::int64_t>(ways[4]), start,
-                            gamma, errors);
+                            gamma, errors), stopped = false;
     if (done) {
         CounterDraws draws(std::move(errors), start, gamma, words);
+        if (!sure && core.totals().operations > kAnyShot) draws.stop_after(kMostAgain);
         without_gil([&] {
-            done = noisy_records(isa, draws, out, &runs);
-            if (done && !resets) leave_out_resets(core, out.values);
+            try {
+                done = noisy_records(isa, draws, out, &runs);
+            } catch (const CounterDraws::TooRandom&) {
+                stopped = true;
+            }
+            if (done && !stopped && !resets) leave_out_resets(core, out.values);
         });
     }
     if (!done) throw std::logic_error("a shot has no records");
+    if (stopped) return drawn;
     return one_row(out.values, wide);
 }
 

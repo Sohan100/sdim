@@ -227,8 +227,10 @@ There are two ways to $\delta$, and they give the same row.
 
 The first call for one shot makes no plan. It runs one shot of the circuit with noise in C++ (`shot_row` in `native/src/text_shot.cpp`), which takes the fills and the noise events from the same places of the stream as the sampler, so the row is the same. The next call makes the plan, and it takes as long as a first call did before. The shot costs a pass over the tableau for each random outcome, so a large dense circuit gets a plan at once. These circuits take the shot.
 
-- All with at most 2,048 operations.
-- Those with at most 32,768 operations, or 8,192 if they have loops, in which at least 7 of 8 two-qudit gates join a qudit with many gates and one with at most 6 of these gates between its records. The checks of a code are such qudits.
+- All with at most 256 operations.
+- Those with at most 32,768 operations, or 8,192 if they have loops, in which at least 7 of 8 two-qudit gates join a check and a qudit of a code. A check has at most 6 of these gates between its records, and the other qudit has more than 6 or 1.5 times as many.
+
+In a memory experiment a qudit has a random outcome at its first measurement at most. Codes that measure checks which do not commute, such as subsystem codes, have random outcomes in every round, and there a whole shot took up to 16 times as long as the plan. So a shot of the second kind ends at the 17th random outcome on a qudit that was measured before, and a plan gives the row for the same seed. On such codes the call then takes 1.1 to 1.3 times as long as with the plan alone.
 
 Circuits with more than 2,048 qudits, with a table of probabilities at a noise gate or with a detector that is not a sum get a plan as well.
 
