@@ -1459,6 +1459,12 @@ int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect
     const int64_t q = tables.q;
     int64_t left = 0;
     for (int64_t s = 0; s < shots; ++s) {
+        if (ptr[s] == ptr[s + 1]) {
+            // No event. The row of `out` stays as it is, like one without a cluster.
+            large.data()[s] = false;
+            if (later) later[s] = false;
+            continue;
+        }
         grower.begin();
         for (int64_t k = ptr[s]; k < ptr[s + 1]; ++k) {
             int64_t v = defect_val.data()[k];

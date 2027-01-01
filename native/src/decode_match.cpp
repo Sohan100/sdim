@@ -555,6 +555,8 @@ class MatchRows {
         work.left.clear();
         work.packed.clear();
         const bool reduce = T != nullptr && T->skipping();
+        // Most rows have no event and predict zero.
+        std::fill_n(predicted, static_cast<std::size_t>(rows.shots) * observables_, int64_t{0});
         for (int64_t s = 0; s < rows.shots; ++s, predicted += observables_) {
             work.events.clear();
             rows.read(s, [&](const auto* row, bool boolean) {
@@ -562,10 +564,7 @@ class MatchRows {
                     if (matchable_[t] != 0) work.events.push_back(static_cast<int32_t>(t));
                 });
             });
-            if (work.events.empty()) {
-                std::fill_n(predicted, observables_, int64_t{0});
-                continue;
-            }
+            if (work.events.empty()) continue;
             uint64_t mask = 0;
             int64_t weight = 0;
             // Keep the complete list for ask(), even if a retained part has a tie.
