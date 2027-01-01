@@ -113,7 +113,7 @@ class Runner:
 
 def _job(steps, **kw):
     spec = cells.CIRCUITS["quick-rot-d3"]["spec"]
-    return {"spec": spec, "mode": "warm", "repeats": 3, "seed": 1, "threads": 1, "max_gb": 1.0,
+    return {"spec": spec, "mode": "warm", "repeats": 3, "one_shot_calls": 3, "seed": 1, "threads": 1, "max_gb": 1.0,
             "repo": str(GRID.parents[1]), "cells": steps, **kw}
 
 
@@ -501,6 +501,8 @@ def test_compile_and_first_sample_run_for_the_circuit_and_the_model(name):
                                         _job(job, mode=mode, repeats=1), timeout=300)
             assert [r["status"] for r in records] == ["ok"] * len(job), records
             assert [r["shots"] for r in records] == [batch for _, batch, _ in job]
+            if name == "xtim" and mode == "warm":
+                assert [r["calls"] for r in records if r["shots"] == 1] == [3, 3]
 
 
 def test_rows_stim_cannot_draw_are_drawn_once_and_kept(tmp_path, monkeypatch):
