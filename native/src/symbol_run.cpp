@@ -2219,6 +2219,15 @@ nb::object in_capsule(std::unique_ptr<KeptShot> kept) {
     return made;
 }
 
+void keep(const SymbolForms& out, I64 q, KeptShots& kept) {
+    kept.q = static_cast<U32>(q);
+    kept.constant.assign(out.constant.begin(), out.constant.end());
+    kept.start.assign(out.start.begin(), out.start.end());
+    kept.symbol.assign(out.symbol.begin(), out.symbol.end());
+    if (q > 2) kept.coef.assign(out.coef.begin(), out.coef.end());
+    for (const auto s : out.random) kept.symbols += s >= 0;
+}
+
 // The forms of a circuit's records in a capsule for symbol_kept_shot, or None for a circuit that
 // symbol_values_of_store does not take and for records with more terms than most_terms.
 nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, I64 most_terms,
@@ -2240,12 +2249,7 @@ nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const 
         SymbolForms out;
         I64 where = 0;
         if (run_circuit(circuit, out, where, isa) != SymbolError::none) return;
-        kept->q = static_cast<U32>(q);
-        kept->constant.assign(out.constant.begin(), out.constant.end());
-        kept->start.assign(out.start.begin(), out.start.end());
-        kept->symbol.assign(out.symbol.begin(), out.symbol.end());
-        if (q > 2) kept->coef.assign(out.coef.begin(), out.coef.end());
-        for (const auto s : out.random) kept->symbols += s >= 0;
+        keep(out, q, *kept);
         good = true;
     });
     return good ? in_capsule(std::move(kept)) : nb::none();
@@ -2355,8 +2359,9 @@ nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, c
 }  // namespace
 
 // The constants of the forms of a run with values. False for a circuit that the other ways have to take.
-static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws& draws, OutcomeSource* source, SymbolForms& out,
-                        U32 part = 0) {
+// Without draws the forms of all records, in a run of every round, or false if they have more than `most_terms` terms.
+static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws* draws, OutcomeSource* source, SymbolForms& out,
+                        U32 part = 0, I64 most_terms = std::numeric_limits<I64>::max()) {
     const I64 q = part ? I64{part} : core.dimension();
     CoreRuns listed;
     std::vector<I64> ends;
@@ -2365,10 +2370,10 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
     I64 end = 0;
     for (const CoreRun& run : listed.runs) ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
     SymbolCircuit circuit{core.qudits(), q, RowList(ends.data(), nullptr), {}, {}, nullptr, nullptr,
-                          static_cast<I64>(listed.runs.size()), resets, std::numeric_limits<I64>::max()};
+                          static_cast<I64>(listed.runs.size()), resets, most_terms};
     circuit.runs = listed.runs.data();
     circuit.kinds = core.kinds().data();
-    circuit.draws = &draws;
+    circuit.draws = draws;
     circuit.source = source;
     circuit.weyl = part != 0;
     circuit.handles_signals = true;
@@ -2376,7 +2381,7 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
     // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
     const I64 least = q == 2 ? 0 : 6;
     for (const RepeatedRows::Stretch& s : repeated.stretches())
-        if (s.end - s.first >= least * s.period) circuit.repeated = &repeated;
+        if (draws && s.end - s.first >= least * s.period) circuit.repeated = &repeated;
     I64 where = 0;
     bool good = false;
     unless_interrupted([&] { good = run_circuit(circuit, out, where, isa) == SymbolError::none; });
@@ -2389,7 +2394,7 @@ bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot
     bool done = false;
     run_shot(q, seed, shot, [&](SymbolDraws& draws) {
         out = SymbolForms{};
-        done = core_values(core, resets, isa, draws, nullptr, out);
+        done = core_values(core, resets, isa, &draws, nullptr, out);
     });
     if (!done) return false;
     bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
@@ -2425,10 +2430,23 @@ bool store_records(const StoreView& store, I64 n, I64 q, Isa isa, U64 seed, int 
 bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part) {
     SymbolDraws unread(part ? part : static_cast<U32>(core.dimension()), 0, 0);
     SymbolForms out;
-    if (!core_values(core, true, isa, unread, &source, out, part)) return false;
+    if (!core_values(core, true, isa, &unread, &source, out, part)) return false;
     records = std::move(out.constant);
     left_out = out.left_out;
     return true;
+}
+
+nb::object core_kept_shots(const CircuitCore& core, Isa isa, I64 most_terms) {
+    most_terms = std::min<I64>(most_terms, std::numeric_limits<U32>::max());
+    auto kept = std::make_unique<KeptShots>();
+    bool good = false;
+    unless_interrupted([&] {
+        nb::gil_scoped_release release;
+        SymbolForms out;
+        good = core_values(core, true, isa, nullptr, nullptr, out, 0, most_terms);
+        if (good) keep(out, core.dimension(), *kept);
+    });
+    return good ? in_capsule(std::move(kept)) : nb::none();
 }
 
 void bind_symbol_run(nb::module_& m) {

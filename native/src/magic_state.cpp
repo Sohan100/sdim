@@ -1840,31 +1840,31 @@ public:
         return spent;
     }
 
-    // The shots of `blocks` whole blocks, on this thread: (the first nd outputs, the others, the time in ns). Word j of
-    // the state of block c is output 4 c + j of the SplitMix64 from `base` with the step `gamma`, as in
+    // `shots` shots from number `first` of the first block on, on this thread: (the first nd outputs, the others, the time in
+    // ns). Word j of the state of block c is output 4 c + j of the SplitMix64 from `base` with the step `gamma`, as in
     // sdim.dem._block_states. The values have `item` bytes, 1, 4 (both unsigned) or 8 (int64).
-    nb::object whole(uint64_t base, uint64_t gamma, int64_t blocks, const sdim_faults::FaultWalk* walk, int64_t nd, int item,
-                     size_t cache) {
+    nb::object whole(uint64_t base, uint64_t gamma, int64_t first, int64_t shots, const sdim_faults::FaultWalk* walk, int64_t nd,
+                     int item, size_t cache) {
         const auto O = static_cast<int64_t>(program_.outputs.size());
-        if (blocks < 1 || blocks > 64 || nd < 1 || nd >= O || (item != 1 && item != 4 && item != 8) ||
+        if (first < 0 || first >= kShots || shots < 1 || shots > 64 * kShots - first || nd < 1 || nd >= O || (item != 1 && item != 4 && item != 8) ||
             (walk && (walk->dimension() != static_cast<int64_t>(program_.q) || walk->num_rows() != program_.num_rows())))
             throw nb::value_error("MagicStateEngine.whole: the arguments do not fit");
-        if (item == 1) return whole_of<uint8_t>(base, gamma, blocks, walk, nd, cache);
-        if (item == 4) return whole_of<uint32_t>(base, gamma, blocks, walk, nd, cache);
-        return whole_of<int64_t>(base, gamma, blocks, walk, nd, cache);
+        if (item == 1) return whole_of<uint8_t>(base, gamma, first, shots, walk, nd, cache);
+        if (item == 4) return whole_of<uint32_t>(base, gamma, first, shots, walk, nd, cache);
+        return whole_of<int64_t>(base, gamma, first, shots, walk, nd, cache);
     }
     template <typename T>
-    nb::object whole_of(uint64_t base, uint64_t gamma, int64_t blocks, const sdim_faults::FaultWalk* walk, int64_t nd,
-                        size_t cache) {
+    nb::object whole_of(uint64_t base, uint64_t gamma, int64_t first, int64_t count, const sdim_faults::FaultWalk* walk,
+                        int64_t nd, size_t cache) {
         const int64_t began = clock_ns();       // of this thread, as in `rows`
         std::array<uint64_t, 4 * 64> states;
-        for (int64_t k = 0; k < 4 * blocks; k++) {
+        for (int64_t k = 0; k < 4 * ((first + count - 1) / kShots + 1); k++) {
             uint64_t z = base + static_cast<uint64_t>(k) * gamma;
             z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
             z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
             states[static_cast<size_t>(k)] = z ^ (z >> 31);
         }
-        const auto shots = static_cast<size_t>(blocks * kShots);
+        const auto shots = static_cast<size_t>(count);
         const size_t unit = program_.q == 2 ? 1 : 4;
         const size_t width[2] = {static_cast<size_t>(nd), program_.outputs.size() - static_cast<size_t>(nd)};
         nb::object made[2];
@@ -1884,7 +1884,7 @@ public:
         std::unique_ptr<WorkerBase> worker = idle();
         {
             nb::gil_scoped_release release;
-            run(worker, walk, {states.data(), nullptr, nullptr}, states.data(), 0, blocks * kShots, data, width, unit, cache, false);
+            run(worker, walk, {states.data(), nullptr, nullptr}, states.data(), first, first + count, data, width, unit, cache, false);
             if (buffer)
                 for (int k = 0; k < 2; k++) {
                     const size_t n = shots * width[k];
@@ -1989,8 +1989,8 @@ void sdim_state::register_magic_state(nb::module_& m) {
              "tight"_a, "more"_a.none() = nb::none(), "threads"_a = 1,
              "Writes shots first .. last - 1 of the blocks whose generators start from `after`: all outputs to `out`, or the "
              "first ones there and the others to `more`. Returns the time in ns that its threads worked, together.")
-        .def("whole", &StateEngine::whole, "base"_a, "gamma"_a, "blocks"_a, "walk"_a.none(), "detectors"_a, "item"_a, "cache"_a,
-             "The shots of up to 64 whole blocks, drawn on this thread: (the first outputs, the others, the time in ns).")
+        .def("whole", &StateEngine::whole, "base"_a, "gamma"_a, "first"_a, "shots"_a, "walk"_a.none(), "detectors"_a, "item"_a, "cache"_a,
+             "Shots of up to 64 blocks, drawn on this thread: (the first outputs, the others, the time in ns).")
         .def("trim", &StateEngine::trim, "numbers"_a, "Frees the memory of the workers that hold more than so many numbers.")
         .def("stop", &StateEngine::stop, "Ends every call of `rows` that runs on another thread, with a RuntimeError.")
         .def_prop_ro("steps", &StateEngine::steps, "The numbers that all rotations and MEASUREs of `rows` went over.")

@@ -82,6 +82,10 @@ left_tests=(
   'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[sparse-events-1]'
   'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[sparse-events-12]'
   tests/test_magic_small_calls.py::test_a_call_without_memory_leaves_the_stream
+  # ASan's allocator stops the process under the RLIMIT_AS that the test sets.
+  tests/test_io_review.py::test_cli_reports_a_batch_that_does_not_fit_in_memory
+  # It wants 20 signals to land in 30 s of calls, and under ASan the calls are too slow for that.
+  tests/test_workers.py::test_interrupted_calls_of_a_sampler_that_keeps_a_block
   # It bounds a wait by 5 s, and under ASan the calls are too slow for that.
   tests/test_workers.py::test_signals_faster_than_the_clock_do_not_hold_the_last_wait
 )

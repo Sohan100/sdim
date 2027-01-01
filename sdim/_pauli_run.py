@@ -386,7 +386,7 @@ class PauliRun:
         self._pack(*_operations(circuit), circuit)
 
     def _start(self, n, q, backend):
-        if not (2 <= q < 2 ** 31 and isprime(q)):
+        if not (q == 2 or 2 < q < 2 ** 31 and isprime(q)):
             raise ValueError(f"A Pauli string needs a prime dimension below 2**31 here, not {q}.")
         limit = MAX_QUBITS if q == 2 else MAX_QUDITS
         if n > limit:

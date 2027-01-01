@@ -4,13 +4,16 @@ A detector error model held as flat arrays, before anyone reads its list of mech
 `DetectorErrorModel.from_circuit` and the methods that make a model of lines put a `ModelStore` in the
 model's __dict__ in place of the list. `DetectorErrorModel.mechanisms` makes the list when it is first
 read, and from then on the list is the model. A store never changes, so its arrays are read-only.
+
+The store of a circuit with loops holds the walk that kept them (native/core-error-model.md) and writes its
+arrays when one of them is first read.
 """
 from __future__ import annotations
 
 import numpy as np
 
 from . import _backend
-from ._gc import _gc_paused
+from ._gc import while_paused
 
 
 # Fewer mechanisms than this are made without pausing the garbage collector, which costs more than it saves.
@@ -57,6 +60,39 @@ class ModelSources:
         return ModelSources(self.first, self.rows, self.names, pick_first, pick, share)
 
 
+class FoldedLines:
+    """
+    The arrays of a ModelStore that are not written out yet. `walk` is the walk of sdim._native over a circuit,
+    which never changes, and `objects` the labels of its params. Several stores can share one, and the arrays with it.
+    """
+
+    __slots__ = ("walk", "objects", "names", "merge", "made")
+
+    def __init__(self, walk, objects: list, names: list, merge: bool):
+        self.walk = walk
+        self.objects = objects
+        self.names = names
+        self.merge = merge
+        self.made = {}
+
+    def columns(self) -> tuple:
+        """
+        The arguments of ModelStore. Threads that ask at the same time get the same arrays, as in
+        `ModelStore.materialize`. An exception on the way leaves the walk here for the next call.
+        """
+        walk = self.walk        # read first: it is dropped only once the arrays are kept
+        made = self.made.get("columns")
+        if made is None:
+            out = walk.columns(self.objects, self.names, self.merge, -1, 0)
+            if out is None:
+                raise RuntimeError("the lines of this model could not be written out")
+            *arrays, source_first, source_rows, names = out[4]
+            _read_only(*arrays)
+            made = self.made.setdefault("columns", (*arrays, ModelSources(source_first, source_rows, names)))
+        self.walk = None
+        return made
+
+
 class ModelStore:
     """
     The mechanisms of a model.
@@ -64,20 +100,46 @@ class ModelStore:
     Mechanism i has probability[i] and the generators first[i] .. first[i + 1] - 1. Generator g has
     the entries offset[g] .. offset[g + 1] - 1 of target and coefficient, in the order of its dict.
     No mechanism has a table.
+
+    The first six have no value in a store of `folded` until one of them is read.
     """
 
-    __slots__ = ("probability", "first", "offset", "target", "coefficient", "sources", "made", "_ranges")
+    __slots__ = ("probability", "first", "offset", "target", "coefficient", "sources", "made", "_ranges", "lines")
 
     def __init__(self, probability, first, offset, target, coefficient, sources: ModelSources):
         _read_only(probability, first, offset, target, coefficient)
+        self._fill(probability, first, offset, target, coefficient, sources)
+        self.made = {}
+        self._ranges = None
+        self.lines = None
+
+    def _fill(self, probability, first, offset, target, coefficient, sources) -> None:
         self.probability = probability
         self.first = first
         self.offset = offset
         self.target = target
         self.coefficient = coefficient
         self.sources = sources
-        self.made = {}
-        self._ranges = None
+
+    @classmethod
+    def folded(cls, lines: FoldedLines) -> ModelStore:
+        """The store of `lines`, which are written out when an array is first read."""
+        store = cls.__new__(cls)
+        store.made = {}
+        store._ranges = None
+        store.lines = lines
+        return store
+
+    def __getattr__(self, name: str):
+        # Python asks here only for what has no value. Each array stays unset until it is right, so a reader that
+        # was stopped in the middle, or that meets another thread, comes here again and gets the same arrays.
+        if name not in _FOLDED_FIELDS:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        lines = self.lines
+        if lines is not None:
+            self._fill(*lines.columns())
+            self.lines = None
+        return object.__getattribute__(self, name)
 
     @classmethod
     def built(cls, probability, first, offset, target, coefficient, source_first, source_rows, names) -> ModelStore:
@@ -114,8 +176,7 @@ class ModelStore:
             if len(self.probability) < _FEW:
                 made = self._list(cls)
             else:
-                with _gc_paused():
-                    made = self._list(cls)
+                made = while_paused(self._list, cls)
             made = self.made.setdefault("list", made)
         # In one step: another thread can assign `mechanisms`, and its list stays.
         from . import _native
@@ -163,6 +224,9 @@ class ModelStore:
                 found = -1, 0, 0
             self._ranges = found
         return found
+
+
+_FOLDED_FIELDS = frozenset(("probability", "first", "offset", "target", "coefficient", "sources"))
 
 
 def _read_only(*arrays) -> None:

@@ -465,8 +465,7 @@ def sample_write(sampler, shots: int, *, det_out_file=None, det_out_format: str 
             obs = writers.add(obs_out_file, obs_out_format, q, num_observables=no)
             err = writers.add(err_out_file, err_out_format, q,
                               num_measurements=errors.count if errors is not None else 0)
-            done = 0
-            while done < shots:
+            for done in range(0, shots, block):
                 n = min(block, shots - done)
                 record = None
                 if replay is not None:
@@ -494,9 +493,9 @@ def sample_write(sampler, shots: int, *, det_out_file=None, det_out_format: str 
                     obs.write(observables)
                 if det is not None:
                     det.write(np.concatenate((detectors, observables), axis=1) if append_observables else detectors)
-                if err is not None:
-                    err.write(record)
-                done += n
+                if err is None:
+                    continue
+                err.write(record)
     finally:
         if replay is not None:
             replay.close()

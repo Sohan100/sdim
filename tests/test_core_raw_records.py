@@ -138,7 +138,7 @@ def test_a_reference_is_added_in_every_type(q):
 def test_a_reference_that_does_not_fit():
     add = _backend._native().add_reference
     rows, isa = np.zeros((2, 3), np.uint8), _backend.native_isa()
-    for args in ((rows, np.zeros(2, np.int64), 3, isa), (rows, np.full(3, 3), 3, isa), (rows, np.full(3, -1), 3, isa), (rows, np.zeros(3, np.int64), 257, isa),
+    for args in ((rows, np.zeros(2, np.int64), 3, isa), (rows, np.full(3, 3, np.int64), 3, isa), (rows, np.full(3, -1, np.int64), 3, isa), (rows, np.zeros(3, np.int64), 257, isa),
                  (rows, np.zeros(3, np.int64), 0, isa), (rows, np.zeros(3, np.int64), 3, "none"), (rows[0], np.zeros(3, np.int64), 3, isa)):
         with pytest.raises(ValueError, match="add_reference"):
             add(*args)

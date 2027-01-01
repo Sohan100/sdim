@@ -4,6 +4,7 @@ import inspect
 import linecache
 
 import sdim._backend
+import sdim._gc
 import sdim._locks
 
 _KERNELS = "_jit.py", "_lazy_jit.py"
@@ -17,9 +18,10 @@ def _last_blocks(source) -> set:
             for line in range(node.finalbody[0].lineno, node.finalbody[-1].end_lineno + 1)}
 
 
-# Where sdim gives back a lock of its own or takes the shared fields away. A signal handler runs after a call, so not between
-# the start of these blocks and what they do first. A trace function can raise there, and a later test then meets what is left.
-GIVING_BACK = _last_blocks(sdim._locks) | _last_blocks(sdim._backend.with_shared_fields)
+# Where sdim gives back a lock of its own, switches the collector on or takes the shared fields away. A signal handler runs
+# after a call, so not between the start of these blocks and what they do first. A trace function can raise there, and a
+# later test then meets what is left.
+GIVING_BACK = _last_blocks(sdim._locks) | _last_blocks(sdim._gc) | _last_blocks(sdim._backend.with_shared_fields)
 
 
 def keeps_a_lock(frame) -> bool:

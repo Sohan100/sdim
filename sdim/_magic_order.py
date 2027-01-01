@@ -76,7 +76,7 @@ def _kernel(rows: np.ndarray, q: int) -> np.ndarray:
 
 def _dot(a: np.ndarray, b: np.ndarray, q: int) -> np.ndarray:
     """a @ b over F_q, without overflow for q below 2**31."""
-    if q < 1 << 20:
+    if q < 1 << 20 and a.shape[1] < 1 << 23:
         return a @ b % q
     out = np.zeros((a.shape[0], b.shape[1]), dtype=np.int64)
     for k in range(a.shape[1]):

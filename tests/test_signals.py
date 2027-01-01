@@ -5,6 +5,7 @@ The handler runs at chosen Python lines of a call, so also inside the functions 
 calls back into, without depending on timing.
 """
 import ctypes
+import dis
 import enum
 import gc
 import linecache
@@ -46,6 +47,20 @@ def handler():
     signal.signal(SIGNAL, old)
 
 
+def _lets_go(frame):
+    """
+    Whether the frame is about to let a caught exception go, as at the line of `pass` in `except KeyError: pass`.  CPython
+    runs no signal handler there, and an exception raised there would leave the caught one in sys.exception() for good.
+    """
+    code = frame.f_code
+    if code not in _CODE:
+        _CODE[code] = code.co_code                  # made anew by each read
+    return dis.opname[_CODE[code][frame.f_lasti]] == "POP_EXCEPT"
+
+
+_CODE = {}
+
+
 def _at_line(call, k):
     """Runs call() with the signal at the k-th line it reaches. Returns (reached it, lines seen)."""
     seen, sent = [0], [False]
@@ -54,7 +69,7 @@ def _at_line(call, k):
         # Not at a `with` line. The event there also comes on the way out of the block, before the lock is given
         # back, where no signal handler runs.
         giving_back = (frame.f_code.co_filename, frame.f_lineno) in GIVING_BACK
-        if event == "call" or event == "line" and not giving_back and not linecache.getline(
+        if event == "call" or event == "line" and not giving_back and not _lets_go(frame) and not linecache.getline(
                 frame.f_code.co_filename, frame.f_lineno).lstrip().startswith("with "):
             seen[0] += 1
             if seen[0] == k:
@@ -74,7 +89,11 @@ def _at_line(call, k):
 
 
 def _lost(make, raised, points=250):
-    """The line numbers, of `points` spread over the call, at which the signal did not reach the caller."""
+    """
+    The line numbers, of `points` spread over the call, at which the signal did not reach the caller.  The lines that
+    _lets_go leaves out are not among them: 0, 4, 4 and 0 of 195, 2995, 3617 and 1921 in the four calls below on 3.11,
+    and 0, 0, 4 and 0 on 3.13.
+    """
     make()()                                        # what a process does once
     _, total = _at_line(make(), 0)
     lost = []
@@ -129,8 +148,55 @@ def _samples_first():
 def test_a_signal_at_any_line_reaches_the_caller(handler, make, raised):
     handler[0] = raised
     assert _lost(make, raised) == []
-    assert not sdim._gc._lock._is_owned()           # this thread would not notice, the next one would wait forever
+    assert gc.isenabled() and not sdim._gc._paused
     assert getattr(sdim._backend._FIELDS, "memo", None) is None
+    assert sys.exception() is None
+
+
+@pytest.mark.parametrize("raised", [Timeout, KeyboardInterrupt])
+def test_a_signal_while_grouping_frames_reaches_the_caller(handler, raised):
+    from sdim._magic_decisions import DecisionSampler
+
+    # Every frame is already known to have no model. Only the grouping of the rows runs.
+    sampler = object.__new__(DecisionSampler)
+    sampler._dimension = 3
+    sampler._axes = (np.array([[1, 1], [1, 0]], dtype=np.int64),)
+    sampler._unserved = {(0,): {(0,), (1,)}}
+    frames = np.array([[1, 2], [1, 0], [2, 2], [1, 2]], dtype=np.int64)
+    lost, found = sampler._look_up(frames)
+    assert lost.tolist() == [True] * len(frames) and found is None
+    handler[0] = raised
+    assert _lost(lambda: lambda: sampler._look_up(frames), raised, points=500) == []
+
+
+@pytest.mark.parametrize("raised", [Timeout, KeyboardInterrupt])
+def test_a_signal_while_grouping_inputs_reaches_the_caller(handler, raised):
+    from sdim._magic_branches import PartitionedSampler
+    from threading import RLock
+    from types import SimpleNamespace
+
+    class Grouped(Exception):
+        pass
+
+    def grouped(pattern):
+        raise Grouped
+
+    # Stop at the first group, before compiling or drawing any shots.
+    sampler = object.__new__(PartitionedSampler)
+    sampler._lock = RLock()
+    sampler._own = lambda: SimpleNamespace(num_inputs=2, dimension=3, driving_inputs=[0, 1], num_detectors=0,
+                                          num_observables=0)
+    sampler.sampler_for_pattern = grouped
+    inputs = np.array([[1, 2], [1, 0], [2, 2], [1, 2]], dtype=np.int64)
+
+    def run():
+        try:
+            sampler.sample(inputs)
+        except Grouped:
+            pass
+    handler[0] = raised
+    assert _lost(lambda: run, raised, points=500) == []
+    assert not sampler._lock._is_owned()
 
 
 def test_raised_by_signal_handler(handler):

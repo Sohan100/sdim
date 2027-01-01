@@ -119,6 +119,26 @@ def test_detect_refuses_what_has_no_error_model(q, body, code, tmp_path, capsys)
             assert main(args) == want and message in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("pair", [False, True])
+@pytest.mark.parametrize("random_initial", [False, True])
+def test_detect_repeated_measurements(q, pair, random_initial, tmp_path, capsys):
+    terms = "rec[-1] rec[-2]" if pair else "rec[-1]"
+    body = ("H 0\n" if random_initial else "") + f"M 0\nREPEAT 128 {{\nM 0\nDETECTOR {terms}\n}}\n"
+    path, out = tmp_path / "c.stim", tmp_path / "out"
+    path.write_text(body)
+    try:
+        DetectorErrorModel.from_circuit(from_stim(body, q))
+        want = 0
+    except ValueError:
+        want = 4
+    assert want == (0 if not random_initial or (pair and q == 2) else 4)
+    for shots in (0, 1):
+        assert main(["detect", "--in", str(path), "--dimension", str(q), "--shots", str(shots),
+                     "--out", str(out)]) == want
+        capsys.readouterr()
+
+
 def test_odd_dimension_text_and_dets(tmp_path):
     path = tmp_path / "c.stim"
     path.write_text("R 0 1\nX_ERROR(0.3) 0\nCX 0 1\nM 1\nDETECTOR rec[-1]\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n")

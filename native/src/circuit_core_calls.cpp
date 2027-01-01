@@ -3,13 +3,19 @@
 #include "core_engines.hpp"
 #include "core_errors.hpp"
 #include "circuit_store.hpp"
+#include "column_shot.hpp"
+#include "cpu.hpp"
 #include "flows.hpp"
 #include "time_reverse.hpp"
 #include "frame_small.hpp"
 #include "long_run.hpp"
+#include "held_array.hpp"
+#include "kept_shots.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
+#include "pauli_store.hpp"
 #include "regions.hpp"
+#include "utf8_of.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -20,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -44,11 +51,29 @@ struct Handle {
     std::shared_ptr<const CoreFrame> frame = nullptr;
     I64 shots = 0;
     bool full = false;
+    I64 ancilla_uses = 0;       // from_text: the operations on the last qudit, if that is an ancilla
+    // The loops of `core`, made by the first Pauli string or PauliRun at q = 2.
+    mutable std::shared_ptr<const core_parts::Parts> parts = nullptr;
+    // The calls of noiseless_records so far, the one before which sdim._symbol_run.keep_forms is asked for, 0 for none, and the capsule
+    // with the forms or the frame that it found.
+    mutable I64 noiseless = 0, forms_at = 4;
+    mutable nb::object forms;
+    mutable std::shared_ptr<std::vector<I64>> measured;     // CoreRecords::measured
+    mutable std::shared_ptr<const FlatOps> ops;             // what a shot on columns reads
+    // Of the last noiseless shot with symbols, once one ran: the operations of repeated rounds that it left out, and its random outcomes.
+    mutable I64 left_out = -1, random = 0;
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
+        parts.reset();
         shots = 0;
         full = false;
+        noiseless = 0;
+        forms_at = 4;
+        forms.reset();
+        measured.reset();
+        ops.reset();
+        left_out = -1;
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
         std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
         return *core;
@@ -133,15 +158,17 @@ void append_sum(Handle& self, bool logical, nb::sequence records, nb::sequence c
 }
 
 // A row that sdim._circuit_core has checked against the gate table. The words are ints of the shape.
-void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const char* channel, double p, I64 scalar, I64 inverse, I32 slot,
-                I32 head, bool own, std::string_view tag) {
+void append_row(Handle& self, I32 gate, int shape, nb::sequence values, nb::handle channel, double p, I64 scalar, I64 inverse, I32 slot,
+                I32 head, bool own, nb::handle tag) {
+    const auto channel_text = utf8_of(channel.ptr()), tag_text = utf8_of(tag.ptr());
+    if (!channel_text || !tag_text) throw nb::value_error("the text can't be written as UTF-8");
     if (gate < 0 || gate > kCoreDecision || shape < 0 || shape > static_cast<int>(CoreShape::qudits)) throw nb::value_error("no such gate");
     std::vector<I32> words;
     for (nb::handle v : values) words.push_back(nb::cast<I32>(v));
     CoreKind kind;
     kind.gate = gate;
     kind.shape = static_cast<CoreShape>(shape);
-    kind.channel = channel_of(channel);
+    kind.channel = channel_of(channel_text->data());
     kind.p = p;
     if (gate == kCoreMul) {
         const auto q = static_cast<U64>(self.core->dimension());
@@ -159,7 +186,7 @@ void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const ch
     kind.head = head;
     kind.own = own;
     CircuitCore& core = self.own();
-    kind.tag = core.tag_index(tag);
+    kind.tag = core.tag_index(*tag_text);
     core.append(core.kind_index(kind), words.data(), static_cast<I64>(words.size()));
 }
 
@@ -277,6 +304,100 @@ bool has_noise(const CircuitCore& core) {
     return false;
 }
 
+// Whether a way that runs all rounds, and may take `times` as long for an operation, is worth it after a shot that left out so many
+// operations of repeated rounds.
+bool worth_all_rounds(const CircuitCore& core, I64 left_out, I64 times) {
+    const I64 operations = core.totals().operations;
+    return operations <= times * (operations - left_out);
+}
+// The same for the arrays of a circuit, up to a size where they take some hundred MB for a moment.
+bool worth_arrays(const CircuitCore& core, I64 left_out, I64 times) {
+    return core.totals().operations <= I64{1} << 24 && worth_all_rounds(core, left_out, times);
+}
+
+// Whether a noiseless shot runs on columns of values, as sdim._symbol_run does below the same number of qudits. Symbols are faster for
+// many rounds, of which they run a few.
+bool on_columns(const CircuitCore& core) {
+    return core.dimension() == 2 && core.qudits() > 0 && core.qudits() < 256 && core.totals().operations <= 12 * core.word_count();
+}
+
+// Whether columns, which run all rounds, are worth it after a shot with symbols.
+//
+// The rounds. The more qudits, the less an operation gains from columns. A text with rewritten gates has always run on them, so it goes
+// to symbols where those are clearly faster, and another one to columns where these are.
+//
+// The qudits. Columns take n^2 / 2 bytes and about n^2 / 50 ns for them, and symbols about 15 ns more than columns for each operation and
+// n / 8 ns more for each random outcome, or far more in deep circuits. The operations that columns read take up to 40 bytes each. Both
+// may take 10 MB, but for texts with rewritten gates, whose shots have always taken it.
+bool worth_columns(const Handle& self) {
+    const CircuitCore& core = *self.core;
+    const I64 n = core.qudits(), operations = core.totals().operations;
+    if (self.left_out < 0) return false;
+    if (core.rewritten()) return worth_all_rounds(core, self.left_out, n > 128 ? 2 : n > 64 || operations > 10000 ? 3 : 4);
+    if (!worth_all_rounds(core, self.left_out, n > 64 ? 2 : 3)) return false;
+    if (n > 4096 || n * n / 2 + 40 * operations > 10'000'000) return false;
+    return n * n / 50 < 15 * operations + n * self.random / 8;
+}
+
+// Whether a tableau shot without noise runs on columns.
+bool tableau_columns(const Handle& self) {
+    const CircuitCore& core = *self.core;
+    if (core.dimension() != 2 || core.qudits() == 0) return false;
+    return on_columns(core) || (core.rewritten() && core.totals().operations <= 12 * core.word_count()) || worth_columns(self);
+}
+
+// The records of the shot without noise on columns, whose random outcomes `next` gives in order. False, with nothing drawn, for a
+// circuit that they can't run. `ops` are the operations that an earlier shot has read, or null.
+template <class Next>
+bool column_records(const CircuitCore& core, Isa isa, Next& next, std::shared_ptr<const FlatOps>& ops, CoreRecords& out) {
+    if (!ops) {
+        auto made = std::make_shared<FlatOps>();
+        if (!made->read(core)) return false;
+        if (made->n > kSmallColumns) made->live = column_liveness(*made);
+        ops = std::move(made);
+    }
+    ColumnDraw draw{[](void* from) { return static_cast<int>((*static_cast<Next*>(from))()); }, &next};
+    out.values.reserve(static_cast<std::size_t>(ops->measurements));
+    out.deterministic.reserve(static_cast<std::size_t>(ops->measurements));
+    column_shot(*ops, ops->live.data(), isa, has_fast_pext(), draw, out.values, out.deterministic);
+    return true;
+}
+
+// The place where the first of several shots of one circuit writes the qudits of the records.
+std::shared_ptr<std::vector<I64>> shared_measured(const Handle& self) {
+    if (!self.measured) self.measured = std::make_shared<std::vector<I64>>();
+    return self.measured;
+}
+
+// What worth_columns wants to know of a noiseless shot with symbols.
+void keep_counts(const Handle& self, const CoreRecords& out) {
+    self.left_out = out.left_out;
+    self.random = std::count(out.deterministic.begin(), out.deterministic.end(), 0);
+}
+
+// The CoreRecords of the shot at q = 2 on columns, whose random outcomes Python's `random` makes of `getrandbits`, or a null object for a
+// circuit that they can't run. Noise gates are left out.
+nb::object coin_records(const Handle& self, Isa isa, nb::handle getrandbits) {
+    CoreRecords out;
+    out.core = self.core;
+    std::shared_ptr<const FlatOps> ops = self.ops;
+    const nb::object two = nb::int_(2);
+    auto next = [&] {       // random.Random._randbelow(2)
+        for (;;) {
+            const nb::object bits = nb::steal(PyObject_CallOneArg(getrandbits.ptr(), two.ptr()));
+            const long value = bits.is_valid() ? PyLong_AsLong(bits.ptr()) : -1;
+            if (value == -1 && PyErr_Occurred()) throw nb::python_error();
+            if (value == 0 || value == 1) return value;
+        }
+    };
+    if (!column_records(*out.core, isa, next, ops, out)) return {};
+    if (self.core == out.core) {        // a signal handler may have changed the circuit
+        out.measured = shared_measured(self);
+        self.ops = std::move(ops);
+    }
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
 // The CoreRecords of the same shot, with the flags. None also for a circuit with noise.
 nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
@@ -284,10 +405,22 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     out.core = self.core;
     const CircuitCore& core = *out.core;
     if (core.in_loop() || has_noise(core)) return nb::none();
-    bool done = false;
+    if (self.forms.is_valid()) {
+        const auto* kept = static_cast<const KeptShot*>(PyCapsule_GetPointer(self.forms.ptr(), "sdim kept shots"));
+        if (kept == nullptr) throw nb::python_error();
+        kept_records(*kept, seed, out.values, out.deterministic);
+        out.measured = shared_measured(self);
+        return nb::cast(std::move(out), nb::rv_policy::move);
+    }
+    bool done = false, symbols = false;
+    std::shared_ptr<const FlatOps> ops = self.ops;
+    const bool columns = on_columns(core) || (core.dimension() == 2 && core.qudits() < 256 && worth_columns(self));
     without_gil([&] {
-        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         SymbolDraws draws(static_cast<std::uint32_t>(core.dimension()), seed, 0);
+        auto next = [&] { return draws.next(); };
+        if (columns && (done = column_records(core, isa, next, ops, out))) return;
+        symbols = true;
+        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         MarkedDraws source(draws, out.deterministic);
         std::vector<std::uint32_t> values;
         done = core_records(core, isa, source, values, out.left_out);
@@ -295,6 +428,13 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     });
     if (!done) return nb::none();
     if (out.values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
+    ++self.noiseless;
+    if (self.core == out.core) {        // else the circuit has changed while other threads ran
+        out.measured = shared_measured(self);
+        if (ops && !self.forms.is_valid()) self.ops = std::move(ops);
+        if (symbols) keep_counts(self, out);
+        if (!worth_all_rounds(core, self.left_out, 8)) self.forms_at = 0;
+    }
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -438,9 +578,15 @@ private:
 // have to take the circuit.
 // `tables` has None or (bounds, powers, uniform) for each slot (NoiseTable), as bytes of uint64 and uint32 numbers.
 // With `noise` false the shot is that of the circuit without its noise, which draws nothing from `numpy`.
-nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name, bool noise) {
+// `getrandbits` is that of the generator of `python`, which costs less than its bytes for a shot without noise.
+nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name, bool noise,
+                      nb::handle getrandbits) {
     const Isa isa = isa_of(isa_name);
     if (self.core->in_loop()) return nb::none();
+    const bool noiseless = !noise || !has_noise(*self.core);
+    if (noiseless && !getrandbits.is_none() && tableau_columns(self)) {
+        if (nb::object made = coin_records(self, isa, getrandbits); made.is_valid()) return made;
+    }
     Generator python_owner(python), numpy_owner(numpy);
     ShotDraws draws(python_owner, numpy_owner);
     std::vector<NoiseTable> held(nb::len(tables));
@@ -463,6 +609,10 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
     if (!noise && !list_runs(*self.core, CoreList::gates, kMostRuns, gates)) return nb::none();
     // With the GIL, since the generators need it.
     if (!noisy_records(isa, draws, out, noise ? nullptr : &gates)) return nb::none();
+    if (self.core == out.core) {
+        out.measured = shared_measured(self);
+        if (noiseless) keep_counts(self, out);
+    }
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -541,19 +691,181 @@ nb::object parted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
-nb::object from_text(std::string_view text, I64 q, I64 most) {
-    std::shared_ptr<CircuitCore> core = read_core(text, q, most);
+nb::object from_text(nb::handle text, I64 q, I64 most) {
+    const auto bytes = utf8_of(text.ptr());
+    if (!bytes) return nb::none();
+    I64 uses = 0;
+    std::shared_ptr<CircuitCore> core = read_core(*bytes, q, most, uses);
     if (!core) return nb::none();
-    return nb::cast(Handle{std::move(core)});
+    Handle made{std::move(core)};
+    made.ancilla_uses = uses;
+    return nb::cast(std::move(made));
 }
 
-nb::object from_store(nb::handle store, I64 n, I64 q, nb::handle kind_of) {
-    return core_object(core_of_store(store, n, q, kind_of));
+nb::object from_store(nb::handle store, I64 n, I64 q, nb::handle kind_of, bool labels) {
+    return core_object(core_of_store(store, n, q, kind_of, labels));
 }
 
 nb::tuple totals(const Handle& self) {
     const CoreTotals t = self.core->totals();
     return nb::make_tuple(t.operations, t.measured, t.records, t.detectors, t.observables);
+}
+
+Isa named_isa(std::string_view name) {
+    Isa isa;
+    if (!isa_from_name(name, isa) || !isa_supported(isa)) throw nb::value_error("no such instruction set");
+    return isa;
+}
+
+// read_loops of the circuit that `self` has, which is `core`, kept until it changes.
+std::shared_ptr<const core_parts::Parts> loops_of(const Handle& self, const std::shared_ptr<const CircuitCore>& core) {
+    if (self.parts) return self.parts;
+    std::shared_ptr<const core_parts::Parts> made;
+    {
+        nb::gil_scoped_release release;
+        made = std::make_shared<const core_parts::Parts>(core_parts::read_loops(*core));
+    }
+    if (self.core == core) self.parts = made;       // else another thread has changed the circuit
+    return made;
+}
+
+// core_words of the circuit that `self` has.
+nb::object pauli_words(const Handle& self, Isa isa) {
+    const std::shared_ptr<const CircuitCore> core = self.core;
+    if (core->in_loop()) return nb::none();
+    return core_words(*core, core->dimension() == 2 ? loops_of(self, core).get() : nullptr, isa);
+}
+
+// core_string on a NumPy array. With letters the phase is that in front of the letters I, X, Y and Z, where Y = i X Z.
+I64 pauli_string(const Handle& self, const HeldArray<std::uint8_t>& state, bool inverse, bool letters, Isa isa) {
+    const std::shared_ptr<const CircuitCore> core = self.core;
+    std::uint8_t* const s = state.data();
+    const std::size_t n = state.shape(0);
+    if (core->dimension() != 2 || core->in_loop()) return -1;
+    if (static_cast<I64>(n) != core->qudits()) throw nb::value_error("the string has another number of qubits");
+    std::uint8_t all = 0;
+    for (std::size_t a = 0; a < n; ++a) all |= s[a];
+    if (all > 3) throw nb::value_error("the state of a qubit is 0, 1, 2 or 3");
+    const std::shared_ptr<const core_parts::Parts> parts = loops_of(self, core);
+    nb::gil_scoped_release release;
+    const auto count_y = [&] {
+        std::size_t found = 0;
+        for (std::size_t a = 0; letters && a < n; ++a) found += s[a] == 3;
+        return static_cast<I64>(found);
+    };
+    const I64 before = count_y(), phase = core_string(*core, *parts, s, inverse, isa);
+    return phase < 0 ? phase : (phase + before - count_y()) & 3;
+}
+
+// core_string_qudits on a NumPy array.
+I64 pauli_string_qudits(const Handle& self, const HeldArray<std::uint32_t, 2, 2>& state, bool inverse) {
+    const std::shared_ptr<const CircuitCore> core = self.core;
+    std::uint32_t* const s = state.data();
+    const std::size_t n = state.shape(0);
+    if (core->dimension() == 2) return -1;
+    if (static_cast<I64>(n) != core->qudits()) throw nb::value_error("the string has another number of qudits");
+    for (std::size_t a = 0; a < 2 * n; ++a)
+        if (s[a] >= core->dimension()) throw nb::value_error("the state must be reduced mod q");
+    nb::gil_scoped_release release;
+    return core_string_qudits(*core, s, inverse);
+}
+
+PyObject* ready_names[6];
+
+// What can be read of a circuit at once, without Python: the object that its store has already for the circuit as it is now, or the
+// store if everything is in its arrays. Neither is a circuit for other code, such as one that has given its instructions away.
+struct Ready {
+    nb::object core, store;
+};
+
+// Python code for this would take a sixth of the first call that sends a string through 100 qubits. With `only_unread` an object
+// counts only while the text of the circuit has not been read further.
+Ready ready_circuit(nb::handle circuit, bool only_unread = false) {
+    enum { dict, operations, unread, kept_core, num_qudits, dimension };
+    const auto get = [](nb::handle from, int name) {
+        PyObject* const value = PyObject_GetAttr(from.ptr(), ready_names[name]);
+        if (value == nullptr) throw nb::python_error();
+        return nb::steal(value);
+    };
+    const auto equal = [](nb::handle value, I64 number) {
+        const int same = PyObject_RichCompareBool(value.ptr(), nb::int_(number).ptr(), Py_EQ);
+        if (same < 0) throw nb::python_error();
+        return same == 1;
+    };
+    const nb::object holds = nb::steal(PyObject_GetAttr(circuit.ptr(), ready_names[dict]));
+    if (!holds.is_valid()) {        // an object with slots that has the fields of a circuit
+        if (!PyErr_ExceptionMatches(PyExc_AttributeError)) throw nb::python_error();
+        PyErr_Clear();
+        return {};
+    }
+    const nb::object store = nb::borrow(PyDict_GetItemWithError(holds.ptr(), ready_names[operations]));
+    if (!store.is_valid() || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class) return {};
+    const auto has = [&](const SlotOffset& slot) {      // whether it is true or missing
+        PyObject* const value = store_slot(store.ptr(), slot);
+        return value == nullptr || PyObject_IsTrue(value) != 0;
+    };
+    if (has(store_slots.closed)) return {};
+    nb::object found = get(store, unread);
+    const bool open = found.is_none();
+    if (!open) {
+        found = found[1];
+    } else {
+        if (has(store_slots.pending)) return {};
+        const nb::object kept = get(store, kept_core);
+        found = nb::none();
+        if (!only_unread && !kept.is_none() && kept[0].equal(nb::handle(store_slot(store.ptr(), store_slots.version))) &&
+            equal(kept[1], static_cast<I64>(nb::len(nb::handle(store_slot(store.ptr(), store_slots.rows))))))
+            found = kept[2];
+    }
+    if (!found.is_none()) {
+        const nb::object core = found[0];
+        const CircuitCore& held = *nb::cast<const Handle&>(core).core;
+        if (equal(get(circuit, num_qudits), held.qudits()) && equal(get(circuit, dimension), held.dimension())) return {core, {}};
+    }
+    if (open && !has(store_slots.nodes) && !has(store_slots.folded) && !has(store_slots.odd)) return {{}, store};
+    return {};
+}
+
+// The instruction set for a call, from the one that sdim._backend has chosen or None. A wrong name in SDIM_NATIVE_ISA is no error here,
+// as not every kind of circuit needs the name.
+Isa chosen_isa(nb::handle isa) {
+    if (isa.is_none() && std::getenv("SDIM_NATIVE_ISA") == nullptr) return best_isa();
+    try {
+        return named_isa(nb::cast<std::string_view>(isa.is_none() ? nb::module_::import_("sdim._backend").attr("native_isa")() : nb::borrow(isa)));
+    } catch (nb::python_error& error) {
+        if (!error.matches(PyExc_ValueError)) throw;
+        return Isa::scalar;
+    }
+}
+
+// The phase of a string that goes through a circuit that is ready. None for another circuit or array, and -1 as from core_string.
+// `isa` is None before the first call of native_isa.
+nb::object circuit_string(nb::handle circuit, nb::handle dimension, nb::handle state, bool inverse, bool letters, nb::handle isa) {
+    if (!PyLong_CheckExact(dimension.ptr())) return nb::none();
+    int over = 0;
+    const I64 q = PyLong_AsLongLongAndOverflow(dimension.ptr(), &over);
+    if (over != 0) return nb::none();
+    // At q > 2 the arrays, once they are there, are as fast as an object, and they need no memory for words.
+    const Ready ready = ready_circuit(circuit, q > 2);
+    if (!ready.core.is_valid() && !ready.store.is_valid()) return nb::none();
+    const Handle* const self = ready.core.is_valid() ? &nb::cast<const Handle&>(ready.core) : nullptr;
+    const auto fits = [&](const auto& array) { return self == nullptr || static_cast<I64>(array.shape(0)) == self->core->qudits(); };
+    if (q == 2) {
+        HeldArray<std::uint8_t> bytes;
+        if (!bytes.read(state.ptr()) || !fits(bytes)) return nb::none();
+        if (self == nullptr) return nb::int_(store_string_qubits(ready.store, std::move(bytes), inverse, letters));
+        return nb::int_(pauli_string(*self, bytes, inverse, letters, chosen_isa(isa)));
+    }
+    HeldArray<std::uint32_t, 2, 2> digits;
+    if (!digits.read(state.ptr()) || !fits(digits)) return nb::none();
+    return nb::int_(self == nullptr ? store_string_qudits(ready.store, std::move(digits), q, inverse) : pauli_string_qudits(*self, digits, inverse));
+}
+
+// (words, count, last, scalars) as in pauli_store.hpp for a circuit that is ready, else None.
+nb::object circuit_words(nb::handle circuit, I64 n, I64 q, nb::handle isa) {
+    const Ready ready = ready_circuit(circuit);
+    if (ready.core.is_valid()) return pauli_words(nb::cast<const Handle&>(ready.core), chosen_isa(isa));
+    return ready.store.is_valid() ? store_words(ready.store, n, q) : nb::none();
 }
 
 }  // namespace
@@ -571,7 +883,29 @@ HeldCore held_core(nb::handle circuit) {
     return {nb::cast<const Handle&>(nb::object(found[0])).core, nb::object(found[1])};
 }
 
+nb::object ready_columns(nb::handle circuit, I64 n) {
+    const Ready ready = ready_circuit(circuit, true);
+    if (!ready.core.is_valid()) return {};
+    const Handle& self = nb::cast<const Handle&>(ready.core);
+    const CircuitCore& core = *self.core;
+    const bool runs = core.qudits() == n && core.dimension() == 2 && !core.in_loop() && (self.ops || tableau_columns(self)) && !has_noise(core);
+    return runs ? ready.core : nb::object();
+}
+
+nb::object columns_shot(nb::handle core, Isa isa, nb::handle getrandbits) {
+    return coin_records(nb::cast<const Handle&>(core), isa, getrandbits);
+}
+
 void bind_circuit_core(nb::module_& m) {
+    const char* const names[] = {"__dict__", "operations", "unread", "kept_core", "num_qudits", "dimension"};
+    for (std::size_t k = 0; k < std::size(names); ++k) ready_names[k] = PyUnicode_InternFromString(names[k]);
+    m.def("ready_core", [](nb::handle circuit) {
+        const Ready ready = ready_circuit(circuit);
+        return ready.core.is_valid() ? ready.core : nb::none();
+    });
+    m.def("circuit_words", &circuit_words, nb::arg("circuit"), nb::arg("n"), nb::arg("q"), nb::arg("isa").none());
+    m.def("circuit_string", &circuit_string, nb::arg("circuit"), nb::arg("dimension"), nb::arg("state"), nb::arg("inverse"), nb::arg("letters"),
+          nb::arg("isa").none());
     nb::class_<HeldFrame>(m, "_CoreFrame")
         .def_prop_ro("shots", [](const HeldFrame& f) { return core_frame_tile(*f.frame); })
         .def_prop_ro("pairs", [](const HeldFrame& f) { return core_frame_pairs(*f.frame); })
@@ -580,12 +914,13 @@ void bind_circuit_core(nb::module_& m) {
     nb::class_<Handle>(m, "_CircuitCore")
         .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
         .def_static("from_text", &from_text)
+        .def_ro("ancilla_uses", &Handle::ancilla_uses)
         .def_static("of_circuit", [](nb::handle circuit) -> nb::object {      // held_core for the tests
             const HeldCore held = held_core(circuit);
             if (!held.core) return nb::none();
             return nb::make_tuple(core_object(std::const_pointer_cast<CircuitCore>(held.core)), held.objects);
         })
-        .def_static("from_store", &from_store)
+        .def_static("from_store", &from_store, nb::arg("store"), nb::arg("n"), nb::arg("q"), nb::arg("kind_of"), nb::arg("labels") = false)
         .def_static("from_chp", &core_of_chp)
         .def_prop_ro("num_qudits", [](const Handle& h) { return h.core->qudits(); })
         .def_prop_ro("dimension", [](const Handle& h) { return h.core->dimension(); })
@@ -631,12 +966,31 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
         .def("noiseless_records", &noiseless_records)
+        .def("wants_forms", [](const Handle& h) { return !h.forms.is_valid() && h.noiseless + 1 == h.forms_at ? h.forms_at : 0; })
+        .def("keep_forms", [](const Handle& h, nb::object forms, I64 next) {
+            h.forms = forms.is_none() ? nb::object() : std::move(forms);
+            h.forms_at = next;
+            if (h.forms.is_valid()) h.ops.reset();
+        }, nb::arg("forms").none(), nb::arg("next"))
+        .def("kept_shots", [](const Handle& h, I64 most_terms, const char* isa) {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            return held->in_loop() ? nb::none() : core_kept_shots(*held, isa_of(isa), most_terms);
+        })
+        .def("tableau_columns", &tableau_columns)
+        .def("worth_arrays", [](const Handle& h, I64 left_out, I64 times) { return worth_arrays(*h.core, left_out, times); })
+        .def("pauli_string", [](const Handle& self, HeldArray<std::uint8_t> state, bool inverse, bool letters, const char* isa) {
+            return pauli_string(self, state, inverse, letters, named_isa(isa));
+        }, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
+        .def("pauli_words", [](const Handle& self, const char* isa) {
+            return pauli_words(self, named_isa(isa));
+        }, nb::arg("isa"))
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
         .def("frame", &held_frame, nb::arg("shots"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("expected"),
              nb::arg("drawn"))
         .def("measured_columns", &measured_columns)
-        .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true)
+        .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true,
+             nb::arg("getrandbits") = nb::none())
         .def("parted_reference", &parted_reference, nb::arg("parts"), nb::arg("isa"))
         .def("parted_shot", &parted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("parts"), nb::arg("isa"))
         .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))

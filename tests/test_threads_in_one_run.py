@@ -199,9 +199,6 @@ def threads(k):
     _symbol_run.thread_count = lambda: k
 def runs():
     return _backend._native().symbol_counted_runs()
-def limit(more):
-    pages = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
-    resource.setrlimit(resource.RLIMIT_AS, (pages + more, resource.RLIM_INFINITY))
 """
 
 
@@ -253,18 +250,44 @@ def test_no_memory(q, n):
         threads(1)
         expected = one_shot(c, 3)
         threads(3)
-        for more in range(0, 60):
+        limits = resource.getrlimit(resource.RLIMIT_AS)
+        def limit(more):
+            with open("/proc/self/statm") as f:
+                size = int(f.read().split()[0]) * resource.getpagesize()
+            resource.setrlimit(resource.RLIMIT_AS, (size + more, limits[1]))
+
+        # RLIMIT_AS limits new mappings. Hold spare blocks already in the heap
+        # after the reference run, up to 8 MiB. Only failures of one_shot count.
+        held = []
+        limit(0)
+        try:
+            for _ in range(128):
+                held.append(np.empty(65536, dtype=np.uint8))
+        except MemoryError:
+            pass
+        finally:
+            resource.setrlimit(resource.RLIMIT_AS, limits)
+
+        for more in range(60):
+            # Later shots can use saved forms and skip the threaded run.
+            _symbol_run.operations_of(c).shot_forms = None
             limit(more << 18)
             try:
-                assert np.array_equal(one_shot(c, 3), expected)
-                print("same")
+                got = one_shot(c, 3)
             except MemoryError:
-                print("none")
+                failed = True
+            else:
+                failed = False
+            finally:
+                resource.setrlimit(resource.RLIMIT_AS, limits)
             assert runs() == 0
-            resource.setrlimit(resource.RLIMIT_AS, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+            if not failed:
+                assert np.array_equal(got, expected)
+            print("none" if failed else "same")
         assert np.array_equal(one_shot(c, 3), expected)
+        assert runs() == 0
         """, env={**os.environ, "MALLOC_MMAP_THRESHOLD_": "65536"})        # so that freed memory goes back
-    assert set(out) == {"same", "none"}
+    assert len(out) == 60 and set(out) == {"same", "none"}
 
 
 @needs_native
@@ -277,8 +300,11 @@ def test_ctrl_c_ends_a_long_run(threads):
         small = layers(3, 450, 4, 1)
         threads({threads})
         expected = one_shot(small, 3)
+        start = time.perf_counter()
+        one_shot(c, 3)
+        whole = time.perf_counter() - start
         signal.signal(signal.SIGALRM, signal.default_int_handler)
-        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        signal.setitimer(signal.ITIMER_REAL, whole / 4)
         try:
             one_shot(c, 3)
             print("finished")
@@ -321,12 +347,20 @@ def test_a_forked_process_runs_with_threads_of_its_own():
 def test_a_signal_handler_forks(raises):
     """The new process goes on in the middle of the run, without the threads that the run had."""
     out = in_new_process(f"""
-        import warnings
+        import time, warnings
         warnings.simplefilter("ignore")
-        c = layers(3, 5000, 8, 1)
         threads(3)
-        expected, child = one_shot(c, 3), []
+        # The run looks for signals at most once every 100 ms. Give it several chances on a fast machine.
+        for depth in (8, 16, 32):
+            c = layers(3, 5000, depth, 1)
+            start = time.perf_counter()
+            expected = one_shot(c, 3)
+            whole = time.perf_counter() - start
+            if whole >= 0.3:
+                break
+        child = []
         def handler(*_):
+            assert runs() == 1        # before the fork, while the parent still has its threads
             child.append(os.fork())
             if child[0] == 0:
                 signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -334,19 +368,24 @@ def test_a_signal_handler_forks(raises):
                 if {raises}:
                     raise KeyboardInterrupt
         signal.signal(signal.SIGALRM, handler)
-        signal.setitimer(signal.ITIMER_REAL, 0.15)
+        signal.setitimer(signal.ITIMER_REAL, whole / 4)
         code = 1
         try:
-            code = 0 if np.array_equal(one_shot(c, 3), expected) and not {raises} else 1
+            got = one_shot(c, 3)
         except KeyboardInterrupt:
-            code = 0 if {raises} and np.array_equal(one_shot(c, 3), expected) else 1
+            if child == [0] and {raises}:
+                code = 0 if np.array_equal(one_shot(c, 3), expected) else 1
+        else:
+            if child != [0] or not {raises}:
+                code = 0 if np.array_equal(got, expected) else 1
         finally:
             code += runs() != 0
             if child == [0]:
                 os._exit(code)
+            signal.setitimer(signal.ITIMER_REAL, 0)
         assert len(child) == 1
         assert os.waitstatus_to_exitcode(os.waitpid(child[0], 0)[1]) == 0
-        print("same" if code == {int(raises)} else "other")
+        print("same" if code == 0 else "other")
         """)
     assert out == ["same"]
 

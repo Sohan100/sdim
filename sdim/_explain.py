@@ -17,7 +17,8 @@ from ._observable_sums import repeat
 from ._pauli import Pauli
 from ._primes import isprime
 from .circuit import Circuit
-from .dem import DetectorErrorModel, _gc_paused, compile_unit_responses
+from ._gc import while_paused
+from .dem import DetectorErrorModel, compile_unit_responses
 
 __all__ = ["FaultLocation", "ExplainedError", "explain_errors"]
 
@@ -311,15 +312,19 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
         raise ValueError(f"explaining errors needs a prime dimension, not {q}")
     if errors is not None and not isinstance(errors, DetectorErrorModel):
         errors = list(errors)
-    with _gc_paused():
-        # The object has each line of an observable of joined circuits as one of its own.
-        if _backend._native() is not None and not repeat([circuit]):
-            from ._error_index import explain
+    return while_paused(_explain_either, circuit, q, errors, one_location, info)
 
-            found = explain(circuit, errors, bool(one_location), info)
-            if found is not None:
-                return found
-        return _explain(circuit, q, errors, one_location, info)
+
+def _explain_either(circuit: Circuit, q: int, errors, one_location: bool, info) -> Sequence:
+    """`explain_errors` with the extension, or in Python where that does not take the circuit."""
+    # The object has each line of an observable of joined circuits as one of its own.
+    if _backend._native() is not None and not repeat([circuit]):
+        from ._error_index import explain
+
+        found = explain(circuit, errors, bool(one_location), info)
+        if found is not None:
+            return found
+    return _explain(circuit, q, errors, one_location, info)
 
 
 def _location(gate: _Gate, powers: list, basis: list, q: int, at_qudit, paulis: dict) -> FaultLocation:

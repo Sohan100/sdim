@@ -43,7 +43,7 @@ def _check_sample_dtype(dtype, d) -> np.dtype:
         d = None
     if isinstance(dtype, str) and dtype == "auto":
         for dt in _AUTO_DTYPES:
-            if d is not None and d - 1 <= np.iinfo(dt).max:
+            if d is not None and (d <= 128 or d - 1 <= np.iinfo(dt).max):      # iinfo takes long the first time
                 return dt
         return np.dtype(np.int64)
     if dtype is None:
@@ -57,7 +57,11 @@ def _check_sample_dtype(dtype, d) -> np.dtype:
         raise ValueError(f'dtype must be "auto" or an integer dtype, such as np.int64 or np.uint8, not {dt}')
     if not dt.isnative:
         raise ValueError(f"dtype must be in the machine's byte order, not {dt.str}")
-    if d is not None and 1 <= d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
+    if d is not None and 128 < d <= _MAX_SAMPLE_DIMENSION and d - 1 > np.iinfo(dt).max:
         raise ValueError(f"dtype {dt} cannot hold the residues mod {d}: its largest value is "
                          f"{np.iinfo(dt).max}, below {d - 1}")
     return dt
+
+
+# Native record reuse must leave argument conversion to Python if a hook can change the circuit.
+_RECORD_DTYPES = _sample_dtype, _check_sample_dtype, _SAMPLE_DTYPES, np, np.dtype, np.iinfo, _AUTO_DTYPES

@@ -4,6 +4,8 @@
 
 #include "symbol_draws.hpp"
 
+#include <nanobind/nanobind.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,19 @@
 #include <vector>
 
 namespace sdim_native {
+
+class CircuitCore;
+enum class Isa;
+
+// symbol_run.cpp: what symbol_kept_shots keeps of a store, for a noiseless circuit object whose loops are closed. Every round runs, on
+// one thread. None for more than `most_terms` terms. Needs the GIL.
+nanobind::object core_kept_shots(const CircuitCore& core, Isa isa, std::int64_t most_terms);
+
+// circuit_core_calls.cpp: the object of a noiseless circuit on n qubits that has only been read as a text, if its tableau shots run on
+// columns, else a null object. The second gives the CoreRecords of its shot with the outcomes that Python's `random` makes of
+// `getrandbits`, or a null object, with nothing drawn, for a circuit that columns can't run.
+nanobind::object ready_columns(nanobind::handle circuit, std::int64_t n);
+nanobind::object columns_shot(nanobind::handle core, Isa isa, nanobind::handle getrandbits);
 
 // What a circuit keeps for its next shots.
 class KeptShot {
@@ -25,6 +40,30 @@ public:
     // Writes 1 for each record that the earlier ones fix and 0 for a random one. For a circuit whose RESETs all have a record.
     virtual void flags(unsigned char* out) const = 0;
 };
+
+// The values and flags of shot 0 of the seed. The caller has checked that the circuit has as many records.
+template <class Values>
+void kept_records(const KeptShot& from, std::uint64_t seed, Values& values, std::vector<std::uint8_t>& deterministic) {
+    const std::size_t records = from.records(), width = from.width();
+    values.resize(records);
+    deterministic.resize(records);
+    std::vector<std::uint8_t> bytes(records * width);
+    from.write(seed, 0, bytes.data());
+    from.flags(deterministic.data());
+    for (std::size_t r = 0; r < records; ++r) {
+        std::uint32_t value = 0;
+        if (width == 1) {
+            value = bytes[r];
+        } else if (width == 2) {
+            std::uint16_t half;
+            std::memcpy(&half, bytes.data() + 2 * r, 2);
+            value = half;
+        } else {
+            std::memcpy(&value, bytes.data() + 4 * r, 4);
+        }
+        values[r] = value;
+    }
+}
 
 // Record r is constant[r] plus the terms start[r] .. start[r + 1].  coef is empty at q = 2.
 struct KeptShots final : KeptShot {

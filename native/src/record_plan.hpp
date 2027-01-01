@@ -2,6 +2,8 @@
 // docs/design/measurement-records.md has the relations, sdim/_measurement_records.py the limits. Private.
 #pragma once
 
+#include "sum_texts.hpp"
+
 #include <nanobind/nanobind.h>
 
 #include <cstddef>
@@ -18,9 +20,8 @@ class RecordRows;
 struct GatePair {   // the qudits of a gate, and for a MUL the number of its factor
     std::uint32_t a, b;
 };
-struct GateRun {    // consecutive gates of one code
-    std::uint32_t code;
-    std::size_t end;
+struct GateRun {    // consecutive gates of one code. In a memory each measurement with a reset is two runs, so there can be many.
+    std::uint64_t code : 8, end : 56;
 };
 
 // Runs [first, end) of a list repeat after `size` runs. The hashes of find_rounds() or a loop say so, and same_gates() is sure.
@@ -38,10 +39,13 @@ struct GateList {
     const std::vector<GateRounds>* rounds = nullptr;    // the last one first, if the circuit says them
 };
 
-// Relation i is on the records rows[ends[i] .. ends[i + 1]) with their factors, the last of which it fixes.
+// Relation i is on the records terms[ends[i] .. ends[i + 1]) with their factors, the last of which it fixes with the factor 1. The
+// relations are in the order of those records, and the others of a relation come before its own. `ends` and `terms` are as FrameForward
+// holds its detectors, so that it takes them without a copy.
 struct Relations {
-    std::vector<std::int64_t> ends{0}, constants;
-    std::vector<std::int32_t> rows, factors;
+    std::vector<std::int64_t> ends{0};
+    std::vector<std::uint32_t> constants;
+    std::vector<sum_texts::Term> terms;
 };
 
 struct SearchLimits {
@@ -58,13 +62,15 @@ SearchEnd find_relations(std::int64_t n, std::int64_t q, const GateList& gates, 
 bool tangled_gates(std::int64_t n, std::int64_t q, const GateList& gates, const std::int64_t* factors, std::int64_t records,
                    std::int64_t most, std::int64_t each, std::int64_t some);
 
-// record_rows.cpp: a RecordRows with a column for each record. It needs no GIL. Python gets it from `own_rows`.
+// record_rows.cpp: a RecordRows with a column for each record. The relations have to be right. It needs no GIL. Python gets it from
+// `own_rows`, and `relations_of` gives the relations back.
 struct FreeRows {
     void operator()(RecordRows* rows) const;
 };
 using RowsPointer = std::unique_ptr<RecordRows, FreeRows>;
 RowsPointer make_record_rows(std::int64_t q, std::int64_t records, std::int64_t fill_width, const Relations& relations);
 nanobind::object own_rows(RowsPointer rows);
+Relations relations_of(nanobind::handle rows);
 
 // The part of FrameForward (frame_forward.cpp) that the records of a circuit object use. Only what takes an object of Python needs the GIL,
 // but read_gates() can ask rate_of without it.
@@ -79,7 +85,7 @@ public:
     virtual bool read_gates_kinds(std::shared_ptr<const CircuitCore> core, nanobind::handle kind_of) = 0;
     virtual GateList gate_list() const = 0;     // valid until the plan is ready
     virtual std::vector<std::int64_t> gate_factors() const = 0;
-    virtual void take(const Relations& relations) = 0;      // which become its detectors
+    virtual void take(Relations&& relations) = 0;           // which become its detectors, and have to be right
     virtual double get_ready(std::int64_t per_word, std::int64_t fill_width, std::int64_t most_work) = 0;    // the events in a shot
     virtual void ask_for_counts(nanobind::object slow_count) = 0;
 };

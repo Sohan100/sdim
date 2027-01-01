@@ -9,6 +9,8 @@
 
 namespace sdim_native {
 
+class CircuitCore;
+
 enum class Op : std::int32_t { pauli, h, h_inv, p, p_inv, cnot, cnot_inv, cz, cz_inv, swap, measure, measure_x, reset };
 
 // Operations [start, end) of the operands, all with one gate. a and b are the powers of X and Z of a Pauli.
@@ -26,7 +28,11 @@ public:
     // whose text is not a plain sum of records or reads a record that does not exist yet.
     // needed(text) gives the records that a detector's text needs, or None.
     // `noiseless` gives false for a store with a noise gate, before anything else is read.
-    bool read(PyObject* store, std::int64_t n, std::int64_t d, PyObject* needed, bool noiseless = false);
+    // `key` is the interned string "expr", which is looked up where it is null.
+    bool read(PyObject* store, std::int64_t n, std::int64_t d, PyObject* needed, bool noiseless = false, PyObject* key = nullptr);
+    // The same for the operations of a noiseless circuit object, with the rounds of its loops written out in arrays of its own. False for
+    // a gate that the shots do not know. Needs no GIL.
+    bool read(const CircuitCore& core);
     // Whether the store still holds exactly what read saw.
     bool current(PyObject* store) const;
 
@@ -62,10 +68,13 @@ private:
         PyObject* text;
     };
     std::vector<DictText> dict_texts_;
+    std::vector<std::int64_t> own_;     // the operands of a circuit object
 };
 
 // Whether a store has a call of a gate whose id g has gates[g] set, g < size: 1 or 0, or -1 where the
 // arrays do not hold every call as a plain row. Loops need not be written out for it.
 int store_has_gate(PyObject* store, const bool* gates, std::int64_t size);
+// Whether one of the first `most` rows of the store is a noise gate.
+bool noise_among_first(PyObject* store, std::int64_t most);
 
 }  // namespace sdim_native

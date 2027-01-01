@@ -2,6 +2,7 @@
 // function that knows no Python.  `bound<&stage>` is the same function for Python, with NumPy arrays.  Private.
 #pragma once
 #include "numpy_out.hpp"
+#include "small_blocks.hpp"
 
 #include <array>
 #include <cstdint>
@@ -22,8 +23,10 @@ public:
     using Array = nanobind::ndarray<const Given, nanobind::ndim<1>, nanobind::c_contig, nanobind::device::cpu>;
     View() = default;
     View(const T* data, size_t size) : data_(data), size_(size) {}
-    View(const std::vector<T>& a) : View(a.data(), a.size()) {}         // NOLINT: a vector is given as it is
-    View(std::vector<T>&&) = delete;
+    template <typename Kept>
+    View(const std::vector<T, Kept>& a) : View(a.data(), a.size()) {}   // NOLINT: a vector is given as it is
+    template <typename Kept>
+    View(std::vector<T, Kept>&&) = delete;
     View(const Array& a) : data_(reinterpret_cast<const T*>(a.data())), size_(a.shape(0)), held_(a) {}      // NOLINT
     size_t shape(int) const { return size_; }
     const T* data() const { return data_; }
@@ -42,7 +45,13 @@ using Flag8 = std::vector<uint8_t>;     // 0 and 1, a bool array for Python
 using Flags = View<uint8_t, bool>;
 using Floats = View<double>;
 
-inline nanobind::object python_value(std::vector<int64_t>&& x) { return numpy_array(std::move(x)); }
+inline nanobind::object python_value(Ints&& x) {
+    auto kept = std::make_unique<Ints>(std::move(x));
+    Ints& values = *kept;
+    const nanobind::capsule owner(kept.get(), [](void* p) noexcept { delete static_cast<Ints*>(p); });
+    kept.release();
+    return numpy_wrap<int64_t>(values.data(), values.size(), 0, owner);
+}
 inline nanobind::object python_value(std::vector<double>&& x) { return numpy_array(std::move(x)); }
 inline nanobind::object python_value(Flag8&& x) { return numpy_bools(std::move(x)); }
 inline nanobind::object python_value(nanobind::object&& x) { return std::move(x); }
@@ -62,7 +71,7 @@ nanobind::object python_tuple(All&& x) {
 template <typename... T>
 nanobind::object python_value(std::tuple<T...>&& x) { return python_tuple(std::move(x)); }
 template <size_t N>
-nanobind::object python_value(std::array<std::vector<int64_t>, N>&& x) { return python_tuple(std::move(x)); }
+nanobind::object python_value(std::array<Ints, N>&& x) { return python_tuple(std::move(x)); }
 template <typename T>
 nanobind::object python_value(std::optional<T>&& x) {
     return x ? python_value(std::move(*x)) : nanobind::none();
@@ -83,12 +92,12 @@ public:
     // `owner` is the Python object that holds what the arrays show.
     explicit Lent(nanobind::object owner) : owner_(std::move(owner)) {}
 
-    template <typename T>
-    nanobind::object operator()(const std::vector<T>& x, size_t rows, size_t cols = 0) const {
+    template <typename T, typename Kept>
+    nanobind::object operator()(const std::vector<T, Kept>& x, size_t rows, size_t cols = 0) const {
         return numpy_wrap<T>(const_cast<T*>(x.data()), rows, cols, owner_);
     }
-    template <typename T>
-    nanobind::object operator()(const std::vector<T>& x) const { return (*this)(x, x.size()); }
+    template <typename T, typename Kept>
+    nanobind::object operator()(const std::vector<T, Kept>& x) const { return (*this)(x, x.size()); }
     nanobind::object operator()(const Flag8& x) const {
         return numpy_wrap<bool>(reinterpret_cast<bool*>(const_cast<uint8_t*>(x.data())), x.size(), 0, owner_);
     }
@@ -99,7 +108,7 @@ public:
         return std::apply([this](const auto&... one) { return python_tuple(std::tuple((*this)(one)...)); }, x);
     }
     template <size_t N>
-    nanobind::object operator()(const std::array<std::vector<int64_t>, N>& x) const {
+    nanobind::object operator()(const std::array<Ints, N>& x) const {
         return std::apply([this](const auto&... one) { return python_tuple(std::tuple((*this)(one)...)); }, x);
     }
 

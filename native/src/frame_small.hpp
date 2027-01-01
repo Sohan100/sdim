@@ -32,11 +32,12 @@ public:
 
     // At q = 2 without observables also as columns, a block of 64 * column_words(from_table) shots at a time, 512 or 1024. That is 0 for other plans
     // and tables.
-    // After each block `columns` has so many words for each detector, and reader(done, now) gets the number of its first shot, counted
+    // After each block `columns` has `words` words for each detector, and reader(done, now) gets the number of its first shot, counted
     // from `first`, and of its shots. The bits after them can be anything. `first` is a multiple of a block. The reader runs without the GIL.
+    // `words` is column_words(from_table), or without a table a smaller power of two with a bit for each of the `count` shots.
     using ColumnReader = std::function<void(int64_t done, int64_t now)>;
     virtual int64_t column_words(bool from_table) const = 0;
-    virtual void draw_columns(uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint64_t* columns, Isa isa, bool from_table,
+    virtual void draw_columns(uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint64_t* columns, int64_t words, Isa isa, bool from_table,
                               const ColumnReader& reader) const = 0;
 };
 

@@ -1,10 +1,10 @@
 # A circuit as one C++ object
 
-The names are private. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, `core_of_store.cpp` and `chp_core.cpp` make an object from a store and from a `.chp` file, `sdim/_circuit_object.py` gives the object that a circuit keeps, and `sdim/_circuit_core.py` has the calls. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+The names are private. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, `core_string.cpp` one Pauli string, `core_of_store.cpp` and `chp_core.cpp` make an object from a store and from a `.chp` file, `sdim/_circuit_object.py` gives the object that a circuit keeps, and `sdim/_circuit_core.py` has the calls. [circuit-store.md](circuit-store.md) describes the store that the library uses.
 
 ## Which public calls use it
 
-- `read_circuit` reads a `.chp` file into an object. `from_stim` does the same for Stim text without tags. The store of such a circuit keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once.
+- `read_circuit` reads a `.chp` file into an object. `from_stim` does the same for Stim text without tags. The store of such a circuit keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once (see below).
 - `sample_detectors` for few shots runs on the object when the samplers draw noise events (`EVENTS` in `sdim/_streams.py`) and the circuit has not been read further, or has loops and at least 512 rows. From 2^20 operations on, and for packed rows with more than 2^20 entries, these calls draw blocks of columns from the object, as calls of many shots do. Calls of at least 256 shots at q = 2, or 64 above, do that when the circuit has more than 2^26 operations. For a shorter circuit that has only been read from a text, they make the table of `FrameForward` from the object, which keeps it for later calls (`text_frame`). `iter_detectors` draws its pieces from the same table. In other cases `FrameForward` reads the arrays, as it is as fast there. The rule for blocks needs the numbers of operations, detectors and observables of an open store. `store_counts` in `native/src/loop_prep.cpp` counts them in its rows and makes no object. The store keeps an object made from its arrays until the circuit changes.
 - `simulate(1)` and `sample_measurements(1, method="tableau")` run `tableau_shot` in `sdim/_circuit_core.py` for a circuit with noise, with loops, or fresh from a file. The draws, the rows, the results, the tableau and both generators are those of the shot without the object. Circuits without noise or loops keep the shot that reads the arrays, and so does a `Program` with its own gates or its own start. At q = 2 and d = 21 a later call went from 199 to 3.0 ms, at q = 3 from 914 to 63 ms, and at d = 3 from 0.61 to 0.03 ms.
 - `sample_measurements` with `EVENTS` runs on the object at prime q for circuits with more than 2^20 operations, for any number of shots. Shorter ones go to `sdim/_measurement_records.py`, whose tables are faster for many shots. The rule only counts operations, since the two ways draw other rows for a seed (`is_long` in `sdim/_frame_forward.py`). `object_plan` in `sdim/_circuit_core.py` makes the plan, which stays with the object. `reference_records` gives the outcomes of the reference shot as an array, with the draws of the tableau, and the results and the tableau wait until somebody reads them. The records come out in blocks of 4,096 columns, so a run holds no more than that and the events of its shots. Detectors come out in the same way. The rows and both generators are those of `FrameForward` on the arrays. A circuit made in Python with a table in its noise keeps that way, since the table can change.
@@ -34,6 +34,24 @@ Raw records at q = 2 with `EVENTS`, from a circuit with a loop for its rounds, o
 
 `sample_detectors` for d = 11 and 100,000 rounds took 3.1 s and 5.1 GB for one shot from the arrays, and takes 0.65 s and 0.19 GB from the object. 1,024 shots take 12 s and 1.9 GB, of which 1.5 GB are the output. A run keeps the records that a later lookback can reach and drops the others, and it holds the runs of a round once for all rounds.
 
+## Text without an object
+
+A gate that sdim writes as several gates, such as `Y`, `CY`, `SQRT_XX` or `MRY`, has them in the table of names in `circuit_core.cpp`. They go in for one target after another, as in the other reader. `test_every_name_gives_an_object_or_is_known_not_to` goes through all names that `from_stim` takes. A text with one of these has no object:
+
+| Instruction | What is missing |
+|---|---|
+| `MXX`, `MYY`, `MZZ` | the reader has to take a pair of qubits as a product of two Paulis, as in `MPP` |
+| `MPAD` | its targets are values, and each one is a record of the ancilla |
+| `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2` | a noise gate with a table of probabilities. The object can hold one, but only with a Python dict next to it |
+| `HERALDED_ERASE`, `HERALDED_PAULI_CHANNEL_1` | the same table on the ancilla and a qubit |
+| `E`, `ELSE_CORRELATED_ERROR` | Pauli products as targets of noise, and a chain of lines that becomes one table |
+| `I_ERROR`, `II_ERROR` | a check of any number of probabilities |
+| `PAULI_EXPECTATION` | a row that holds a Pauli product and records |
+| `MR(p)`, `MRX(p)`, `MRY(p)`, `MY(p)` | the measurement through the ancilla for these names. `M(p)` and `MX(p)` have it |
+| `!` in front of a qubit | an X or Z around the measurement |
+
+A name in small letters, records and qubits together on one line, and most tags with a backslash or a bracket go to the other reader too, and so does a text that is refused.
+
 ## The object
 
 - A row is 8 bytes. 40 bits are the end of its words and 24 bits its kind. The words of all rows are one array of int32.
@@ -57,6 +75,8 @@ A failed allocation raises `MemoryError` and leaves the object as it was. One ca
 - **Noiseless shot.** `core_shot` runs the kernel of `symbol_run.cpp` on these entries. It knows the rounds from the loops and leaves out those that repeat. The records are those of `one_shot`.
 - **Frames.** `core_frame` counts the noise gates of each kind, makes the tiles and blocks as `FrameForward` does, draws the events and runs the gates. The rows are those of `FrameForward` for the same seed, for any number of shots. Large rates and noise with a table need tables that Python makes. For them `_plan_of` in `sdim/_circuit_core.py` lets `ForwardPlan` make its plan from the noise of the object, and the object runs its own rows with it. The gates and the kernel are the same.
 - **Shot with noise.** `noisy_records` runs the noiseless kernel, and the errors go through the circuit as one Pauli next to it. Pauli errors don't change which outcomes are random. Such a record is the number drawn. The kernel goes on with that number minus the shift of the errors at that place, so later records that depend on it are right. The records and both generators after it are those of a tableau shot.
+- **One Pauli string.** `core_string` takes a string through the gates at q = 2, forwards or backwards. It runs for a circuit that has its object already, as one from a `.chp` file or from a text. For other circuits the arrays of the store are read, since making an object takes longer than the string. At q > 2 `pauli_string_qudits` does the same while the text has not been read further. Later the arrays are as fast. Rows of up to four operations go in groups of 64 (`core_groups.hpp`) without a branch on the gate. The first call at q = 2 reads the gates inside loops once for all rounds and writes short loops out (`read_loops` in `core_parts.hpp`). The object keeps that until the circuit changes. It takes 12 bytes for each operation that is written out, and short loops add at most about 2^18 operations plus twice the words of the circuit. A loop around annotations only is left out. A PauliRun uses the same at q = 2. At q > 2 it copies the words of a round.
+- **Words of a `PauliRun`.** `core_words` in `native/src/pauli_store.cpp` writes the words that many strings or all generators go through, for a circuit that has its object already. They equal the words made from the arrays. `circuit_words` and `circuit_string` take the object or the arrays, whichever the circuit has, in one call without Python between. A circuit with more than 2^27 operations goes the older way.
 - **Error model.** It still needs a reader for the entries. It goes backwards, so it takes the list from the end.
 
 What the frames need besides the rows is small. The size of a group of noise gates is a count for each kind. Record offsets, the place of a source in its group and detector numbers are counters that go up during the run. A lookback is counted from the record counter, so a body has the same words in every round. The list of entries is made once for a body and copied for its other rounds, at 32 bytes an entry.
@@ -72,6 +92,13 @@ A second class, `CounterDraws`, takes its numbers from one 64-bit seed and draws
 A noise gate with a `pauli_probs` table or a `prob_dist` needs its params, which Python has. They go into the call as integer bounds on the same 53 bits. A table that isn't valid gives None, with nothing drawn, and the older way raises its error.
 
 The shot keeps its outcomes and errors, 24 bytes for an error, and shares the object. `LazyTableau` runs it again on the tableau when somebody reads that, and checks that the outcomes and flags are the same. The circuit can change in between, since a change copies the object first. The start is the default tableau. A shot from another one takes the older way, and so does a draw that raises.
+
+What the object keeps for later noiseless shots of a circuit that has only been read from a text:
+
+- **`simulate()`.** The first three shots run on the columns of `native/src/column_shot.cpp` at q = 2 below 256 qudits, unless the circuit has many rounds, and else with symbols. The fourth call asks `sdim._symbol_run.keep_forms` for the records as sums of random outcomes, which come from the object, or from arrays where threads share the work. The eighth or a later one asks for a Pauli frame if those are too large, and it comes from arrays. The object holds them, and at 1,000 qubits a later shot takes 0.13 instead of 3 ms.
+- **`sample_measurements(1, method="tableau")`.** At q = 2 the first shot runs on the same columns below 256 qubits, and at any size for a text with a gate such as Y that sdim writes as others, unless the circuit has many rounds. Else it runs with symbols, and `worth_columns` then chooses for the next ones by the repeated rounds, the qubits, the operations and the random outcomes. Columns need n^2 / 2 bytes, so other texts on more than 4096 qubits stay with symbols. At odd q the second call makes the arrays of the circuit once, for `tableau_runner.flat_shot`.
+
+The operations that the columns read (`FlatOps`) and the qudits of the records stay with the object until the circuit changes, the operations at most until the forms are there. The arrays are the object's own (`arrays_of`), and those for the tableau shots go when the store is read. The store of the circuit stays unread, so that the samplers keep to the object. Circuits whose repeated rounds can mostly be left out go on as before, and no arrays are made above $2^{24}$ operations.
 
 ## Running first, analysing later
 

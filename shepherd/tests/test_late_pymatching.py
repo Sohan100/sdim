@@ -118,6 +118,108 @@ assert decoder._certified and not loaded() and not {"scipy", "networkx", "numba"
 """)
 
 
+@native
+def test_a_dense_first_call_does_not_load_it():
+    _run("""
+n = 1500
+rng = np.random.default_rng(3)
+shots = (rng.random((1024, n)) < 0.2).astype(np.uint8)      # more entries than a block, most shots dense
+chances = rng.uniform(0.001, 0.2, (2, n))
+dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chances[0, i], [{i: 1, i + 1: 1}]) for i in range(n - 1)]
+                         + [ErrorMechanism(chances[1, i], [{i: 1, **({n: 1} if i % 3 else {})}]) for i in range(0, n, 4)])
+decoder = compiled(dem)
+found = decoder.decode_shots(shots)
+assert not loaded() and found.any() and not found.all()
+import pymatching
+want = compiled(dem)
+assert np.array_equal(found, want._matching.decode_batch(shots)[:, :1])
+assert np.array_equal(found, decoder.decode_shots(shots.astype(np.int64)))
+""")
+
+
+@native
+def test_weights_of_every_size_give_the_predictions_of_pymatching():
+    _run("""
+rng = np.random.default_rng(5)
+solved = 0
+for trial in range(60):
+    n = int(rng.integers(8, 60))
+    chance = lambda: float(1 / (1 + np.exp(10 ** rng.uniform(-3, 1.4))))     # weights a factor 25,000 apart
+    pairs = {tuple(sorted(rng.choice(n, 2, replace=False).tolist())) for _ in range(4 * n)}
+    pairs |= {(a, a + 1) for a in range(n - 1)}
+    sides = rng.random(n) < 0.5     # the observable of an edge is a difference of its ends in every other graph
+    flips = lambda a, b: sides[a] != sides[b] if trial % 2 else rng.random() < 0.3
+    dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chance(), [{a: 1, b: 1, **({n: 1} if flips(a, b) else {})}])
+                                       for a, b in sorted(pairs)]
+                             + [ErrorMechanism(chance(), [{a: 1}]) for a in range(0, n, 5)])
+    shots = (rng.random((200, n)) < rng.choice([0.05, 0.3])).astype(np.uint8)
+    decoder = compiled(dem)
+    found = np.concatenate([decoder.decode_shots(part) for part in np.split(shots, (1, 40, 90))])
+    solved += decoder._local is not None and decoder._local is not False
+    want = compiled(dem)._matching.decode_batch(shots)[:, :1]
+    assert np.array_equal(found, want), trial
+assert solved > 30
+""")
+
+
+@native
+@pytest.mark.parametrize("share, leaves", ((0.001, False), (0.02, True)))
+def test_a_long_call_with_many_ties_goes_on_by_blocks(share, leaves):
+    """Where many shots are left to PyMatching, the call times it and goes on the way that weighs the two."""
+    _run(f"share, leaves = {share}, {leaves}" + """
+n = 1500
+chance = lambda i: {0: 0.05, 1: 0.02}.get(i % 100, 0.1)     # three weights, but most are equal
+rng = np.random.default_rng(4)
+# Three neighbours that fired can be matched in two ways, which differ in the observable.
+dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chance(i), [{i: 1, i + 1: 1}]) for i in range(n - 1)]
+                         + [ErrorMechanism(chance(i), [{i: 1, **({n: 1} if i % 4 < 2 else {})}]) for i in range(n)])
+shots = (rng.random((2000, n)) < share).astype(np.uint8)
+decoder = compiled(dem)
+found = [decoder.decode_shots(shots) for _ in range(3)]
+packed = decoder._packed[0]
+assert decoder._local.weights == 3 and (packed.share > 0.02) == leaves
+assert (decoder._costs[1] is not None) == leaves and bool(decoder._certified) == leaves
+import pymatching
+want = compiled(dem)._matching.decode_batch(shots)[:, :1]
+assert all(np.array_equal(f, want) for f in found)
+# An argument of the wrong width is refused as a whole, also when the call before left many shots.
+for width in (n - 1, n + 1):
+    decoder = compiled(dem)
+    decoder.decode_shots(shots[:200])
+    assert (decoder._packed[0].share > 0.02) == leaves
+    try:
+        decoder.decode_shots(np.zeros((2000, width), dtype=np.uint8))
+        raise SystemExit("no error")
+    except ValueError as error:
+        assert str(error) == f"detections must have shape (shots, {n}), not (2000, {width})", error
+""")
+
+
+@native
+def test_threads_that_come_together_find_the_same():
+    _run("""
+import threading
+n = 900
+rng = np.random.default_rng(8)
+chances, sides = rng.uniform(0.001, 0.2, (3, n)), rng.random(n) < 0.5
+edge = lambda a, b: {a: 1, b: 1, **({n: 1} if sides[a] != sides[b] else {})}
+dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chances[0, i], [edge(i, i + 1)]) for i in range(n - 1)]
+                         + [ErrorMechanism(chances[1, i], [edge(i, i + 30)]) for i in range(n - 30)]
+                         + [ErrorMechanism(chances[2, i], [{i: 1}]) for i in range(0, n, 30)])
+shots = (rng.random((8, 1300, n)) < 0.08).astype(np.uint8)
+want = [compiled(dem)._matching.decode_batch(s)[:, :1] for s in shots]
+for trial in range(4):
+    decoder = pickle.loads(pickle.dumps(compiled(dem)))
+    found, start = [None] * 8, threading.Barrier(8)
+    def decode(i):
+        start.wait()
+        found[i] = np.concatenate([decoder.decode_shots(shots[i, :5]), decoder.decode_shots(shots[i, 5:])])
+    threads = [threading.Thread(target=decode, args=(i,)) for i in range(8)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert all(np.array_equal(f, w) for f, w in zip(found, want))
+""")
+
+
 def test_without_the_package_the_decoder_is_refused():
     _run("""
 sys.modules["pymatching"] = None

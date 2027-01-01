@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from shepherd.decoder import _loop_table_builder
 from shepherd.decoders import _threads
 from shepherd.decoders._jit import sdim_native
 
@@ -43,8 +44,7 @@ def _tables(decoder, shots: int) -> tuple | None:
     The tables and limits of a decoder for `sample_decode` and `shots` more shots, or None for one that the loop does not take,
     or not yet.
     """
-    # Of the class itself: a subclass can decode in another way.
-    tables = type(decoder).__dict__.get("_loop_tables")
+    tables = _loop_table_builder(decoder)
     return None if tables is None else tables(decoder, shots)
 
 

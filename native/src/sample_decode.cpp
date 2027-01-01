@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 #include "interrupt.hpp"
 #include "poisson_sparse.hpp"
 #include "shot_decoder.hpp"
@@ -58,7 +59,7 @@ struct Left {
 
 // A tile that several threads decode in parts. The first one to come draws it, and the last one to leave drops its rows.
 struct Shared {
-    std::once_flag drawn;
+    sdim_native::Once<std::mutex> drawn;
     SparseOut rows;
     std::vector<int64_t> offsets;       // of the parts in `rows`, for their first shots
     std::atomic<int64_t> parts{kParts};
@@ -202,7 +203,7 @@ nb::tuple sample_decode(nb::handle rows, nb::handle tables, int64_t max_cells, i
             const auto part = [&](int64_t task) {
                 const int64_t t = task % tiles, k = task / tiles;
                 Shared& now = shared[static_cast<std::size_t>(t)];
-                std::call_once(now.drawn, [&] {
+                now.drawn.call([&] {
                     now.rows.clear();
                     source->draw_tile(begin + t, detectors, detectors + observables, isa, now.rows);
                     int64_t sum = 0;

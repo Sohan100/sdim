@@ -248,6 +248,9 @@ def xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx):
                     obs[fs[k], t >> 3] ^= mask
 
 
+_ORIGINAL_XOR = xor_plain_ranges
+
+
 @_kernel(nogil=True, boundscheck=True)
 def split_packed(data, rows, nd, dets, obs):
     """Scatter law rows while splitting the shared byte at the detector boundary."""

@@ -2,7 +2,7 @@
 Measurement records from one fill for each random outcome, by the rules of `docs/design/measurement-records.md`.
 
 `plan_of` reads the circuits and finds the relations between the records with their constants
-(native/src/record_relations.cpp). The detectors of the relations come from the plan of `sdim._frame_forward`, and
+(native/src/record_search.hpp). The detectors of the relations come from the plan of `sdim._frame_forward`, and
 native/src/record_rows.cpp turns them and the fills into records. Without the extension `sdim._measurement_records_kernel`
 does both, with constants from one shot on the tableau, and gives the same rows.
 """
@@ -411,7 +411,8 @@ def _part_relations(native, n: int, p: int, e: int, gates, factors, most: int) -
     """What `_relations` gives mod the prime power p**e, for sdim._composite_records.relations_of."""
     if e == 1:
         return _relations(native, n, p, gates, factors, most)
-    # The search mod p is many times faster. On all circuits that we tried, the one mod p**e has too many terms where it has.
+    # The search mod p is many times faster. Where it refuses, the one mod p**e nearly always does. Some ladders of CNOT gates
+    # would have relations under the limit, and their records come from the frames too.
     if n >= _FEWEST_QUDITS and _relations(native, n, p, gates, factors % p, most) is None:
         return None
     if native is not None:
@@ -430,22 +431,25 @@ def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:
     if type(store) is not _OperationStore or store.closed:
         return None, None
     try:
-        with store:
-            store._packed()
-            made, kinds = native.FrameForward(n, q), _Kinds(q)
-            if not sums:
-                made.leave_sums()
-            found = made.read_plain(store, frame._plain_rate, kinds.fixed_factor)
-            if found == 1:
-                return made, None
-            if found == 2:
-                made = native.FrameForward(n, q)
-                if not sums:
-                    made.leave_sums()
-                if made.read(store, kinds.store_row, kinds.store_factor):
-                    return made, kinds
+        return store.held(_read_held, native, store, n, q, sums)
     except frame._Unusual:
-        pass
+        return None, None
+
+
+def _read_held(native, store, n: int, q: int, sums: bool) -> tuple:
+    store._packed()
+    made, kinds = native.FrameForward(n, q), _Kinds(q)
+    if not sums:
+        made.leave_sums()
+    found = made.read_plain(store, frame._plain_rate, kinds.fixed_factor)
+    if found == 1:
+        return made, None
+    if found == 2:
+        made = native.FrameForward(n, q)
+        if not sums:
+            made.leave_sums()
+        if made.read(store, kinds.store_row, kinds.store_factor):
+            return made, kinds
     return None, None
 
 
@@ -588,8 +592,8 @@ def _leave(program, plan: RecordPlan, initial) -> None:
 
 
 _made_calls: tuple = None, None        # the extension and its _RecordCalls
-# A first call for more values than this takes its array from the pool of large ones.
-_SMALL_OUTPUT = 1 << 17
+# A first call for more values than this goes the way of a large one.
+_SMALL_OUTPUT = 1 << 20
 
 
 def next_calls():
@@ -625,6 +629,9 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     if len(circuits) != 1 or circuits[0].dimension != q:
         return None
     given, dtype = dtype, _sample_dtype(dtype, q)
+    # The conversion can run code of the user that sets other circuits. That of a dtype object, as in the second call, can't.
+    if program.circuits is not circuits and not isinstance(given, np.dtype):
+        return few_records(program, shots, dtype, bit_packed, reset_columns, more)
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
@@ -691,23 +698,24 @@ def has_noise(circuit) -> bool:
     store = operations_of(circuit)
     if type(store) is not _OperationStore or store.closed or store.odd:
         return False
-    with store:
-        store._packed()
-        if store.folded or store.closed:
-            return False
-        gates = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
-        return bool(((gates == _N1) | (gates == _N2)).any())
+    gates = store.held(_plain_gates, store)
+    return gates is not None and bool(((gates == _N1) | (gates == _N2)).any())
+
+
+def _plain_gates(store):
+    """The gate ids of the packed rows of a store, or None where they do not show all of its calls. Call with the lock."""
+    store._packed()
+    if store.folded or store.closed:
+        return None
+    return np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
 
 
 def _has_no_mul(store) -> bool:
     """Whether the packed rows of an open store show that it has no MUL. False for a store that they do not show all of."""
     if store.odd:
         return False
-    with store:
-        store._packed()
-        if store.folded or store.closed:
-            return False
-        return not bool((np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"] == _MUL).any())
+    gates = store.held(_plain_gates, store)
+    return gates is not None and not bool((gates == _MUL).any())
 
 
 def _first_plan(circuits: list, n: int, q: int, reset_columns: bool) -> RecordPlan | None:

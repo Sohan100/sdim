@@ -207,7 +207,7 @@ class QECC(ABC):
         q, n = self.dimension, stabs[0].num_qudits
         s = np.array([st.x_powers + st.z_powers for st in stabs], dtype=np.int64) % q
         # Every pair of generators must commute: S_x S_z^T - S_z S_x^T == 0 (mod q).
-        clash = (s[:, :n] @ s[:, n:].T - s[:, n:] @ s[:, :n].T) % q
+        clash = (gf_q.matmul(s[:, :n], s[:, n:].T, q) - gf_q.matmul(s[:, n:], s[:, :n].T, q)) % q
         if clash.any():
             i, j = map(int, np.argwhere(clash)[0])
             raise ValueError(f"{type(self).__name__}: stabilizers {i} and {j} do not commute "
@@ -217,7 +217,7 @@ class QECC(ABC):
         cands = list(gf_q.quotient_basis(centralizer, s, q))
 
         def omega(a: np.ndarray, b: np.ndarray) -> int:
-            return int((a[:n] @ b[n:] - a[n:] @ b[:n]) % q)
+            return int(((a[:n] * b[n:] % q).sum() - (a[n:] * b[:n] % q).sum()) % q)
 
         xs: list[PauliString] = []
         zs: list[PauliString] = []

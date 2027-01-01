@@ -86,6 +86,8 @@ public:
     const std::vector<CoreKind>& kinds() const { return kinds_; }
     const std::vector<std::string>& tags() const { return tags_; }
     const std::int32_t* words() const { return words_.data(); }
+    std::int64_t word_count() const { return static_cast<std::int64_t>(words_.size()); }
+    const std::uint64_t* row_data() const { return rows_.data(); }
     // For walk_circuit.
     std::int64_t body(std::int64_t row) const { return kind(row).shape == CoreShape::loop ? words_[static_cast<std::size_t>(start(row)) + 2] : -1; }
     std::int64_t rounds(std::int64_t row) const {
@@ -101,6 +103,9 @@ public:
     void open_loop(std::int64_t rounds, bool own = false);
     void close_loop();
     bool in_loop() const { return !open_.empty(); }
+    // Whether the text had gates such as Y or SQRT_XX, see worth_columns of circuit_core_calls.cpp. A copy or a joined circuit keeps it.
+    bool rewritten() const { return rewritten_; }
+    void set_rewritten() { rewritten_ = true; }
     // The records of M and M_X before the next row, in the first round of the loops that are open.
     std::int64_t measured() const { return totals_.measured; }
     // The rows of another circuit with the same q, `times` in a row, as one loop when that is more than once. It may be this one.
@@ -111,6 +116,9 @@ public:
         if (n > kMostQudits) throw std::invalid_argument("a size is out of range");
         if (n > n_) n_ = n;
     }
+    // Qudit `from`, the last one, becomes qudit `to`, which is then the last one. No row may name a qudit in between, and `from`
+    // may only be in gates on one or two qudits.
+    void move_last(std::int32_t from, std::int32_t to);
     std::size_t bytes() const { return 8 * rows_.capacity() + 4 * words_.capacity() + sizeof(CoreKind) * kinds_.capacity(); }
 
 private:
@@ -131,11 +139,13 @@ private:
     std::unordered_map<std::string, std::int32_t> known_tags_;              // once there are more than a few
     std::vector<Open> open_;
     CoreTotals totals_;
+    bool rewritten_ = false;
 };
 
 // Reads Stim's text for a prime q. Returns null for text that the reader of sdim.stim_io has to look at, which also words the
-// errors.
-std::shared_ptr<CircuitCore> read_core(std::string_view text, std::int64_t q, std::int64_t most);
+// errors. A noisy measurement or an MPP goes through an ancilla, the qudit after the last one of the text. `ancilla_uses` gets the number of
+// operations on it.
+std::shared_ptr<CircuitCore> read_core(std::string_view text, std::int64_t q, std::int64_t most, std::int64_t& ancilla_uses);
 
 // A row as an engine runs it, or several that follow each other with the same kind. A loop gives the rows of its body again for each round, with the same pointers.
 struct CoreRun {

@@ -194,11 +194,31 @@ struct ResponseScratch {
     }
 };
 
+// Codes with one or two consecutive X,Z pairs in qudit order. Check the
+// actual table, since direct callers can use other layouts. One word covers
+// all standard codes. Any remaining codes use the general probe loop.
+struct ProbePairs {
+    uint64_t bits = 0;
+
+    ProbePairs(I64Span count, I64Span second, I64Span kind) {
+        for (size_t c = 0; c < count.n && c < 64; ++c) {
+            if (count.p[c] != 2 && count.p[c] != 4) continue;
+            const size_t n = static_cast<size_t>(count.p[c]);
+            size_t k = 0;
+            while (k < n && (second.p[4 * c + k] != 0) == (k >= 2) && kind.p[4 * c + k] == int64_t(k & 1)) ++k;
+            if (k == n) bits |= uint64_t{1} << c;
+        }
+    }
+
+    bool has(int64_t c) const { return static_cast<uint64_t>(c) < 64 && ((bits >> c) & 1); }
+};
+
 // The probes of the noise gates: gate i has the probes start[i] .. start[i + 1] - 1, at the state after gate op[i], each of the
-// X or Z (kind) of its first or second qudit. `order` has the gates by op.
+// X or Z (kind) of its first or second qudit. `order` has the gates by op, or is null for gates already in order.
 struct NoiseProbes {
     const int64_t *op, *codes, *q0, *q1, *start, *second, *kind, *order;
     size_t n;
+    ProbePairs pairs;
 };
 
 // sdim.dem._backward_kernel: the response of every noise probe, (ptr, tgt, val) in probe order, and the targets that are random
@@ -221,12 +241,14 @@ public:
         ends_.assign(2, 0);
         const auto size = static_cast<size_t>(rptr[n_records] - rptr[0]);
         targets_.resize(std::max({size_t{1024}, 2 * size, targets_.capacity()}));
-        coefs_.resize(targets_.size());
+        // At q = 2 every retained coefficient is 1. Store just the targets and fill
+        // the public coefficient column once, after finding the output lengths.
+        if (!kTwo) coefs_.resize(targets_.size());
         size_t k = 0;
         for (size_t r = 0; r < n_records; ++r) {
             for (int64_t i = rptr[r]; i < rptr[r + 1]; ++i) {
                 targets_[k] = static_cast<uint32_t>(rtgt[i]);
-                coefs_[k] = static_cast<uint32_t>(rcoef[i]);
+                if (!kTwo) coefs_[k] = static_cast<uint32_t>(rcoef[i]);
                 k += rcoef[i] != 0;
             }
             ends_.push_back(k);
@@ -238,12 +260,20 @@ public:
         Reached* maps = s_.maps.data();
         size_t left = noise.n;
         for (int64_t op = n_ops - 1;; --op) {
-            for (; left && noise.op[noise.order[left - 1]] >= op; --left) {
-                const int64_t i = noise.order[left - 1];
-                const int64_t *second = noise.second + 4 * noise.codes[i], *kind = noise.kind + 4 * noise.codes[i];
-                const int64_t qudits[2] = {noise.q0[i], noise.q1[i]};
+            for (; left; --left) {
+                const int64_t i = noise.order ? noise.order[left - 1] : static_cast<int64_t>(left - 1);
+                if (noise.op[i] < op) break;
+                const int64_t n = noise.start[i + 1] - noise.start[i];
+                if (!n) continue;
                 Reached* to = s_.probes.data() + noise.start[i];
-                for (int64_t k = 0; k < noise.start[i + 1] - noise.start[i]; ++k) to[k] = maps[2 * qudits[second[k] != 0] + kind[k]];
+                if (noise.pairs.has(noise.codes[i])) {
+                    std::copy_n(maps + 2 * noise.q0[i], 2, to);
+                    if (n == 4) std::copy_n(maps + 2 * noise.q1[i], 2, to + 2);
+                } else {
+                    const int64_t *second = noise.second + 4 * noise.codes[i], *kind = noise.kind + 4 * noise.codes[i];
+                    const int64_t qudits[2] = {noise.q0[i], noise.q1[i]};
+                    for (int64_t k = 0; k < n; ++k) to[k] = maps[2 * qudits[second[k] != 0] + kind[k]];
+                }
             }
             if (op < 0) break;
             const int64_t g = gid[op];
@@ -286,12 +316,13 @@ public:
             ptr[i + 1] = ptr[i] + static_cast<int64_t>(ends_[set + 1] - ends_[set]);
         }
         tgt.resize(static_cast<size_t>(ptr[n]));
-        val.resize(tgt.size());
+        if (kTwo) val.assign(tgt.size(), 1);
+        else val.resize(tgt.size());
         int64_t *t = tgt.data(), *y = val.data();
         for (const Reached& r : s_.probes) {
             for (size_t i = ends_[r.set]; i < ends_[r.set + 1]; ++i) {
                 *t++ = targets_[i];
-                *y++ = kTwo || r.scale == 1 ? coefs_[i] : static_cast<int64_t>(uint64_t{r.scale} * coefs_[i] % d_);
+                if (!kTwo) *y++ = static_cast<int64_t>(scaled(coefs_[i], r.scale));
             }
         }
     }
@@ -304,6 +335,14 @@ private:
 
     void negate(Reached& r) const {
         if (!kTwo) r.scale = static_cast<uint32_t>(d_ - r.scale);   // a scale is never 0
+    }
+
+    // Only nonzero coefficients are stored. The scales +1 and -1 cover all
+    // invertible factors at q = 3 and the common signs of Clifford gates.
+    uint64_t scaled(uint32_t v, uint32_t factor) const {
+        if (factor == 1) return v;
+        if (factor == d_ - 1) return d_ - v;
+        return uint64_t{factor} * v % d_;
     }
 
     // a += b, or a -= b.
@@ -330,7 +369,7 @@ private:
         if (ends_.back() + need > targets_.size()) collect(b, need);
         const size_t old = ends_.back(), i1 = ends_[a.set + 1], j1 = ends_[b.set + 1];
         size_t i = ends_[a.set], j = ends_[b.set], k = old;
-        uint32_t *t = targets_.data(), *c = coefs_.data();
+        uint32_t* t = targets_.data();
         if (kTwo) {
             while (i < i1 && j < j1) {
                 const uint32_t u = t[i], v = t[j];
@@ -341,13 +380,13 @@ private:
             }
             while (i < i1) t[k++] = t[i++];
             while (j < j1) t[k++] = t[j++];
-            std::fill(c + old, c + k, 1u);
         } else {
+            uint32_t* c = coefs_.data();
             while (i < i1 || j < j1) {
                 const uint64_t u = i < i1 ? t[i] : ~uint64_t{0}, v = j < j1 ? t[j] : ~uint64_t{0};
                 uint64_t value = 0;
-                if (u <= v) value += uint64_t{a.scale} * c[i++] % d_;
-                if (v <= u) value += uint64_t{b.scale} * c[j++] % d_;
+                if (u <= v) value += scaled(c[i++], a.scale);
+                if (v <= u) value += scaled(c[j++], b.scale);
                 value -= value >= d_ ? d_ : 0;
                 t[k] = static_cast<uint32_t>(std::min(u, v));
                 c[k] = static_cast<uint32_t>(value);
@@ -374,18 +413,18 @@ private:
         size_t live = 0;
         for (size_t i = 0; i < moved.size(); ++i) live += moved[i] ? ends_[i + 1] - ends_[i] : 0;
         s_.new_targets.resize(std::max(2 * (live + need), s_.new_targets.capacity()));
-        s_.new_coefs.resize(s_.new_targets.size());
+        if (!kTwo) s_.new_coefs.resize(s_.new_targets.size());
         s_.new_ends.assign(1, 0);
         for (size_t i = 0; i < moved.size(); ++i) {
             if (!moved[i]) continue;
             const size_t from = ends_[i], to = s_.new_ends.back(), n = ends_[i + 1] - from;
             std::copy_n(targets_.data() + from, n, s_.new_targets.data() + to);
-            std::copy_n(coefs_.data() + from, n, s_.new_coefs.data() + to);
+            if (!kTwo) std::copy_n(coefs_.data() + from, n, s_.new_coefs.data() + to);
             moved[i] = static_cast<uint32_t>(s_.new_ends.size() - 1);
             s_.new_ends.push_back(to + n);
         }
         targets_.swap(s_.new_targets);
-        coefs_.swap(s_.new_coefs);
+        if (!kTwo) coefs_.swap(s_.new_coefs);
         ends_.swap(s_.new_ends);
         for (Reached& r : s_.maps) r.set = moved[r.set];
         for (Reached& r : s_.probes) r.set = moved[r.set];
@@ -449,6 +488,9 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
         q1.n != n_gates || gate_op.n != n_gates || probe_qudit_table.n != 4 * probe_count.n ||
         probe_kind_table.n != 4 * probe_count.n || code_two_qudit.n != probe_count.n)
         return -1;
+    // Set zero, one set per record and at most two additional sets per gate.
+    // Reached::set and the next offset in ends_ must both fit in uint32_t.
+    if (rptr.n > UINT32_MAX || gid.n > (UINT32_MAX - rptr.n) / 2) return -1;
     if (!responses_args_ok(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, probe_count, probe_kind_table, d,
                            n_qudits))
         return -1;
@@ -464,9 +506,16 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
     // The qudits of all probes: those of the noise gates that a probe acts on, and those of M, M_X and RESET.
     int64_t lo = 0, hi = -1;
     const auto see = [&](int64_t q) { lo = std::min(lo, q), hi = std::max(hi, q); };
+    const ProbePairs pairs(probe_count, probe_qudit_table, probe_kind_table);
     bool sorted = true;
     for (size_t i = 0; i < n_gates; ++i) {
-        for (int64_t k = 0; k < probe_count.p[c[i]]; ++k) see(probe_qudit_table.p[4 * c[i] + k] == 0 ? q0.p[i] : q1.p[i]);
+        const int64_t n = probe_count.p[c[i]];
+        if (pairs.has(c[i])) {
+            see(q0.p[i]);
+            if (n == 4) see(q1.p[i]);
+        } else {
+            for (int64_t k = 0; k < n; ++k) see(probe_qudit_table.p[4 * c[i] + k] == 0 ? q0.p[i] : q1.p[i]);
+        }
         sorted = sorted && (i == 0 || gate_op.p[i - 1] <= gate_op.p[i]);
     }
     for (int64_t i = 0; i < n_ops; ++i)
@@ -484,16 +533,18 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
         if (probe_count.p[c[i]] && (gate_op.p[i] < -1 || gate_op.p[i] >= n_ops)) return -1;
     for (int64_t i = 0; i < n_ops; ++i) {
         const int64_t r = rec_of_op.p[i];
-        if (r >= 0 && r + 1 >= static_cast<int64_t>(rptr.n)) return -1;
+        if (r >= 0 && static_cast<uint64_t>(r) >= rptr.n - 1) return -1;
     }
     ScratchLease<ResponseScratch> lease;
     ResponseScratch& scratch = *lease;
     std::vector<int64_t>& order = scratch.order;
-    order.resize(n_gates);
-    std::iota(order.begin(), order.end(), 0);
-    if (!sorted) std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) { return gate_op.p[a] < gate_op.p[b]; });
-    const NoiseProbes noise{gate_op.p, c, q0.p, q1.p, probe_start.data(), probe_qudit_table.p, probe_kind_table.p, order.data(),
-                            n_gates};
+    if (!sorted) {
+        order.resize(n_gates);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) { return gate_op.p[a] < gate_op.p[b]; });
+    }
+    const NoiseProbes noise{gate_op.p, c, q0.p, q1.p, probe_start.data(), probe_qudit_table.p, probe_kind_table.p,
+                            sorted ? nullptr : order.data(), n_gates, pairs};
     std::vector<int64_t>& ptr = result.ptr;
     std::vector<int64_t>& tgt = result.tgt;
     std::vector<int64_t>& val = result.val;

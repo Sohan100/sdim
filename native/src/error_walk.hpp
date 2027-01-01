@@ -4,12 +4,15 @@
 
 #include "circuit_core.hpp"
 #include "dem_parts.hpp"
+#include "scratch_lease.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <new>
 #include <numeric>
 #include <unordered_map>
 #include <utility>
@@ -34,6 +37,27 @@ struct Reached {
     uint32_t set = 0, scale = 1;
 };
 
+// What a thread keeps of the arrays of written lines for its next call, in bytes.
+constexpr size_t kKeptBytes = size_t{4} << 20;
+
+// Entries that a resize leaves unfilled. The system gives memory only for those that the walk writes.
+template <typename T>
+struct Unfilled : std::allocator<T> {
+    template <typename U>
+    struct rebind {
+        using other = Unfilled<U>;
+    };
+    template <typename U>
+    void construct(U* at) noexcept {
+        ::new (static_cast<void*>(at)) U;
+    }
+    template <typename U, typename... Args>
+    void construct(U* at, Args&&... args) {
+        ::new (static_cast<void*>(at)) U(std::forward<Args>(args)...);
+    }
+};
+using Entries = std::vector<uint32_t, Unfilled<uint32_t>>;
+
 // Sets of targets with coefficients mod q, each sorted by target. A set never changes once it is made, so qudits and noise
 // gates share them, each with a factor. The sums are those of sdim.dem._backward_kernel.
 class Sets {
@@ -43,9 +67,17 @@ public:
     // The roots: what `collect` keeps. The walk fills them.
     std::vector<Reached> maps;      // X and Z of each qudit
     std::vector<Reached> probes;    // of each noise gate, in the order of the walk
+    // With `few` only the qudits in `used` have maps that are ever filled, and nothing goes over the others.
+    std::vector<int32_t> used;
+    bool few = false;
+
+    size_t filled() const { return few ? 2 * used.size() : maps.size(); }
+    const Reached& filled(size_t i) const { return maps[place(i)]; }
 
     size_t written() const { return written_; }
     bool empty(const Reached& r) const { return ends_[r.set] == ends_[r.set + 1]; }
+    // The lowest target of a set that is not empty.
+    uint32_t lowest(const Reached& r) const { return targets_[ends_[r.set]]; }
     size_t size(const Reached& r) const { return ends_[r.set + 1] - ends_[r.set]; }
 
     void negate(Reached& r) const {
@@ -86,19 +118,14 @@ public:
             return;
         }
         room(b, size(a) + size(b));
-        const size_t old = ends_.back(), i1 = ends_[a.set + 1], j1 = ends_[b.set + 1];
-        size_t i = ends_[a.set], j = ends_[b.set], k = old;
-        uint32_t *t = targets_.data(), *c = coefs_.data();
-        while (i < i1 || j < j1) {
-            const uint64_t u = i < i1 ? t[i] : ~uint64_t{0}, v = j < j1 ? t[j] : ~uint64_t{0};
-            uint64_t value = 0;
-            if (u <= v) value += uint64_t{a.scale} * c[i++] % d_;
-            if (v <= u) value += uint64_t{b.scale} * c[j++] % d_;
-            value -= value >= d_ ? d_ : 0;
-            t[k] = static_cast<uint32_t>(std::min(u, v));
-            c[k] = static_cast<uint32_t>(value);
-            k += value != 0;
-        }
+        const size_t old = ends_.back();
+        // Most factors are 1, and a division for each entry would take longer than the rest.
+        const uint64_t d = d_, by_a = a.scale, by_b = b.scale;
+        const auto as_is = [](uint32_t c) { return uint64_t{c}; };
+        const size_t k = by_a == 1 && by_b == 1
+                             ? merged(a, b, as_is, as_is)
+                             : by_a == 1 ? merged(a, b, as_is, [=](uint32_t c) { return by_b * c % d; })
+                                         : merged(a, b, [=](uint32_t c) { return by_a * c % d; }, [=](uint32_t c) { return by_b * c % d; });
         if (k == old) {
             a = {};
             return;
@@ -111,32 +138,49 @@ public:
     // The entries of a set as they are, one target and coefficient after another.
     template <typename Each>
     void each(const Reached& r, Each&& f) const {
-        for (size_t i = ends_[r.set]; i < ends_[r.set + 1]; ++i)
-            f(targets_[i], static_cast<uint32_t>(uint64_t{r.scale} * coefs_[i] % d_));
+        const size_t end = ends_[r.set + 1];
+        if (r.scale == 1) {
+            for (size_t i = ends_[r.set]; i < end; ++i) f(targets_[i], coefs_[i]);
+            return;
+        }
+        for (size_t i = ends_[r.set]; i < end; ++i) f(targets_[i], static_cast<uint32_t>(uint64_t{r.scale} * coefs_[i] % d_));
     }
 
-    // Drops the maps and every set that no noise gate holds.
-    void trim() {
+    // Drops the maps and every set that no noise gate holds. With `keep` the room that is left over goes too, which takes a
+    // copy.
+    void trim(bool keep) {
         maps.clear();
         maps.shrink_to_fit();
-        probes.shrink_to_fit();
-        std::vector<uint32_t> moved(ends_.size() - 1, 0), targets, coefs;
-        std::vector<size_t> ends{0};
+        used.clear();
+        used.shrink_to_fit();
+        Entries().swap(spare_targets_);
+        Entries().swap(spare_coefs_);
+        std::vector<uint32_t> moved(ends_.size() - 1, 0);
         moved[0] = 1;
         for (const Reached& r : probes) moved[r.set] = 1;
-        for (size_t i = 0; i < moved.size(); ++i) {
-            if (!moved[i]) continue;
-            targets.insert(targets.end(), targets_.begin() + static_cast<std::ptrdiff_t>(ends_[i]),
-                           targets_.begin() + static_cast<std::ptrdiff_t>(ends_[i + 1]));
-            coefs.insert(coefs.end(), coefs_.begin() + static_cast<std::ptrdiff_t>(ends_[i]),
-                         coefs_.begin() + static_cast<std::ptrdiff_t>(ends_[i + 1]));
-            moved[i] = static_cast<uint32_t>(ends.size() - 1);
-            ends.push_back(targets.size());
+        size_t made = 0, live = 0;
+        for (size_t i = 0, from = 0; i < moved.size(); ++i) {
+            const size_t end = ends_[i + 1], n = end - from;
+            if (moved[i]) {
+                if (live != from) {
+                    std::copy_n(targets_.data() + from, n, targets_.data() + live);
+                    std::copy_n(coefs_.data() + from, n, coefs_.data() + live);
+                }
+                moved[i] = static_cast<uint32_t>(made);
+                live += n;
+                ends_[++made] = live;
+            }
+            from = end;
         }
-        targets_ = targets;
-        coefs_ = coefs;
-        ends_ = ends;
+        ends_.resize(made + 1);
         for (Reached& r : probes) r.set = moved[r.set];
+        if (!keep && targets_.size() <= 4 * (live + 1024)) return;
+        probes.shrink_to_fit();
+        ends_.shrink_to_fit();
+        const auto end = static_cast<std::ptrdiff_t>(live);
+        Entries targets(targets_.begin(), targets_.begin() + end), coefs(coefs_.begin(), coefs_.begin() + end);
+        targets_.swap(targets);
+        coefs_.swap(coefs);
     }
 
     size_t bytes() const {
@@ -145,6 +189,30 @@ public:
     }
 
 private:
+    size_t place(size_t i) const { return few ? 2 * static_cast<size_t>(used[i / 2]) + i % 2 : i; }
+
+    // Writes the sum of two sets behind the last one, their coefficients read through `of_a` and `of_b`, and gives its end.
+    template <typename OfA, typename OfB>
+    size_t merged(const Reached& a, const Reached& b, OfA&& of_a, OfB&& of_b) {
+        const uint64_t d = d_;
+        const size_t i1 = ends_[a.set + 1], j1 = ends_[b.set + 1];
+        size_t i = ends_[a.set], j = ends_[b.set], k = ends_.back();
+        uint32_t *t = targets_.data(), *c = coefs_.data();
+        while (i < i1 && j < j1) {
+            const uint32_t u = t[i], v = t[j];
+            uint64_t value = 0;
+            if (u <= v) value += of_a(c[i++]);
+            if (v <= u) value += of_b(c[j++]);
+            value -= value >= d ? d : 0;
+            t[k] = std::min(u, v);
+            c[k] = static_cast<uint32_t>(value);
+            k += value != 0;
+        }
+        for (; i < i1; ++i, ++k) t[k] = t[i], c[k] = static_cast<uint32_t>(of_a(c[i]));
+        for (; j < j1; ++j, ++k) t[k] = t[j], c[k] = static_cast<uint32_t>(of_b(c[j]));
+        return k;
+    }
+
     // Room for `need` entries more, keeping every set.
     void grow(size_t need) {
         targets_.resize(2 * (ends_.back() + need));
@@ -157,12 +225,18 @@ private:
         std::vector<uint32_t> moved(ends_.size() - 1, 0);
         const auto hold = [&](const Reached& r) { moved[r.set] = 1; };
         moved[0] = 1;
-        for (const Reached& r : maps) hold(r);
+        for (size_t i = 0; i < filled(); ++i) hold(filled(i));
         for (const Reached& r : probes) hold(r);
         hold(b);
         size_t live = 0;
         for (size_t i = 0; i < moved.size(); ++i) live += moved[i] ? ends_[i + 1] - ends_[i] : 0;
-        std::vector<uint32_t> targets(std::max({size_t{1024}, 2 * (live + need), targets_.size()})), coefs(targets.size());
+        // The arrays of the time before, so that a long walk doesn't take new memory each time.
+        Entries &targets = spare_targets_, &coefs = spare_coefs_;
+        const size_t size = std::max({size_t{1024}, 2 * (live + need), targets_.size()});
+        targets.clear();        // so that a resize copies nothing
+        coefs.clear();
+        targets.resize(size);
+        coefs.resize(targets.size());
         std::vector<size_t> ends{0};
         for (size_t i = 0; i < moved.size(); ++i) {
             if (!moved[i]) continue;
@@ -175,7 +249,7 @@ private:
         targets_.swap(targets);
         coefs_.swap(coefs);
         ends_.swap(ends);
-        for (Reached& r : maps) r.set = moved[r.set];
+        for (size_t i = 0; i < filled(); ++i) maps[place(i)].set = moved[maps[place(i)].set];
         for (Reached& r : probes) r.set = moved[r.set];
         b.set = moved[b.set];
     }
@@ -183,7 +257,7 @@ private:
     size_t written_ = 0;                            // entries that have been made
     uint64_t d_;
     std::vector<size_t> ends_;                      // set i has the entries ends[i] .. ends[i + 1] - 1
-    std::vector<uint32_t> targets_, coefs_;
+    Entries targets_, coefs_, spare_targets_, spare_coefs_;
 };
 
 // The operations of the rows [first, end) that sdim counts in its IR, which leaves the identity out, with the rounds of all
@@ -249,6 +323,7 @@ class Walk {
 public:
     explicit Walk(const CircuitCore& core) : core_(core), d_(static_cast<uint64_t>(core.dimension())), sets_(d_) {}
 
+
     // A detector or observable whose text has no words in the object, such as one whose records cancel: the records that the
     // text needs before it, and the sum. By params slot.
     struct Text {
@@ -301,6 +376,7 @@ public:
         if (!count_operations(core_, 0, core_.rows(), ir_)) return false;
         operations = ir_;
         sets_.maps.assign(2 * static_cast<size_t>(core_.qudits()), Reached{});
+        sets_.few = few_qudits(0, core_.rows(), core_.qudits() / 4, sets_.used);
         head_.assign(64, -1);
         measured_ = totals.measured;
         detectors_ = kMostFolded;
@@ -313,8 +389,8 @@ public:
         observables_ = totals.observables;
         if (!walk(0, core_.rows())) return false;
         // The Z of every qudit is random at the start.
-        for (size_t m = 1; m < sets_.maps.size(); m += 2)
-            if (!fixed(sets_.maps[m])) return false;
+        for (size_t m = 1; m < sets_.filled(); m += 2)
+            if (!fixed(sets_.filled(m))) return false;
         return pending_ == 0;
     }
 
@@ -333,6 +409,22 @@ public:
         std::vector<int64_t> ir, table_of, probe_start, ptr, tgt, val;
         std::vector<int32_t> det_slots, obs_slots;
         bool stopped = false;       // by `interrupted`, and then the rest is not filled
+
+        // For a ScratchLease (scratch_lease.hpp).
+        void trim() {
+            trim_vectors(kKeptBytes, gates.codes, gates.q0, gates.q1, gates.gate, gates.prob, gates.pi, ir, table_of,
+                         probe_start, ptr, tgt, val, det_slots, obs_slots);
+        }
+        void clear() {
+            for (std::vector<int64_t>* each :
+                 {&gates.codes, &gates.q0, &gates.q1, &gates.gate, &ir, &table_of, &probe_start, &ptr, &tgt, &val})
+                each->clear();
+            gates.prob.clear();
+            gates.pi.clear();
+            det_slots.clear();
+            obs_slots.clear();
+            stopped = false;
+        }
     };
 
     // The blocks with `copies[i]` more passes of top block i, counted in the order of the walk, or as the walk left them.
@@ -412,9 +504,12 @@ public:
         const size_t g = copy.gate;
         // The probes of a gate went in from its last to its first.
         for (size_t p = first_probe[g + 1]; p-- > first_probe[g];) {
+            size_t at = out.tgt.size();
+            out.tgt.resize(at + sets_.size(sets_.probes[p]));
+            out.val.resize(out.tgt.size());
             response(p, copy.det - det0, detectors, [&](int64_t target, uint32_t value) {
-                out.tgt.push_back(target);
-                out.val.push_back(value);
+                out.tgt[at] = target;
+                out.val[at++] = value;
             });
             out.ptr.push_back(static_cast<int64_t>(out.tgt.size()));
         }
@@ -429,25 +524,32 @@ public:
         out.table_of.push_back(table_of[g]);
     }
 
-    Written write(const std::vector<Block>& list) const {
-        Written out;
+    // Only the slots of the labels of what `write` gives. `out` is empty.
+    void label_slots(const std::vector<Block>& list, Written& out) const {
         expand_labels(list, 0, det_slots.size(), out.det_slots);
         std::reverse(out.det_slots.begin(), out.det_slots.end());
         out.obs_slots.assign(obs_slots.rbegin(), obs_slots.rend());
+    }
+
+    void write(const std::vector<Block>& list, Written& out) const {
+        label_slots(list, out);
         const std::vector<Copy> copies = order(list);
         const std::vector<size_t> first_probe = first_probes();
         const int64_t detectors = totals_with(list).first;
         out.probe_start.assign(1, 0);
         out.ptr.assign(1, 0);
-        size_t done = 0;
+        size_t entries = 0, done = 0;
+        for (const Copy& copy : copies)
+            for (size_t p = first_probe[copy.gate]; p < first_probe[copy.gate + 1]; ++p) entries += sets_.size(sets_.probes[p]);
+        out.tgt.reserve(entries);
+        out.val.reserve(entries);
         for (const Copy& copy : copies) {
             if (++done % (1 << 16) == 0 && interrupted != nullptr && interrupted()) {
                 out.stopped = true;
-                return out;
+                return;
             }
             append(out, copy, first_probe, 0, detectors);
         }
-        return out;
     }
 
     // The sets that `probes` of the noise gates name.
@@ -455,7 +557,7 @@ public:
 
     // Lets go of what only the walk needed.
     void finish() {
-        sets_.trim();
+        sets_.trim(!blocks.empty());
         std::vector<int32_t>().swap(head_);
         std::vector<Waiting>().swap(pool_);
         std::vector<std::pair<uint32_t, uint32_t>>().swap(entries_);
@@ -517,6 +619,51 @@ private:
         out.insert(out.end(), det_slots.begin() + static_cast<std::ptrdiff_t>(at), det_slots.begin() + static_cast<std::ptrdiff_t>(end));
     }
 
+    // Lists the qudits that the gates of the rows [first, end) name, where they can only be few of all.
+    bool few_qudits(int64_t first, int64_t end, int64_t most, std::vector<int32_t>& out) const {
+        const auto named = [&](int64_t row) {
+            const CoreShape shape = core_.kind(row).shape;
+            return shape == CoreShape::one || shape == CoreShape::two ? core_.end(row) - core_.start(row) : int64_t{0};
+        };
+        int64_t words = 0;
+        for (int64_t row = first; row < end; ++row) words += named(row);
+        if (words >= most) return false;
+        for (int64_t row = first; row < end; ++row) {
+            const int32_t* w = core_.words() + core_.start(row);
+            out.insert(out.end(), w, w + named(row));
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return true;
+    }
+
+    // What the rounds of a loop can change: the maps of the qudits in `used` with `few`, else all. `others` says whether a
+    // map that they don't change names a detector.
+    struct Body {
+        std::vector<int32_t> used;
+        bool few = false, others = false;
+    };
+
+    Body body_of(int64_t first, int64_t end) const {
+        Body out;
+        out.few = few_qudits(first, end, static_cast<int64_t>(sets_.filled() / 2), out.used);
+        if (!out.few || still()) return out;
+        compared_ += static_cast<int64_t>(sets_.filled());
+        auto next = out.used.begin();
+        for (size_t i = 0; i < sets_.filled() && !out.others; i += 2) {
+            const int32_t qudit = sets_.few ? sets_.used[i / 2] : static_cast<int32_t>(i / 2);
+            if (next != out.used.end() && *next == qudit) {
+                ++next;
+                continue;
+            }
+            for (size_t k = i; k < i + 2; ++k) {
+                const Reached& r = sets_.filled(k);
+                out.others = out.others || (!sets_.empty(r) && sets_.lowest(r) < kObservableTargets);
+            }
+        }
+        return out;
+    }
+
     bool walk(int64_t first, int64_t end) {
         // The rows of this level: a loop stands for itself and its body.
         std::vector<int64_t> rows;
@@ -555,7 +702,7 @@ private:
     };
 
     // Writes the state to `out`, or with `same` compares it and stops at the first difference.
-    bool state(std::vector<uint32_t>& out, bool same) const {
+    bool state(const Body& body, std::vector<uint32_t>& out, bool same) const {
         const uint32_t boundary = kObservableTargets;
         const auto front = static_cast<uint32_t>(detectors_);
         size_t at = 0;
@@ -573,7 +720,11 @@ private:
             return target < boundary ? target - front : target;
         };
         if (!same) out.clear();
-        for (const Reached& r : sets_.maps) {
+        // The other maps stay as they are, so their detectors are as far away as before only if there is no new detector.
+        if (body.few) put(body.others ? front : 0, kMapDetectors);
+        const size_t maps = body.few ? 2 * body.used.size() : sets_.filled();
+        for (size_t i = 0; i < maps; ++i) {
+            const Reached& r = body.few ? sets_.maps[2 * static_cast<size_t>(body.used[i / 2]) + i % 2] : sets_.filled(i);
             ++compared_;
             put(static_cast<uint32_t>(sets_.size(r)));
             if (!equal) return false;
@@ -605,8 +756,8 @@ private:
         return equal && (!same || at == out.size());
     }
 
-    void mark(Mark& m) {
-        state(m.state, false);
+    void mark(const Body& body, Mark& m) {
+        state(body, m.state, false);
         m.gate = gates.codes.size();
         m.label = det_slots.size();
         m.block = blocks.size();
@@ -620,7 +771,7 @@ private:
     // round. Where that is far more than the walk itself does, in rows and in entries of sets, the rounds are walked.
     bool worth_looking() const {
         const int64_t walked = steps_ + static_cast<int64_t>(sets_.written());
-        return compared_ <= 8 * walked + 64 * (static_cast<int64_t>(sets_.maps.size()) + 1024);
+        return compared_ <= 8 * walked + 16 * static_cast<int64_t>(sets_.filled()) + 65536;
     }
 
     bool loop(int64_t row) {
@@ -633,7 +784,8 @@ private:
         Mark at;
         int64_t power = 1, since = 0;
         bool look = fold && left >= kFewestRounds && shifts(first, end) && worth_looking();
-        if (look) mark(at);
+        const Body named = look ? body_of(first, end) : Body{};
+        if (look) mark(named, at);
         while (left > 0) {
             if (!walk(first, end)) return false;
             --left;
@@ -645,15 +797,15 @@ private:
                 continue;
             }
             int64_t times = left / since;
-            if (at.pending == pending_ && (!still() || (times = passes(at, times)) > 0) && state(at.state, true)) {
+            if (at.pending == pending_ && (!still() || (times = passes(at, times)) > 0) && state(named, at.state, true)) {
                 if (times > 0 && !skip(at, times)) return false;
                 left -= times * since;
                 look = still() && left >= kFewestRounds;       // rounds after a chosen detector can be alike again
-                if (look) mark(at);
+                if (look) mark(named, at);
                 power = 1;
                 since = 0;
             } else if (since == power) {
-                mark(at);
+                mark(named, at);
                 power *= 2;
                 since = 0;
                 look = power < left;
@@ -683,7 +835,7 @@ private:
         const auto see = [&](uint32_t target) {
             if (target < kObservableTargets) out = std::max(out, static_cast<int64_t>(target) - detectors_ + 1);
         };
-        for (const Reached& r : sets_.maps) sets_.each(r, [&](uint32_t target, uint32_t) { see(target); });
+        for (size_t i = 0; i < sets_.filled(); ++i) sets_.each(sets_.filled(i), [&](uint32_t target, uint32_t) { see(target); });
         int64_t left = pending_;
         for (int64_t back = 1; left > 0; ++back) {
             int32_t e = head_[static_cast<size_t>(measured_ - back) & (head_.size() - 1)];

@@ -1,5 +1,6 @@
 """
-The error model of a circuit object (native/core-error-model.md), for tests and timings. Nothing in the library uses it yet.
+The error model of a circuit object (native/core-error-model.md), for tests, timings and
+the decoders of shepherd that are made from a circuit (`shepherd.decoders._from_circuit`).
 """
 from __future__ import annotations
 

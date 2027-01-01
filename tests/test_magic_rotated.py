@@ -756,3 +756,19 @@ def test_a_check_that_would_take_too_long_stops(monkeypatch):
         assert any(text.startswith(start) for text in expectation_columns(c).unheld), work
     with pytest.warns(magic.DemWarning, match="may not be the products of their columns"):
         magic.pattern_lines(c)
+
+
+def test_the_shift_of_a_product_near_2_to_the_31():
+    """Three products of residues near 2^31 don't fit int64 together, and the column of a product adds four."""
+    q = 2147483629
+    c = Circuit(2, q)
+    for name, *on in (("H", 0), ("H", 1), ("T", 0), ("P", 1), ("CNOT", 1, 0), ("CNOT", 0, 1)):
+        c.add_gate(name, *on)
+    c.add_gate("N2", 0, 1, pauli_probs={(q - 1,) * 4: 0.01})
+    for name, *on in (("CNOT_INV", 0, 1), ("CNOT_INV", 1, 0), ("T_INV", 0), ("T_INV", 1)):
+        c.add_gate(name, *on)
+    c.add_gate("PAULI_EXPECTATION", index=0, pauli=f"X0^{q - 1}")
+    c.add_gate("PAULI_EXPECTATION", index=1, pauli=f"X0^{q - 2}*X1^{q - 1}")
+    ((law,),) = (laws.values() for laws in expectation_columns(c).records.joint.values())
+    # The fault is Z1^-3 times a Pauli of qudit 0 at the end, so it turns X1^-1, the second Pauli over the first one squared, by w^-3.
+    assert law.basis == [{0: 1, 1: 2}] and law.offset == {1: q - 3}

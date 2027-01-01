@@ -21,9 +21,10 @@ import numpy as np
 
 from . import _backend
 from ._lazy_jit import thread_count
-from ._pauli_direct import generators
+from ._matmul_mod import matmul
+from ._pauli_rows import _pairs, generators
 from ._pauli_run import PauliRun
-from ._pauli_string import PauliString, check_dimension, dot, matmul
+from ._pauli_string import PauliString, check_dimension, dot
 from ._tableau_entries import TableauEntries
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
@@ -230,10 +231,10 @@ class CliffordTableau(TableauEntries):
         # A gate on one of the 2 n strings takes about this many ns.
         time = 2 * n * run.count * (0.02 if q == 2 else 0.05)
         threads = thread_count() if time > _SHARED_TIME else 1
-        parts = []
-        for kind in "XZ":
-            letters = np.empty(n, dtype=np.int64) if _backend._choose(run._backend) is not None else None
-            parts.append(PauliString._of_words(*generators(run, kind, threads=threads, letters=letters), n, q, letters))
+        native, parts = _backend._choose(run._backend) is not None, []
+        for kind, into in zip("XZ", _pairs(run, 2) if native else (None, None)):
+            letters = np.empty(n, dtype=np.int64) if native else None
+            parts.append(PauliString._of_words(*generators(run, kind, threads=threads, letters=letters, into=into), n, q, letters))
         return cls._of(*parts)
 
     @classmethod

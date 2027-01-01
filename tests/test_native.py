@@ -288,7 +288,8 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
         if name.endswith(".cpp") and name != "column_shot.cpp":
             with open(os.path.join(src, name), encoding="utf-8") as f:
                 calls += re.findall(r"\bcolumn_shot\(.*", f.read())
-    assert calls and all("pext && has_fast_pext()" in call for call in calls)
+    # A caller may leave PEXT out, but never ask for it without the check.
+    assert calls and all(re.search(r", (pext && )?has_fast_pext\(\), ", call) for call in calls)
     makers = []
     for name in sorted(os.listdir(src)):
         if name.endswith((".cpp", ".hpp")) and not name.startswith("record_shifts"):
@@ -1162,6 +1163,24 @@ def test_every_cpython_symbol_of_the_extension_may_stay_undefined_on_macos():
     assert cpython
     missing = sorted(cpython - allowed - listed)
     assert not missing, f"add to SDIM_DARWIN_UNDEFINED in native/CMakeLists.txt: {' '.join(missing)}"
+
+
+def test_the_functions_of_the_load_order_exist():
+    """native/load_order.txt puts the functions of the first calls next to each other. A renamed one would drop out unseen."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native")
+    if not os.path.isdir(os.path.join(root, "src")):
+        pytest.skip("needs the native/ sources")
+    with open(os.path.join(root, "load_order.txt"), encoding="utf-8") as f:
+        names = [name for line in f if not line.startswith(("#", "@")) for name in line.split()]
+    assert names and len(names) == len(set(names))
+    text = ""
+    for name in sorted(os.listdir(os.path.join(root, "src"))):
+        if name.endswith((".cpp", ".hpp", ".h")):
+            with open(os.path.join(root, "src", name), encoding="utf-8") as f:
+                text += f.read()
+    words = set(re.findall(r"\w+", text))
+    missing = [name for name in names if not name.startswith("std::") and not words.issuperset(re.findall(r"\w+", name))]
+    assert not missing, f"native/load_order.txt has functions that native/src does not: {' '.join(missing)}"
 
 
 def test_native_sources_keep_gnu_extensions_to_gnu_branches():

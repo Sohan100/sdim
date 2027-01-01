@@ -29,7 +29,9 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,6 +39,8 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+
+#include "fork_lock.hpp"
 
 namespace sdim_native::matching {
 
@@ -78,7 +82,7 @@ struct Node {
     int64_t m1;        // twice the distance to the boundary
     int64_t reach;     // twice the search radius, prior to filtering by boundary distances
     uint64_t label;    // the observables of a shortest path to the boundary
-    uint64_t p;        // with a coboundary: a path from x to y moves p(x) ^ p(y)
+    mutable uint64_t p;    // with a coboundary: a path from x to y moves p(x) ^ p(y)
     int64_t begin;     // the node's part of `near`
     int32_t size;
     bool tie;          // paths of length m1 may differ in their observables
@@ -117,6 +121,53 @@ struct Blocks {
     void clear() { block = used = 0; }
 };
 
+// The nodes of a search in order of distance, then of number, as one heap would give them. The entries lie
+// in kBuckets lists by distance, and only the list that is being read is a heap. No entry may be further
+// than `longest` from the last one taken.
+class Frontier {
+  public:
+    void reserve() {
+        for (auto& list : lists_) list.reserve(16);
+    }
+    void start(uint32_t longest) {
+        shift_ = std::max(0, static_cast<int>(std::bit_width(longest)) - 5) + kNodeBits;
+        for (uint64_t left = filled_; left != 0; left &= left - 1) lists_[std::countr_zero(left)].clear();
+        filled_ = 0;
+        at_ = 0;
+    }
+    void add(int64_t dist, int32_t node) {
+        const uint64_t key = static_cast<uint64_t>(dist) << kNodeBits | static_cast<uint64_t>(node);
+        const auto to = static_cast<int>((key >> shift_) % kBuckets);
+        auto& list = lists_[to];
+        list.push_back(key);
+        filled_ |= uint64_t(1) << to;
+        if (to == at_) std::push_heap(list.begin(), list.end(), std::greater<uint64_t>());
+    }
+    // Takes the nearest entry, or returns false when none is left.
+    bool take(int64_t& dist, int32_t& node) {
+        if (filled_ == 0) return false;
+        if ((filled_ >> at_ & 1U) == 0) {
+            at_ = (at_ + std::countr_zero(std::rotr(filled_, at_))) % kBuckets;
+            std::make_heap(lists_[at_].begin(), lists_[at_].end(), std::greater<uint64_t>());
+        }
+        auto& list = lists_[at_];
+        std::pop_heap(list.begin(), list.end(), std::greater<uint64_t>());
+        const uint64_t key = list.back();
+        list.pop_back();
+        if (list.empty()) filled_ &= ~(uint64_t(1) << at_);
+        dist = static_cast<int64_t>(key >> kNodeBits);
+        node = static_cast<int32_t>(key & ((uint64_t(1) << kNodeBits) - 1));
+        return true;
+    }
+
+  private:
+    static constexpr int kBuckets = 64, kNodeBits = 31;
+    std::array<std::vector<uint64_t>, kBuckets> lists_;
+    uint64_t filled_ = 0;    // the lists with entries
+    int shift_ = kNodeBits;
+    int at_ = 0;             // the list that is a heap
+};
+
 // Longer lists for the nodes that needed them. A call borrows one and gives it back.
 struct Longer {
     struct List {
@@ -134,11 +185,14 @@ struct Longer {
     Blocks<uint64_t> kept_labels;
     std::vector<Entry> near;           // the list that is being made
     std::vector<uint64_t> labels;
-    std::vector<int64_t> dist;
-    std::vector<uint64_t> label;
-    std::vector<uint8_t> tied;
+    struct Found {
+        int64_t dist : 63 = -1;
+        uint64_t tied : 1 = 0;
+        uint64_t label = 0;
+    };
+    std::vector<Found> found;          // by node, of the search for that list
     std::vector<int32_t> touched;
-    std::vector<std::pair<int64_t, int32_t>> heap;
+    Frontier frontier;
 };
 
 struct Correction {
@@ -155,9 +209,17 @@ struct MatchTables {
     std::vector<uint8_t> skip;
     std::atomic<bool> allow_skip{false};
     bool skipping() const { return !skip.empty() && allow_skip.load(std::memory_order_relaxed); }
-    // A longer list of level 1, 2 .. levels has up to size * 4^level nodes.
+    // The most nodes of a longer list of level 1, 2 .. levels. The lists of `make_local_tables` are all made
+    // while shots wait for them, and most of the time goes into the few long ones, so they grow in small steps.
+    // The first one has 4 nodes more than a node has neighbours on average, up to 24, which often settles a shot.
+    int64_t list_size(int32_t level) const {
+        if (local && level == 1) return std::min<int64_t>(24, 4 + static_cast<int64_t>(arcs.size()) / std::max<int64_t>(n, 1));
+        if (local) return int64_t(24) << (level - 1);
+        return size << (2 * level);
+    }
     int32_t levels = 3;
     int64_t size = 48;
+    uint32_t longest = 0;  // the largest `dist` of an arc
     bool local = false;    // from `make_local_tables`
     bool guarded = true;   // whether to leave shots for `clock_bound`, false when the graph needs no guard
     // Of `make_local_tables` only: the longest distance of a node from the boundary, in edges of mean
@@ -172,11 +234,47 @@ struct MatchTables {
     std::vector<uint64_t> labels;    // those of `near`, without a coboundary
     std::vector<int64_t> arc_start;
     std::vector<Arc> arcs;
-    mutable std::mutex lock;
+    mutable sdim_native::ForkLock lock;
     static constexpr std::size_t kSpare = 4;
     mutable std::vector<std::unique_ptr<Longer>> spare;    // has room for kSpare from the start
 
+    // What `find_potentials` found: 0 before it has looked, 1 potentials, -1 none.
+    mutable std::atomic<int32_t> potentials{0};
+    mutable sdim_native::ForkLock looking;    // of `find_potentials`. A child of a fork could wait forever for a std::once_flag.
+
     MatchTables() { spare.reserve(kSpare); }
+
+    // Gives the nodes of `make_local_tables` their p, if every edge has a coboundary. This takes one pass over
+    // the arcs, and then saves a part of each shot. Threads may decode meanwhile, and read p only once `potentials` is 1.
+    void find_potentials() const {
+        const std::lock_guard<sdim_native::ForkLock> guard(looking);
+        if (potentials.load(std::memory_order_relaxed) != 0) return;
+        std::vector<uint8_t> seen(static_cast<std::size_t>(n), 0);
+        std::vector<int32_t> next;
+        for (int64_t root = 0; root < n; ++root) {
+            if (seen[root]) continue;
+            seen[root] = 1;
+            nodes[root].p = 0;
+            next.push_back(static_cast<int32_t>(root));
+            while (!next.empty()) {
+                const int32_t x = next.back();
+                next.pop_back();
+                const uint64_t p = nodes[x].p;
+                for (int64_t a = arc_start[x]; a < arc_start[x + 1]; ++a) {
+                    const Arc& arc = arcs[a];
+                    if (!seen[arc.node]) {
+                        seen[arc.node] = 1;
+                        nodes[arc.node].p = p ^ arc.mask;
+                        next.push_back(arc.node);
+                    } else if (nodes[arc.node].p != (p ^ arc.mask)) {
+                        potentials.store(-1, std::memory_order_release);
+                        return;
+                    }
+                }
+            }
+        }
+        potentials.store(1, std::memory_order_release);
+    }
 
     // On small graphs an entire row of pair responses fits in a few
     // cache lines. A missing or ambiguous response keeps the general solver.
@@ -208,7 +306,7 @@ struct MatchTables {
     }
 
     std::unique_ptr<Longer> borrow() const {
-        std::lock_guard<std::mutex> guard(lock);
+        std::lock_guard<sdim_native::ForkLock> guard(lock);
         if (spare.empty()) return std::make_unique<Longer>();
         auto out = std::move(spare.back());
         spare.pop_back();
@@ -218,7 +316,7 @@ struct MatchTables {
     // memory itself, since `~Matcher` calls it.
     void give_back(std::unique_ptr<Longer> longer) const noexcept {
         if (!longer->whole) return;
-        std::lock_guard<std::mutex> guard(lock);
+        std::lock_guard<sdim_native::ForkLock> guard(lock);
         if (spare.size() < kSpare) spare.push_back(std::move(longer));
     }
 };
@@ -261,7 +359,7 @@ class Matcher {
     // grow until they have every node, of which a short graph has few, and a search may take longer.
     void try_harder() {
         work_ = 1 << 14;
-        while ((T.size << (2 * levels_)) < T.n) ++levels_;
+        while (T.list_size(levels_) < T.n) ++levels_;
     }
 
     // The prediction of the events ev[0 .. k), or false when it is left to PyMatching. `weight`
@@ -272,6 +370,7 @@ class Matcher {
             weight = 0;
             return true;
         }
+        if (looks_) look(k);
         if (k <= 4) {
             if (!T.small.empty()) {
                 const Correction result = small(k, ev);
@@ -430,8 +529,25 @@ class Matcher {
     int64_t links_per_event_ = 0, more_nodes_ = 0, more_links_ = 0;
     const int64_t clock_ = T.guarded ? clock_bound(T.n) : kUnbounded;
     bool bounded_ = false;
+    bool potentials_ = T.coboundary;
+    bool looks_ = T.local;       // whether `look` is still to decide about them
+    int64_t events_ = 0;         // of the shots until then
     std::vector<uint64_t> part_mask_;
     std::vector<uint8_t> part_sure_;
+
+    // Uses the potentials of `make_local_tables`' nodes once they are there. After two events for each node
+    // it finds them itself. On graphs of some hundred nodes that takes less time than they save on as many events.
+    void look(int32_t k) {
+        events_ += k;
+        int32_t found = T.potentials.load(std::memory_order_acquire);
+        if (found == 0 && events_ >= 2 * T.n) {
+            T.find_potentials();
+            found = T.potentials.load(std::memory_order_acquire);
+        }
+        if (found == 0) return;
+        potentials_ = found > 0;
+        looks_ = false;
+    }
 
     void grow_to(int32_t k) {
         const std::size_t size = static_cast<std::size_t>(k) + 64;
@@ -511,7 +627,7 @@ class Matcher {
         if (total_ >= clock_)
             for (int32_t i = 0; i < k_; ++i)
                 if (vertices_[i].y >= clock_) return kPastClock;
-        if (T.coboundary) return boundary_prediction(mask);
+        if (potentials_) return boundary_prediction(mask);
         // A pair at the distance 2 * y may be tight as well.
         for (int32_t i = 0; i < k_; ++i)
             while (2 * vertices_[i].y >= vertices_[i].reach)
@@ -533,7 +649,7 @@ class Matcher {
                 Vertex& w = vertices_[j];
                 // An event that has read past this distance has made the link.
                 if (w.reach <= dist) {
-                    const uint64_t label = T.coboundary ? 0 : *v.label;
+                    const uint64_t label = potentials_ ? 0 : *v.label;
                     links_.push_back({dist, label, j, v.at->tied, v.links});
                     v.links = static_cast<int32_t>(links_.size()) - 1;
                     links_.push_back({dist, label, i, v.at->tied, w.links});
@@ -541,7 +657,7 @@ class Matcher {
                 }
             }
             ++v.at;
-            if (!T.coboundary) ++v.label;
+            if (!potentials_) ++v.label;
         } while (v.at != v.end && v.at->dist == dist);
         v.reach = v.at != v.end ? v.at->dist : last_reach(i);
         return true;
@@ -571,60 +687,55 @@ class Matcher {
     void make_longer(int32_t x, int32_t level) {
         Longer& L = *longer_;
         L.whole = false;
-        if (L.dist.empty()) {
-            L.dist.assign(static_cast<std::size_t>(T.n), -1);
-            L.label.assign(static_cast<std::size_t>(T.n), 0);
-            L.tied.assign(static_cast<std::size_t>(T.n), 0);
+        if (L.found.empty()) {
+            L.frontier.reserve();
+            L.found.resize(static_cast<std::size_t>(T.n));
         }
-        const int64_t size = T.size << (2 * level);
+        const int64_t size = T.list_size(level);
         const int64_t limit = std::min(2 * T.nodes[x].m1, 2 * kFarthest);
         Longer::List list;
         L.near.clear();
         L.labels.clear();
         list.level = level;
         list.reach = limit + 1;
-        L.heap.clear();
         L.touched.clear();
-        L.heap.push_back({0, x});
-        L.dist[x] = 0;
-        L.label[x] = 0;
-        L.tied[x] = 0;
+        L.frontier.start(T.longest);
+        L.frontier.add(0, x);
+        L.found[x] = {0, 0, 0};
         L.touched.push_back(x);
-        const auto later = std::greater<std::pair<int64_t, int32_t>>();
         int64_t taken = 0;
-        while (!L.heap.empty()) {
-            std::pop_heap(L.heap.begin(), L.heap.end(), later);
-            const auto [d, y] = L.heap.back();
-            L.heap.pop_back();
-            if (d != L.dist[y]) continue;
-            if (d > limit) break;
+        int64_t d;
+        int32_t y;
+        while (L.frontier.take(d, y)) {
+            const Longer::Found from = L.found[y];
+            if (d != from.dist) continue;
             if (taken >= size && d > 0) {
                 list.reach = d;
                 break;
             }
             ++taken;
             if (y != x && d <= T.nodes[x].m1 + T.nodes[y].m1) {
-                L.near.push_back({static_cast<uint32_t>(y), L.tied[y], static_cast<uint32_t>(d)});
-                if (!T.coboundary) L.labels.push_back(L.label[y]);
+                L.near.push_back({static_cast<uint32_t>(y), static_cast<uint32_t>(from.tied), static_cast<uint32_t>(d)});
+                if (!T.coboundary) L.labels.push_back(from.label);
             }
             for (int64_t a = T.arc_start[y]; a < T.arc_start[y + 1]; ++a) {
                 const Arc& arc = T.arcs[a];
                 const int64_t to = d + arc.dist;
-                // Equal-distance alternatives arrive before their target leaves the heap.
-                if (L.dist[arc.node] == to) {
-                    if (L.tied[y] || (L.label[y] ^ arc.mask) != L.label[arc.node]) L.tied[arc.node] = 1;
+                Longer::Found& next = L.found[arc.node];
+                if (next.dist >= 0 && next.dist < to) continue;
+                const uint64_t label = from.label ^ arc.mask;
+                // Equal-distance alternatives arrive before their target is taken.
+                if (next.dist == to) {
+                    if (from.tied || label != next.label) next.tied = 1;
                     continue;
                 }
-                if (L.dist[arc.node] >= 0 && L.dist[arc.node] < to) continue;
-                if (L.dist[arc.node] < 0) L.touched.push_back(arc.node);
-                L.dist[arc.node] = to;
-                L.label[arc.node] = L.label[y] ^ arc.mask;
-                L.tied[arc.node] = L.tied[y];
-                L.heap.push_back({to, arc.node});
-                std::push_heap(L.heap.begin(), L.heap.end(), later);
+                if (to > limit) continue;
+                if (next.dist < 0) L.touched.push_back(arc.node);
+                next = {to, from.tied, label};
+                L.frontier.add(to, arc.node);
             }
         }
-        for (int32_t y : L.touched) L.dist[y] = -1;
+        for (int32_t z : L.touched) L.found[z].dist = -1;
         // The nodes at the distance of the first one left out are not all there.
         while (!L.near.empty() && L.near.back().dist >= list.reach) {
             L.near.pop_back();
@@ -682,7 +793,18 @@ class Matcher {
             v.links = kNone;
             v.top = i;
             v.level = 0;
-            if (x.reach == 0) lengthen(i);    // tables without lists
+            if (x.reach != 0) continue;
+            // Tables without lists.
+            const Longer::List* list = longer_->lists.empty() ? nullptr : &longer_->lists[ev_[i]];
+            if (list == nullptr || list->level == 0) {
+                lengthen(i);
+                continue;
+            }
+            v.level = list->level;
+            v.at = list->near;
+            v.end = v.at + list->size;
+            if (!T.coboundary) v.label = list->labels;
+            v.reach = list->size ? v.at->dist : list->reach;
         }
         for (int32_t i = 0; i < k_; ++i) {
             Vertex& v = vertices_[i];
