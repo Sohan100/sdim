@@ -120,13 +120,36 @@ def _q3_magic_file():
     return example_path("magic_state_verification")
 
 
-@pytest.mark.parametrize("extra", [["--format", "xdem"]])
-def test_xdem_at_odd_q_is_a_usage_error(capsys, extra):
-    # --format xdem on a q = 3 circuit exits 4 ("no detector error model"), while the matching
-    # misuse of --format qxdem (with --erasure) exits 1. Exit 4 is documented for a circuit
-    # without a model, not for an option the format does not take.
-    code, err = _run(capsys, ["analyze_errors", "--in", _q3_magic_file(), *extra])
-    assert code == 1, err
+def test_extended_qudit_spelling_keeps_the_exact_file(tmp_path):
+    args = ["analyze_errors", "--in", _q3_magic_file(), "--out", str(tmp_path / "model")]
+    files = []
+    for fmt in ("qxdem", "xdem", "xDem", "XDEM"):
+        assert main([*args, "--format", fmt]) == 0
+        files.append((tmp_path / "model").read_bytes())
+    assert files[0] and len(set(files)) == 1
+
+
+@pytest.mark.parametrize("fmt", ("xdem", "qxdem"))
+def test_explicit_cutoff_is_a_dem_option_only(tmp_path, capsys, fmt):
+    out = tmp_path / "kept"
+    out.write_bytes(b"saved")
+    args = ["analyze_errors", "--in", _q3_magic_file(), "--out", str(out), "--format", fmt]
+    code, err = _run(capsys, [*args, "--clifford-cutoff", "2"])
+    assert code == 1 and "--clifford-cutoff" in err
+    assert out.read_bytes() == b"saved"
+
+
+def test_analyze_errors_offers_two_formats(capsys):
+    with pytest.raises(SystemExit) as help_exit:
+        main(["analyze_errors", "--help"])
+    assert help_exit.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "{dem,xdem}" in help_text and "qxdem" not in help_text
+    with pytest.raises(SystemExit) as bad_format:
+        main(["analyze_errors", "--in", _q3_magic_file(), "--format", "x"])
+    assert bad_format.value.code == 1
+    error = capsys.readouterr().err
+    assert "choose dem or xdem" in error and "qxdem" not in error
 
 
 @pytest.mark.parametrize("extra", [["--erasure"], ["--clifford-cutoff", "3"]])

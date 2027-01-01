@@ -29,6 +29,19 @@ detectors, observables = sampler.sample(256)
 detectors, observables = dem.sample(100_000, seed=7, dtype='auto') # Same values as int64 in uint32, half the memory
 ```
 
+The command `python -m sdim analyze_errors` has two model families at every supported dimension.
+Use **DEM** (`--format dem`, the default) for standard models and **xDEM** (`--format xdem`)
+for extended models. Both cover qudits, including qubits. For example, to write an extended
+model for a qutrit circuit, use `python -m sdim analyze_errors --in circuit.stim --dimension 3 --format xdem --out model.qxdem`.
+
+The file encoding depends on the circuit and dimension. For xDEM at q = 2 the command writes
+xtim's `xdem 1` format when extended fields are needed and plain Stim DEM text otherwise.
+Above two it writes the exact SDIM model, compact for Clifford circuits.
+Existing scripts using `--format qxdem` still select the exact SDIM encoding even at q = 2.
+At composite q both choices write the compact Clifford model. Read that model with
+`DetectorErrorModel.read_from_file(path, check_dimension_prime=False)` or use `sample_dem`.
+Pattern and generator lines require a prime dimension.
+
 Circuit (`.chp`) and detector-model (`.qdem`, `.qxdem`, legacy `.sdem`) files are written in UTF-8
 with LF line separators on every platform. The readers also accept CRLF files. Numeric fields in
 `.qdem` and `.qxdem` use ASCII digits (`0`–`9`); labels and comments can contain Unicode.

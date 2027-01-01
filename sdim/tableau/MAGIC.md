@@ -2234,7 +2234,7 @@ The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statev
 
 ### 23. xtim's xdem files at q = 2
 
-xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it: `read_xdem` and `XdemModel.from_file` read a file, and `detector_error_model_text(circuit, format="xdem")` writes one. At odd $q$ sdim writes its own text (`MagicDetectorErrorModel`, qxdem), which holds the same objects with residues mod $q$.
+xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it: `read_xdem` and `XdemModel.from_file` read a file, and `detector_error_model_text(circuit, format="xdem")` writes one. The command `analyze_errors --format xdem` selects this file at $q = 2$, with plain Stim DEM text when no extended fields are needed. At odd prime $q$ the same command writes SDIM's own text (`MagicDetectorErrorModel`, `.qxdem`) for circuits with magic gates and a compact detector error model (`.qdem`) for Clifford circuits.
 
 #### 23.1 The file
 

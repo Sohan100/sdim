@@ -434,6 +434,15 @@ flip above 1/2 as a uniform subgroup line and still refuses it by default.
 - `canonical_report(circuit)` checks xtim's canonical single-stage form: every observable reads a record measured after the last detector record, and no noise acts between that point and the last non-Clifford gate after it. It returns `(True, None)` or `(False, reason)`. It takes an sdim circuit or Stim text, and on Stim text its verdicts and reasons are xtim's.
 - `absorbed_faults(circuit)` returns `(N, mass)`: the channel alternatives that change no law, which the model leaves out (section 5.3 of `MAGIC.md`), and their total probability, xtim's `# xdem absorbed faults=N mass=p`. The count costs one rank per noise gate, whatever q is.
 
+### Extended models on the command line
+
+`python -m sdim analyze_errors --in circuit.stim --dimension Q --format xdem` selects xDEM
+for qubits and larger qudits. At q = 2 it writes the xtim file below or plain Stim DEM text
+when there are no extended fields. At odd prime q it writes the exact SDIM model, compact
+for Clifford circuits. The older `--format qxdem` spelling still writes
+the exact SDIM encoding at q = 2 as well. For standard models use `--format dem`.
+See [detector error models](dem.md) for compact Clifford files at composite q.
+
 ### xtim's xdem files at q = 2
 
 `read_xdem` reads an xdem file of xtim (`xdem 1`), a plain Stim DEM or a `stim.DetectorErrorModel` into an `XdemModel`, and `XdemModel.from_file(path)` reads one from disk. The reader follows xtim's rules and refuses what xtim refuses, with xtim's message. `law(lines)` gives the law of the detectors and observables when exactly those lines fire, as xtim's `XdemSampler.law` does. It reads the file alone (section 23 of `MAGIC.md`). `sample(shots, seed=..., threads=...)` samples the file exactly, with rows that do not depend on the number of threads, and `to_text()` writes it back byte for byte.

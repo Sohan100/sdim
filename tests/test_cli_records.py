@@ -204,7 +204,7 @@ def test_composite_detect_and_analyze_feed_the_sampler(tmp_path, q):
             else:
                 assert lines == [f"shot {tag}0={v}" if v else "shot" for v in want[:, 0]]
     model = DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False)
-    for fmt in ("dem", "qxdem"):
+    for fmt in ("dem", "DEM", "xdem", "qxdem"):
         model_file = tmp_path / ("c." + fmt)
         assert main(["analyze_errors", *args, "--format", fmt, "--out", str(model_file)]) == 0
         got = DetectorErrorModel.read_from_file(str(model_file), check_dimension_prime=False)
@@ -240,7 +240,7 @@ def test_composite_errors_keep_tags_and_refuse_unsupported_options_before_open(t
         assert out.read_bytes() == saved
 
 
-@pytest.mark.parametrize("fmt", ([], ["--keep_tags"], ["--format", "qxdem"]))
+@pytest.mark.parametrize("fmt", ([], ["--keep_tags"], ["--format", "xdem"], ["--format", "qxdem"]))
 def test_expectations_are_never_silently_omitted_from_composite_files(tmp_path, capsys, fmt):
     path, out = tmp_path / "c.chp", tmp_path / "out"
     circuit = Circuit(1, 6)

@@ -4,7 +4,7 @@ python -m sdim: sampling and detector error models from the command line.
     python -m sdim detect         --in C [--dimension Q] --shots N [--seed S]
                                   [--out F] [--out_format 01|b8|dets|r8|txt] [--obs_out F]
     python -m sdim analyze_errors --in C [--dimension Q] [--out F]
-                                  [--clifford-cutoff T|inf] [--erasure] [--format dem|xdem|qxdem]
+                                  [--clifford-cutoff T|inf] [--erasure] [--format dem|xdem]
 
 The verbs are those of xtim's and Stim's command lines. `--in` reads a Stim circuit (a file ending in
 `.stim`, or any file with `--stim`) through `sdim.stim_io.from_stim` at the dimension `--dimension`
@@ -38,10 +38,15 @@ docs/shot-files.md (see sdim._cli_shots).
 syntax, which `sdim.dem.DetectorErrorModel.read_from_file` reads. A fault with a Clifford residue becomes
 pattern lines that flip at most `--clifford-cutoff` detectors (2 by default, `inf` for every pattern),
 and the dropped mass is reported in a comment. `--erasure` writes each such fault as one erasure line
-instead, which no decoder reads. The detector coordinates of a Stim circuit are kept. `--format xdem`
-writes xtim's extended xdem file (q = 2), and `--format qxdem` the exact extended model of
-`sdim.magic.to_dem` (or the `.qdem` text of `sdim.dem` for a circuit without non-Clifford gates), at
-every q. At composite q, `dem` and `qxdem` both write the compact Clifford model. Read it with
+instead, which no decoder reads. The default DEM at prime q keeps the detector coordinates of a Stim circuit.
+The compact output at composite q omits them.
+
+The two model families are DEM for standard circuits and xDEM for extended circuits at
+any supported dimension. Choose `--format dem` for DEM and `--format xdem` for xDEM. At q = 2 the
+extended writer uses xtim's xdem file, or plain Stim DEM text when no extended fields are needed.
+At higher prime q it uses the exact SDIM model, compact for Clifford circuits.
+The previous spelling `--format qxdem` still writes the exact SDIM representation, including at q = 2.
+For a Clifford circuit in the exact representation, or at composite q, the result is the compact DEM. Read it with
 `DetectorErrorModel.read_from_file(path, check_dimension_prime=False)` or `sample_dem`. Converting to
 generator lines still needs a prime dimension.
 
@@ -301,26 +306,26 @@ def _analyze(args) -> None:
     circuit, info = _read(args.in_file, args.stim, args.dimension)
     limit = 2 if args.clifford_cutoff is None else args.clifford_cutoff
     cutoff = None if limit == "inf" else limit
-    if args.format != "dem" and (args.erasure or limit != 2):
+    if args.format != "dem" and (args.erasure or args.clifford_cutoff is not None):
         raise _Exit(_USAGE, f"--clifford-cutoff and --erasure are options of --format dem, not of --format "
                             f"{args.format}: " + ("the exact model cuts nothing" if args.format == "qxdem" else
                                                   "an xdem file keeps every Clifford fault as it is"))
-    if args.format == "xdem" and int(circuit.dimension) != 2:
-        raise _Exit(_USAGE, f"--format xdem writes xtim's files, which hold qubit circuits (q = 2); this circuit "
-                            f"has q = {circuit.dimension}. Use --format dem or qxdem")
+    # The legacy spelling always selects the exact SDIM encoding, even for a qubit file.
+    exact = args.format == "qxdem" or (args.format == "xdem" and int(circuit.dimension) != 2)
     if args.keep_tags and (args.format != "dem" or args.erasure or limit != 2 or _has_magic(circuit)):
         raise _Exit(_USAGE, "--keep_tags writes the plain error model of a circuit without T gates, with "
                             "--format dem and neither --erasure nor --clifford-cutoff")
     composite = not gatedata._is_prime_dimension(int(circuit.dimension))
+    compact = exact or composite
     if composite and (args.erasure or args.clifford_cutoff is not None):
         raise _Exit(_USAGE, f"--erasure and --clifford-cutoff need a prime dimension. At q = {circuit.dimension} "
                             "omit both to write the compact detector error model")
     try:
-        if args.format == "qxdem" or composite:
+        if compact:
             from .circuit import has_gate
 
             if not args.no_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
-                kind = "a qxdem file" if args.format == "qxdem" else "a compact detector error model"
+                kind = "a qxdem file" if args.format == "qxdem" else "an exact SDIM file"
                 raise ValueError(f"{kind} has no PAULI_EXPECTATION columns, and this circuit declares some. "
                                  "Pass --no-expectations to write it without them")
         if args.keep_tags:
@@ -331,7 +336,7 @@ def _analyze(args) -> None:
                 text = stim_error_model_text(circuit, coords)
             else:
                 text = str(TaggedModel.from_circuit(circuit))
-        elif args.format == "qxdem" or composite:
+        elif compact:
             if _has_magic(circuit):
                 from .magic import to_dem
 
@@ -362,6 +367,13 @@ def _seed(text: str) -> int:
     if value < 0:
         raise argparse.ArgumentTypeError(f"expected a non-negative integer, not {text!r}")
     return value
+
+
+def _model_format(text: str) -> str:
+    fmt = text.lower()
+    if fmt not in ("dem", "xdem", "qxdem"):
+        raise argparse.ArgumentTypeError("choose dem or xdem")
+    return fmt
 
 
 def _cutoff(text: str):
@@ -428,9 +440,9 @@ def main(argv=None) -> int:
                     help="write each Clifford fault as one erasure line (read by no decoder)")
     ap.add_argument("--no-expectations", dest="no_expectations", action="store_true",
                     help="leave out the columns of the PAULI_EXPECTATION declarations (detectors and observables only)")
-    ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
-                    help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
-                         "qxdem: sdim's exact extended model. At composite q, dem and qxdem write the compact model")
+    ap.add_argument("--format", type=_model_format, default="dem", metavar="{dem,xdem}",
+                    help="dem for standard models (default) or xdem for extended models. "
+                         "Both cover qudits including qubits.")
     ap.add_argument("--keep_tags", action="store_true",
                     help="keep the tags of the circuit, not merging errors of different tags: Stim's DEM text at "
                          "q = 2, sdim's at q > 2")
