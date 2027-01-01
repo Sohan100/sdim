@@ -860,11 +860,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
         equal-weight solver may take larger, sparse batches too. It returns
         None when the general way must decode them.
         """
-        large = len(detections) > _LIFT_SHOTS
-        # The solver caches paths for a block of up to _FEW_SHOTS rows. Even
-        # a sparse pair can need a path across nearly the entire graph.
-        bounded = not large or min(len(detections), _FEW_SHOTS) * self.num_detectors <= _BLOCK_ENTRIES
         key, lift = self._lift_rows
+        large = len(detections) > _LIFT_SHOTS
+        # Check both identities before using the cached bound method.
+        # A short batch needs no further checks (see _row_lift).
+        if (key is not None and not large and lift is not None and key[0] is self.__dict__.get("_matching")
+                and key[1] is getattr(key[0], "_matching_graph", None)):
+            return lift(detections, self.matching_passes)
         if key is None and not large and "_matching" in self.__dict__:
             # Before making the solver, a loaded graph can see many entirely empty batches.
             # With no key, the cached function only tests for zeros, on any graph.
@@ -889,47 +891,47 @@ class CompiledMatchingDecoder(CompiledDecoder):
                             _ = self._adj_start
                         self._lift_rows = None, quiet
                     return answer
-        # A short call with the same graphs as the last one needs no more checks (see `_row_lift`).
-        if (large or key is None or lift is None or key[0] is not self.__dict__.get("_matching")
-                or key[1] is not getattr(key[0], "_matching_graph", None)):
-            # Before the first graph is loaded, try the answer that needs no PyMatching.
-            if key is None and "_matching" not in self.__dict__ and self._can_start():
-                if (large and bounded and self.__dict__.get("_lines_model") is not None
-                        and len(detections) * self.num_observables <= _BLOCK_ENTRIES):
-                    answer = self._first_pairs(detections)
+        # The solver caches paths for a block of up to _FEW_SHOTS rows. Even
+        # a sparse pair can need a path across nearly the entire graph.
+        bounded = not large or min(len(detections), _FEW_SHOTS) * self.num_detectors <= _BLOCK_ENTRIES
+        # Before the first graph is loaded, try the answer that needs no PyMatching.
+        if key is None and "_matching" not in self.__dict__ and self._can_start():
+            if (large and bounded and self.__dict__.get("_lines_model") is not None
+                    and len(detections) * self.num_observables <= _BLOCK_ENTRIES):
+                answer = self._first_pairs(detections)
+                if answer is not None and "_matching" not in self.__dict__:
+                    return answer
+            if ("_matching" not in self.__dict__ and detections.shape[1] == self.num_detectors
+                    and detections.size <= _MORE_ENTRIES
+                    and detections.dtype.isnative and detections.dtype.kind in "biu"
+                    and (detections.size <= _BLOCK_ENTRIES or (detections.flags.aligned
+                         and detections.flags.c_contiguous and detections.dtype != np.uint64))
+                    and (detections.size <= _FIRST_EVENTS or np.count_nonzero(detections) <= _FIRST_EVENTS)):
+                # A short quiet call has already counted against the first-call budget.
+                # Leave the event arrays unmade when no entry needs reduction.
+                if (not large and detections.size <= 256 and not np.count_nonzero(detections)
+                        and "_matching" not in self.__dict__):
+                    return np.zeros((len(detections), self.num_observables), dtype=np.int64)
+                scan = getattr(_sdim_native(), "fired_detectors", None)
+                if scan is not None:
+                    events = scan(_aligned_contiguous(_reduce_uint64(detections, self.dimension)), self.dimension)
+                    answer = self._first_edges(*events)
                     if answer is not None and "_matching" not in self.__dict__:
                         return answer
-                if ("_matching" not in self.__dict__ and detections.shape[1] == self.num_detectors
-                        and detections.size <= _MORE_ENTRIES
-                        and detections.dtype.isnative and detections.dtype.kind in "biu"
-                        and (detections.size <= _BLOCK_ENTRIES or (detections.flags.aligned
-                             and detections.flags.c_contiguous and detections.dtype != np.uint64))
-                        and (detections.size <= _FIRST_EVENTS or np.count_nonzero(detections) <= _FIRST_EVENTS)):
-                    # A short quiet call has already counted against the first-call budget.
-                    # Leave the event arrays unmade when no entry needs reduction.
-                    if (not large and detections.size <= 256 and not np.count_nonzero(detections)
-                            and "_matching" not in self.__dict__):
-                        return np.zeros((len(detections), self.num_observables), dtype=np.int64)
-                    scan = getattr(_sdim_native(), "fired_detectors", None)
-                    if scan is not None:
-                        events = scan(_aligned_contiguous(_reduce_uint64(detections, self.dimension)), self.dimension)
-                        answer = self._first_edges(*events)
-                        if answer is not None and "_matching" not in self.__dict__:
-                            return answer
-                        del events
-                        # A tie or a residual needs the ordinary passes. Load the graph before
-                        # the first large block holds its dense int64 copy through the import.
-                        if len(detections) > _LIFT_SHOTS and not self._guard():
-                            # A first shot sent to PyMatching would have built the equal-weight
-                            # solver too. Keep it available without caching more paths than
-                            # one ordinary block can hold.
-                            if bounded:
-                                self._row_lift(False)
-                            else:
-                                _ = self._graph()
-            if not bounded:
-                return None
-            lift = self._row_lift(large)
+                    del events
+                    # A tie or a residual needs the ordinary passes. Load the graph before
+                    # the first large block holds its dense int64 copy through the import.
+                    if len(detections) > _LIFT_SHOTS and not self._guard():
+                        # A first shot sent to PyMatching would have built the equal-weight
+                        # solver too. Keep it available without caching more paths than
+                        # one ordinary block can hold.
+                        if bounded:
+                            self._row_lift(False)
+                        else:
+                            _ = self._graph()
+        if not bounded:
+            return None
+        lift = self._row_lift(large)
         return None if lift is None else lift(detections, self.matching_passes)
 
     def _can_start(self) -> bool:
@@ -2098,6 +2100,8 @@ _FIRST_GRAPH_EDGES = 100_000
 
 class _FirstMatching:
     """Only the operations of Matching used inside this decoder, on its compiled graph."""
+
+    __slots__ = ("_matching_graph", "graph_type", "__dict__")
 
     def __init__(self, module):
         self._matching_graph = module.MatchingGraph()
