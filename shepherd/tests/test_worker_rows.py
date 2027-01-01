@@ -65,3 +65,60 @@ def test_wide_records(q, probability):
     records[-1] = 0
     check(records, False)
     check(records, True)
+
+
+@pytest.mark.parametrize("dtype", ("u2", "i4", ">u4"))
+def test_ties_in_a_long_prefix(dtype):
+    """The first two tied groups are separated by a unique prefix and only one group has duplicates."""
+    rows = np.zeros((32, 4097), dtype=dtype)
+    rows[:, 0] = np.arange(len(rows))
+    check(rows, True)
+    rows[[1, 30]] = rows[16]
+    rows[30, -1] = 256
+    rows[27] = rows[7]
+    rows[7, -1] = -1 if rows.dtype.kind == "i" else 1
+    for narrow in (False, True):
+        check(rows, narrow)
+        check(rows[::-1], narrow)
+        check(rows[:, ::-1], narrow)
+
+
+def test_matching_in_parts(monkeypatch):
+    """Only the built-in matcher takes pieces. A user decoder sees one sorted batch."""
+    pytest.importorskip("pymatching")
+    from shepherd import worker
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
+
+    monkeypatch.setattr(worker, "_APART_VALUES", 51)
+    rows = np.random.default_rng(37).integers(0, 257, (137, 5), dtype=np.uint16)
+    rows[4:15] = rows[3]
+    args = dict(dimension=257, num_detectors=5, num_observables=1, edge_u=np.arange(5),
+                edge_v=np.full(5, -1), edge_cu=np.ones(5, dtype=np.int64), edge_cv=np.zeros(5, dtype=np.int64),
+                edge_weight=np.ones(5), edge_obs=np.arange(5).reshape(5, 1))
+    decoder = CompiledMatchingDecoder(**args)
+    expected = decoder.decode_shots(rows)
+    seen = []
+    original = CompiledMatchingDecoder.decode_shots
+
+    def decode(self, batch):
+        seen.append(batch.copy())
+        return original(self, batch)
+
+    monkeypatch.setattr(CompiledMatchingDecoder, "decode_shots", decode)
+    got, count = _decode_batch_counted(decoder, rows, 1)
+    assert count == 0 and max(map(len, seen)) == 10
+    np.testing.assert_array_equal(got, expected)
+    np.testing.assert_array_equal(np.concatenate(seen), np.unique(rows, axis=0))
+
+    class Custom(CompiledMatchingDecoder):
+        def decode_shots(self, batch):
+            seen.append(batch.copy())
+            self.last_sparse_rows = batch[:, 0] > 128
+            return batch[:, :1].astype(np.int64)
+
+    monkeypatch.setattr(decoder, "decode_shots", Custom.decode_shots.__get__(decoder))
+    for custom in (Custom(**args), decoder):
+        seen.clear()
+        got, count = _decode_batch_counted(custom, rows, 1)
+        assert len(seen) == 1 and count == np.count_nonzero(rows[:, 0] > 128)
+        np.testing.assert_array_equal(got, rows[:, :1])

@@ -302,37 +302,83 @@ def decode_exact(decoder: Any, corrector: Any, detections: np.ndarray) -> np.nda
     return corrector.correct(detections, hypothesis, first_order).predictions
 
 
-def _distinct_rows(detections: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Distinct integer rows in numeric lexicographic order, and the row of each shot."""
-    shots, width = detections.shape
-    dtype = detections.dtype
-    if width == 1:
-        values, inverse = np.unique(detections[:, 0], return_inverse=True)
-        return values.reshape(-1, 1), inverse
-    # Columns with only zero values cannot break a tie. At low noise a long record has few
-    # other columns. Keep the original rows for the decoder, even in this case.
-    columns = detections
-    if width >= 256 and shots >= 8:
-        active = np.flatnonzero(np.bitwise_or.reduce(detections, axis=0))
-        if active.size == 0:
-            return detections[:1].copy(), np.zeros(shots, dtype=np.intp)
-        if 4 * active.size < width:
-            columns = detections[:, active]
-    # The high byte decides first, then the next most significant byte. For signed integers,
-    # flip the sign bit as well, so negative numbers sort before all non-negative ones.
+def _ordered_rows(columns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Row indices in numeric lexicographic order and a mask of the first of each run."""
+    # Compare the high byte first. Flip the sign bit on a private copy for signed integers.
+    dtype = columns.dtype
     data = columns.astype(dtype.newbyteorder(">"), order="C", copy=dtype.kind == "i")
     if dtype.kind == "i":
         data.view(np.uint8)[:, ::dtype.itemsize] ^= 128
     keys = data.view(np.dtype((np.void, data.shape[1] * dtype.itemsize))).reshape(-1)
     order = keys.argsort(kind="stable")
     sorted_keys = keys[order]
-    first = np.empty(shots, dtype=bool)
+    first = np.empty(len(keys), dtype=bool)
     first[0] = True
     first[1:] = sorted_keys[:-1] != sorted_keys[1:]
-    del sorted_keys, keys, data, columns
+    return order, first
+
+
+def _row_order(detections: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compare fewer columns in long records. Keep the complete rows for the decoder."""
+    shots, width = detections.shape
+    if shots >= 8 and width >= 2048:
+        # A unique prefix fixes a row's final place. Sort all the tied rows together by their
+        # full keys. They stay in the same prefix groups and fill exactly the places left.
+        order, first = _ordered_rows(detections[:, :256])
+        tied = ~first
+        tied[:-1] |= ~first[1:]
+        count = np.count_nonzero(tied)
+        if count == 0:
+            return order, first
+        if 4 * count <= shots:
+            subset = order[tied]
+            within, first[tied] = _ordered_rows(detections[subset])
+            order[tied] = subset[within]
+            return order, first
+    if shots >= 8 and width >= 256:
+        # At low noise there can be very few columns with any events. A column of zeros
+        # cannot break a tie, even when it comes between two of those columns.
+        active = np.flatnonzero(np.bitwise_or.reduce(detections, axis=0))
+        if active.size == 0:
+            order = np.arange(shots)
+            return order, order == 0
+        if 4 * active.size < width:
+            return _ordered_rows(detections[:, active])
+    return _ordered_rows(detections)
+
+
+def _distinct_indices(detections: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Indices of the distinct integer rows in numeric order, and the row of each shot."""
+    shots, width = detections.shape
+    if shots == 1:
+        return np.zeros(1, dtype=np.intp), np.zeros(1, dtype=np.intp)
+    if width == 1:
+        _, indices, inverse = np.unique(detections[:, 0], return_index=True, return_inverse=True)
+        return indices, inverse.reshape(-1)
+    order, first = _row_order(detections)
     inverse = np.empty(shots, dtype=np.intp)
     inverse[order] = np.cumsum(first) - 1
-    return detections[order[first]], inverse
+    return order[first], inverse
+
+
+def _matching_in_parts(decoder: Any, detections: np.ndarray, indices: np.ndarray) -> np.ndarray | None:
+    """Keep only a piece of a large sorted copy during matching, in the same order."""
+    import sys
+    from shepherd.decoder import Decoder
+
+    # Only this built-in decoder. A user decoder may observe the batch size, and its
+    # last_sparse_rows has to refer to all distinct rows at once. Matching is optional.
+    module = sys.modules.get(Decoder._lazy["pymatching"])
+    if (type(decoder) is not getattr(module, "CompiledMatchingDecoder", None) or decoder.dimension == 2
+            or "decode_shots" in vars(decoder) or hasattr(decoder, "last_sparse_rows")
+            or not decoder.takes_narrow_detections):
+        return None
+    step = max(1, _APART_VALUES // detections.shape[1])
+    out = np.empty((indices.size, decoder.num_observables), dtype=np.int64)
+    for start in range(0, indices.size, step):
+        block = indices[start:start + step]
+        out[start:start + step] = decoder.decode_shots(detections[block])
+    return out
 
 
 def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables: int,
@@ -374,7 +420,13 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables:
             distinct, inverse = np.unique(rows, return_inverse=True)
             unique = distinct.view(np.uint8).reshape(-1, width)
         elif detections.dtype.itemsize > 1 and detections.dtype.kind in "iu":
-            unique, inverse = _distinct_rows(detections)
+            indices, inverse = _distinct_indices(detections)
+            if corrector is None and indices.size * detections.shape[1] > _APART_VALUES:
+                predictions = _matching_in_parts(decoder, detections, indices)
+                if predictions is not None:
+                    _check_shape(predictions, indices.size, num_observables)
+                    return predictions[inverse], 0
+            unique = detections[indices]
         else:
             unique, inverse = np.unique(detections, axis=0, return_inverse=True)
         predictions = decode(for_decoder(unique))
