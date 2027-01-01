@@ -129,7 +129,7 @@ class SparseEventStream:
 
     def __init__(self, dem=None, seed=None, stream=None, isa: str | None = None):
         from ._poisson_build import build_plan
-        from ._poisson_kernel import EventStream
+        from ._poisson_kernel import EventStream, _tiles
 
         # The kernel of the events needs the count tables in the plan.
         self.stream = EventStream(dem, seed, plan=build_plan(dem, True), isa=isa) if stream is None else stream
@@ -139,6 +139,9 @@ class SparseEventStream:
         need = _MARKS_BYTES[0 if p.dimension == 2 else 1 if p.dimension <= 256 else 2]
         row = self.stream._stride * self.stream._dtype.itemsize
         self._marks = _backend._native() is not None and row >= need * events
+        # Even a stream that uses marks can fall back to dense tiles
+        # when its guide is empty. Load before taking the stream lock.
+        _tiles()
         # About the time to mark a tile: 1 us, and 120 ns for each event.
         self._mark_ns = 1000 + 120 * events * p.shots
         # The first and the end shot of the whole tiles whose rows are kept, and their rows.

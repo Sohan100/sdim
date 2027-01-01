@@ -189,6 +189,8 @@ class _EventRows(SmallCalls, kernel.EventStream):
 
     def fill(self, det, obs, bit_packed: bool, write: int = kernel._WRITE_ALL) -> None:
         """Writes the next len(det) shots to every row of two C-contiguous arrays of one type."""
+        if kernel._TILES is None and (self._rows is None or self.plan.dimension > 2 and det.dtype.itemsize < self._dtype.itemsize):
+            kernel._tiles()
         return alone_under_lock(self._lock, self._fill, det, obs, bit_packed, write)
 
     def _fill(self, det, obs, bit_packed: bool, write: int) -> None:
@@ -446,6 +448,8 @@ class EventDemSampler(CompiledDemSampler):
         self._dimension = dem.dimension
         self._num_detectors, self._num_observables = dem.num_detectors, dem.num_observables
         self._fast = True if fast else None
+        if rows._rows is None:
+            kernel._tiles()     # the fallback needs them under the sampler lock
         self._events = rows
         # The model for the lists and for the default walk: the arrays of a store, which never change, or a list of its own.
         store = rows.copy
