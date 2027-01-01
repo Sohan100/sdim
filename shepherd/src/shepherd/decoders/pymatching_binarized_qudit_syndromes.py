@@ -41,6 +41,9 @@ how much. Compiling and decoding go like this:
    cannot explain D3=2, D5=2), and peeling can then leave a non-zero residual. That residual is a
    syndrome too, so it is matched and peeled again, up to `matching_passes` times in all. On the
    qudit repetition code in the tests, a second pass cuts the logical error rate about 4x.
+   Before loading PyMatching, the native decoder can answer an empty syndrome or one that
+   provably matches on disjoint edges and leaves no residual. See `_disjoint_lift` for the
+   strict inequalities that rule out a different minimum. Other shots take the usual passes.
 
 Limitations:
 - Not the decoder for large q. Use "union_find" there. Binarizing keeps which detectors fired and
@@ -90,7 +93,7 @@ import numpy as np
 
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
-from shepherd.decoder import CompiledDecoder, Decoder, _reduce_uint64, checked_sparse_rows
+from shepherd.decoder import CompiledDecoder, Decoder, _aligned_contiguous, _reduce_uint64, checked_sparse_rows
 from shepherd.decoders import _clock, _matching_edges, _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
@@ -287,6 +290,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if type(self) is CompiledMatchingDecoder:
             # Only a rebuild can have a lift or projection mask to discard.
             state.pop("_unread", None)
+            state.pop("_first_bounds", None)
             if "_adj_start" in state:
                 for name in _LIFT:
                     state.pop(name, None)
@@ -361,11 +365,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         found = self._native_columns()
         made = _matching_graph(self) if found is None else self._columns_matching(found)
-        return self.__dict__.setdefault("_matching", made)
+        graph = self.__dict__.setdefault("_matching", made)
+        self.__dict__.pop("_first_bounds", None)
+        return graph
 
     def _forget_graphs(self) -> None:
         """Drops PyMatching's graphs. The next call that needs one makes it again."""
         self.__dict__.pop("_matching", None)
+        self.__dict__.pop("_first_bounds", None)
         self._near = self._few = self._clock = self._shots_tables = self._local = None
         if type(self) is CompiledMatchingDecoder:
             self._unread = None
@@ -741,8 +748,133 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # A short call with the same graphs as the last one needs no more checks (see `_row_lift`).
         if (large or lift is None or key[0] is not self._matching
                 or key[1] is not getattr(key[0], "_matching_graph", None)):
+            # Before the first graph is loaded, try the answer that needs no PyMatching.
+            if key is None and "_matching" not in self.__dict__ and self._can_start():
+                if (detections.shape[1] == self.num_detectors and detections.size <= _MORE_ENTRIES
+                        and detections.dtype.isnative and detections.dtype.kind in "biu"
+                        and (detections.size <= _BLOCK_ENTRIES or (detections.flags.aligned
+                             and detections.flags.c_contiguous and detections.dtype != np.uint64))
+                        and (detections.size <= _FIRST_EVENTS or np.count_nonzero(detections) <= _FIRST_EVENTS)):
+                    scan = getattr(_sdim_native(), "fired_detectors", None)
+                    if scan is not None:
+                        events = scan(_aligned_contiguous(_reduce_uint64(detections, self.dimension)), self.dimension)
+                        answer = self._first_edges(*events)
+                        if answer is not None:
+                            return answer
+                        del events
+                        # A tie or a residual needs the ordinary passes. Load the graph before
+                        # the first large block holds its dense int64 copy through the import.
+                        if len(detections) > _LIFT_SHOTS and not self._guard():
+                            # A first shot sent to PyMatching would have built the equal-weight
+                            # solver too. Keep it available without caching more paths than
+                            # one ordinary block can hold.
+                            if min(len(detections), _FEW_SHOTS) * self.num_detectors <= _BLOCK_ENTRIES:
+                                self._row_lift(False)
+                            else:
+                                _ = self._matching
             lift = self._row_lift(large)
         return None if lift is None else lift(detections, self.matching_passes)
+
+    def _can_start(self) -> bool:
+        """The native reader left PyMatching unloaded. Never bypass a replacement graph."""
+        if not (type(self) is CompiledMatchingDecoder and type(self.dimension) is int
+                and 2 < self.dimension < 1 << 31 and type(self.matching_passes) is int
+                and self.matching_passes > 0 and not _is_loaded()):
+            return False
+        # Compilation from a model keeps one edge per pair. For hand-built graphs, let the
+        # loader refuse duplicates even when the first events are on another component.
+        state = self.__dict__
+        if "_first_bounds" in state:
+            return True
+        if state.get("_lines_model") is None:
+            if self.num_detectors >= 1 << 31:
+                return False
+            u, v = self.edge_u, self.edge_v
+            key = np.minimum(u, v) * self.num_detectors + np.maximum(u, v)
+            key.sort()
+            if (key[:-1] == key[1:]).any():
+                return False
+        # Validate once. A first nonempty shot fills the bounds, shared by later calls
+        # until the graph is loaded. Keep the cell separate so recovery can discard it.
+        state.setdefault("_first_bounds", [None])
+        if "_matching" in state:  # another thread finished loading the graph while the keys were sorted
+            state.pop("_first_bounds", None)
+            return False
+        return True
+
+    def _first_edges(self, ptr, det, val):
+        if not det.size or not self.num_observables or not self._num_nodes:
+            return np.zeros((ptr.size - 1, self.num_observables), dtype=np.int64)
+        # Bound both the observable columns gathered per event and the result per shot.
+        if (det.size > 4096 or max(det.size, ptr.size - 1) * self.num_observables > _BLOCK_ENTRIES
+                or self._guard()):
+            return None
+        cell = self.__dict__.get("_first_bounds")
+        bounds = cell[0] if cell is not None else None
+        if bounds is None:
+            lengths = integer_weights(self.edge_weight)[0]
+            least = int(lengths.min())
+            if least <= 0:
+                return None
+            inner = self.edge_v >= 0
+            reach = int(np.abs(self.edge_u[inner] - self.edge_v[inner]).max(initial=0))
+            bounds = lengths < 2 * least, reach
+            if cell is not None:
+                cell[0] = bounds
+        return self._disjoint_lift(ptr, det, val, *bounds)
+
+    def _disjoint_lift(self, ptr, det, val, short_edges, reach):
+        """A unique correction by disjoint edges, before loading PyMatching, or None.
+
+        Write L for the least edge length. Two events that are each other's only neighbour
+        get half the length of their edge each. A single event gets the length of its edge
+        to the boundary. Every chosen edge must be shorter than 2L.
+
+        The sum of these shares is a strict lower bound on every other matching. A different
+        pair of paired events needs at least two edges and has shares below 2L. A single is
+        at least four edges from every other event, and the two shares are below 4L. A path
+        to the boundary from a paired event costs at least L, more than its share. Check that
+        peeling the chosen edges leaves no residual, so later passes have nothing to do.
+        """
+        n, q = self.num_detectors, self.dimension
+        if (det.size > 4096 or n * ptr.size >= 1 << 62
+                or det.size * self.num_observables > _BLOCK_ENTRIES):
+            return None
+        # Look up the neighbours of every event in the ordered list of (row, detector).
+        # The extra place between rows keeps a boundary (-1) from finding a detector.
+        row = np.repeat(np.arange(ptr.size - 1, dtype=np.int64), np.diff(ptr))
+        base = row * (n + 1)
+        keys = base + det
+        first = self._adj_start[det]
+        sizes = self._adj_start[det + 1] - first
+        if sizes.sum() > 1 << 16:
+            return None
+        event = np.repeat(np.arange(det.size), sizes)
+        adj = (first - np.cumsum(sizes) + sizes)[event] + np.arange(event.size)
+        other = self._adj_other[adj]
+        want = base[event] + other
+        at = np.searchsorted(keys, want)
+        paired = keys[np.minimum(at, det.size - 1)] == want
+        pair = event[paired]
+        if (np.diff(pair) == 0).any():
+            return None
+        single = np.ones(det.size, dtype=bool)
+        single[pair] = False
+        if single.any():
+            close = (row[1:] == row[:-1]) & (np.diff(det) <= 3 * reach)
+            if (close & (single[1:] | single[:-1])).any():
+                return None
+        edge = self._adj_edge[adj[paired | (single[event] & (other == -1))]]
+        if edge.size != det.size or not short_edges[edge].all():
+            return None
+        left = self._edge_u[edge] == det
+        power = (val % q) * np.where(left, self._inv_u[edge], self._inv_v[edge]) % q
+        if not power.all() or (power[pair] != power[at[paired]]).any():
+            return None
+        out = np.zeros((ptr.size - 1, self.num_observables), dtype=np.int64)
+        np.add.at(out, row[left], power[left, None] * self._obs[edge[left]] % q)
+        out %= q
+        return out
 
     def _row_lift(self, large: bool):
         """The native solver with its graph. A large dense batch uses only a solver it has already."""
@@ -801,6 +933,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
                       and 2 <= self.dimension < 1 << 31
                       and original(self.decode_shots, _DEFAULT_DECODE)
                       and original(self._decode_blocks, _DEFAULT_BLOCKS))
+            if (direct and self._lift_rows[0] is None and "_matching" not in self.__dict__
+                    and shots <= _MORE_SHOTS and idx.size <= _FIRST_EVENTS and self._can_start()):
+                answer = self._first_edges(ptr, idx, val)
+                if answer is not None:
+                    return answer
             for start in range(0, shots, step):
                 stop = min(start + step, shots)
                 lo, hi = ptr[start], ptr[stop]
@@ -2191,7 +2328,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
 _DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
-            "_costs", "_first", "_num_nodes", "_matchable", "_shots_tables") + _LIFT
+            "_costs", "_first", "_first_bounds", "_num_nodes", "_matchable", "_shots_tables") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.
@@ -2240,6 +2377,8 @@ _FEW_SHOTS = 256
 _MORE_SHOTS = 4096
 _MORE_ENTRIES = 1 << 23
 _LIFT_SHOTS = 64
+# Bound the two int64 event arrays for an initial lift to one MiB together.
+_FIRST_EVENTS = 1 << 16
 _SINGLE_SHOTS = 16
 _BUILD_SCALE = 1.0
 _LOADED = False

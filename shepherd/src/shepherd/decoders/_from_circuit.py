@@ -10,8 +10,8 @@ and compares them. The whole model is written out only where the short graph wou
 predictions of the whole one bit for bit, or would not be faster:
 
 - a circuit that the folded model does not take, or one without a loop that repeats,
-- "pymatching" at q > 2 for a decoder requested directly. In a study, _LoopMatching can keep
-  the loop sampler and use a short graph where the whole search fits, including ties,
+- "pymatching" above two on small models or where a search can reach beyond the repeated region
+  and no finite bound on its reach is known,
 - edges on more than two detectors, for "union_find",
 - other decoders, and settings that `_folded` does not know,
 - too few passes for the short graph to pay.
@@ -59,8 +59,6 @@ def decoder_for_circuit(decoder, circuit, dimension: int = 2):
     Raises:
         As `from_stim`, `shepherd.task.circuit_model` and `compile_decoder_for_dem` do.
     """
-    from shepherd.task import circuit_model, decoder_model
-
     if isinstance(circuit, str):
         from sdim.stim_io import from_stim
         circuit = from_stim(circuit, dimension)
@@ -69,9 +67,12 @@ def decoder_for_circuit(decoder, circuit, dimension: int = 2):
         compiled = _on_a_short_graph(decoder, folded)
         if compiled is not None:
             return compiled
-    # The walk that is there already writes the model of `from_circuit` out in less time than that takes.
-    model = None if folded is None else folded._written(True)
-    return decoder.compile_decoder_for_dem(decoder_model(circuit_model(circuit), decoder) if model is None else model)
+        # The same walk also writes out the full model. Neither case needs a study.
+        model = folded._written(True)
+        if model is not None:
+            return decoder.compile_decoder_for_dem(model)
+    from shepherd.task import circuit_model, decoder_model
+    return decoder.compile_decoder_for_dem(decoder_model(circuit_model(circuit), decoder))
 
 
 def _folded_model(circuit):
@@ -82,11 +83,11 @@ def _folded_model(circuit):
     return _core_errors.FoldedErrorModel.from_core(held[0], held[1])
 
 
-def _takes(decoder, q: int, *, for_task: bool = False) -> bool:
+def _takes(decoder, q: int) -> bool:
     """Whether the short graph can give the predictions of this decoder at dimension q."""
     if type(decoder) is union_find.QuditUnionFindDecoder:
         return not decoder._options
-    return type(decoder) is matching.MatchingDecoder and (q == 2 or for_task and 2 < q < 1 << 31)
+    return type(decoder) is matching.MatchingDecoder and 2 <= q < 1 << 31
 
 
 def longest_block(folded) -> int | None:
@@ -103,20 +104,26 @@ def decoder_for_folded(decoder, folded):
 
 def _on_a_short_graph(decoder, folded, *, for_task: bool = False):
     """The decoder of a `FoldedErrorModel` on a short graph, or None where the whole model has to be written out."""
-    if not _takes(decoder, folded.dimension, for_task=for_task):
+    if not _takes(decoder, folded.dimension):
         return None
     block = longest_block(folded)
     if block is None:
         return None
     passes, detectors, *_ = folded.blocks[block]
-    short = short_passes(folded.spans[block])
     name = "pymatching" if type(decoder) is matching.MatchingDecoder else "union_find"
     folded_decoder = {"union_find": _folded.FoldedUnionFind, "pymatching": _folded.FoldedMatching}[name]
     if name == "pymatching" and folded.dimension > 2:
         folded_decoder = _folded._LoopMatching
+        # A decoder requested by itself saves no time drawing events. A small graph
+        # can be built before the two periods and the reach bound have been checked.
+        if not for_task and passes * detectors < 4096:
+            return None
     fewest = _FEWEST[name]
     # A look at the numbers first, as two models of a few passes cost more than the whole one of a short loop.
-    if detectors == 0 or passes <= short + 1 or passes < fewest[1] * folded_decoder._shortest:
+    if detectors == 0 or passes < fewest[1] * folded_decoder._shortest:
+        return None
+    short = short_passes(folded.spans[block])
+    if passes <= short + 1:
         return None
 
     def compiled(k: int):
@@ -125,10 +132,17 @@ def _on_a_short_graph(decoder, folded, *, for_task: bool = False):
             raise _folded.NotFolded("the model of a few passes is too large")
         return decoder.compile_decoder_for_dem(model)
 
+    def flat():
+        return decoder.compile_decoder_for_dem(folded.unroll())
+
     try:
         # A user who has the memory for the whole graph may need it for a shot, so nothing is refused for its size.
+        if not for_task and folded_decoder is _folded._LoopMatching:
+            # Start at the smallest graph. The search bound decides if each region fits.
+            # This saves estimating the number of events before a first decode.
+            return folded_decoder(compiled, passes, short, folded_decoder._shortest,
+                                  as_whole=True, most_memory=float("inf"), flat=flat)
         return folded_decoder.fitted(compiled, passes, short, always=not any(fewest), as_whole=True, fewest=fewest,
-                                     most_memory=float("inf"),
-                                     flat=lambda: decoder.compile_decoder_for_dem(folded.unroll()))
+                                     most_memory=float("inf"), flat=flat)
     except ValueError:              # NotFolded, or an error that the whole model has to word with its own numbers
         return None

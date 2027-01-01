@@ -398,7 +398,8 @@ The promise is the predictions of `compile_decoder_for_dem(DetectorErrorModel.fr
 ties. So the folded decoders run with `as_whole=True`. The way of the written-out model stays, without a message, for
 
 - a circuit that the folded error model refuses, and one without a loop that repeats,
-- matching at q > 2. A tie can fall differently on the short graph there, and `as_whole` is refused,
+- matching above two where there is no finite bound on the search, or the loop has fewer than 4,096 detectors
+  and the caller asks for the decoder alone,
 - union-find with lines on more than two detectors, for which its kernel on the short graph has no edges,
 - any other decoder, and options that change union-find,
 - a loop that is too short to pay.
@@ -594,7 +595,14 @@ goes over late. It then pays for both graphs once, 10 to 50 ms for the cells tha
 
 **Matching above two.** A study can keep drawing sparse rows by passes even when it has to decode some
 of them on the whole graph. In both cases the lift takes the offsets, detector numbers and values directly.
-A request for the decoder alone still gets the whole graph at q > 2.
+A direct call to `decoder_for_circuit` or `decoder_for_folded` starts with a graph of 96 passes when the loop
+has at least five times as many passes and at least 4,096 detectors. A study has many batches ahead of it
+and starts with at least 128 passes. When a caller gives dense rows, the decoder reads at most 2²² detector
+values at a time, or a single row if that row is longer.
+
+For a request to name each edge of a correction, the whole graph gives the edges in the order in which
+it peeled them. A pickle keeps the repeated line numbers and scales, or both full columns if there is
+no single offset for a pass. This gives the same order and powers after the decoder is loaded again.
 
 The short graph must give the same answer even in a tie. Let L be the least rounded edge length, B an upper
 bound on the distance to the boundary and R the greatest change of detector number along an edge. If L is
@@ -606,8 +614,16 @@ that PyMatching can see at the edge of a search.
 
 Only a gap wider than twice this distance separates two regions. Each region moves by a whole number of
 passes into the part of the short graph with the same edges, keeping detector order and either end of the
-circuit when needed. We add the predictions of the regions of each shot mod q. If a single region does
-not fit, that piece and subsequent calls on the same decoder use the whole graph, still with the loop sampler.
+circuit when needed. We add the predictions of the regions of each shot mod q.
+
+When a region first outgrows the short graph, the decoder tries one larger graph. Each extra pass adds
+one period of detectors at the right or brings the real end of the circuit into view. Take the smaller
+number of extra passes for each region, then the largest of those counts for the batch. Allow up to twice
+the required length for later shots, capped at eight times the initial length and a third of the whole
+graph. If memory is tight, try just the required length. Check the placement again on the actual graph.
+
+If any region still falls outside, that piece and later calls use the whole graph with the same loop
+sampler. The decoder drops the extra graph when it switches. A pickle keeps only the initial graph.
 
 Before loading PyMatching we can sometimes prove the first pass already solves the row. Try disjoint edges
 between events that are each other's only adjacent event, and edges to the boundary for single events at least
@@ -617,7 +633,7 @@ and another event costs at least 4L, and a path from a paired event to the bound
 cost exceeds the shares of its ends. A longer route for one chosen edge costs at least 2L too. We take the
 prediction only when the powers agree at both ends of every pair and leave no residual.
 
-We checked 1,560,000 shots of distance 9 repetition and distance 5 surface codes at 2,048 rounds, q = 3, 101
+Before adding the larger window we checked 1,560,000 shots of distance 9 repetition and distance 5 surface codes at 2,048 rounds, q = 3, 101
 and 2147483647. The predictions agreed shot for shot with those of the whole graph on the same events.
 The short graph handled 1,150,432 of them. The tests in `shepherd/tests/test_loop_matching.py` also put
 equal-cost alternatives on either side of a gap, at the cutoff and one detector beyond it.
