@@ -10,18 +10,31 @@ from functools import lru_cache
 from math import gcd
 from typing import Callable, Iterator, List, Tuple
 
+from ._primes import isprime
+
 
 @lru_cache(maxsize=256)
 def prime_powers(q: int) -> Tuple[Tuple[int, int], ...]:
-    """The (p, e) of q in increasing order of p.  O(sqrt(q)) divisions."""
+    """
+    The (p, e) of q in increasing order of p.
+
+    It divides by 2, 3, 5, 7, 9, ... and ends early if the rest is prime. So it takes O(sqrt(q)) divisions only if q has two
+    large prime factors.
+    """
     left, p, found = q, 2, []
+    ask = True                  # whether the rest may be prime
     while p * p <= left:
+        if ask and p > 200:     # a few divisions take less time than the test
+            if isprime(int(left)):
+                break
+            ask = False
         e = 0
         while left % p == 0:
             left //= p
             e += 1
         if e:
             found.append((p, e))
+            ask = True
         p += 1 if p == 2 else 2
     if left > 1:
         found.append((left, 1))

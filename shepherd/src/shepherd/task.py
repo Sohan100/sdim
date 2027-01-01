@@ -34,7 +34,7 @@ import numpy as np
 
 from sdim import Circuit
 from sdim import circuit as _circuit_module
-from sdim.dem import DetectorErrorModel, GeneratorLineModel
+from sdim.dem import DetectorErrorModel, GeneratorLineModel, _is_prime
 from sdim.gatedata import (MAGIC_ONLY_CLIFFORD_GATE_IDS, MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATE_IDS,
                            NON_CLIFFORD_GATES, GateData)
 from shepherd._loop_task import LoopModel, model_of
@@ -49,17 +49,6 @@ CORRECTIONS = ("first_order", "exact", "r2b", "optimal")
 _LINE_READING = 2
 # The corrections that sample and score through `sdim.magic.MagicLoop` on the circuit's operator model.
 LOOP_CORRECTIONS = ("r2b", "optimal")
-
-
-def _is_prime(n: int) -> bool:
-    if n < 2:
-        return False
-    i = 2
-    while i * i <= n:
-        if n % i == 0:
-            return False
-        i += 1
-    return True
 
 
 def _decoder_version(name: str) -> int | None:

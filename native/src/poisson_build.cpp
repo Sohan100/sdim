@@ -9,6 +9,7 @@
 #include "noise_rates.hpp"
 #include "poisson_rate.hpp"
 #include "poisson_rows.hpp"
+#include "primes.hpp"
 #include "signals.hpp"
 
 #include <nanobind/ndarray.h>
@@ -311,20 +312,6 @@ struct Term {
     int32_t target;
     int32_t value;
 };
-
-// At most 23,170 divisions for q < 2**31.
-bool is_prime(uint64_t q) {
-    const auto n = static_cast<uint32_t>(q);
-    if (n < 4 || n % 2 == 0) {
-        return n == 2 || n == 3;
-    }
-    for (uint32_t p = 3; uint64_t{p} * p <= n; p += 2) {
-        if (n % p == 0) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // What depends on q > 2 alone. It is kept for the next model, which often has the same q.
 struct Residues {

@@ -41,6 +41,7 @@
 #include "grown.hpp"
 #include "model_store.hpp"
 #include "numpy_out.hpp"
+#include "primes.hpp"
 #include "signals.hpp"
 
 namespace nb = nanobind;
@@ -92,32 +93,6 @@ int64_t mod_inverse(int64_t a, int64_t m) {
     }
     if (r != 1) return -1;
     return ((t % m) + m) % m;
-}
-
-// For n below 2**31, so that a product of residues fits in 64 bits. The strong tests to the bases
-// 2, 3, 5 and 7 are exact below 3,215,031,751. Trial division would take up to 46,340 steps.
-bool is_prime(int64_t n) {
-    if (n < 2) return false;
-    for (const int64_t p : {2, 3, 5, 7})
-        if (n % p == 0) return n == p;
-    int64_t odd = n - 1;
-    int twos = 0;
-    while (odd % 2 == 0) {
-        odd /= 2;
-        ++twos;
-    }
-    for (const int64_t base : {2, 3, 5, 7}) {
-        int64_t x = 1, square = base;
-        for (int64_t e = odd; e > 0; e /= 2) {
-            if (e % 2 == 1) x = x * square % n;
-            square = square * square % n;
-        }
-        if (x == 1) continue;
-        int k = 0;
-        for (; k < twos && x != n - 1; ++k) x = x * x % n;
-        if (k == twos) return false;
-    }
-    return true;
 }
 
 bool exact_int64(PyObject* value, int64_t& out) {
@@ -1062,7 +1037,7 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
 
 nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight) {
-    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
+    if (d < 2 || d > 2147483647 || !sdim_native::is_prime(static_cast<uint64_t>(d)) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
         max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0))
         return nb::none();
     Mechanisms mm;
@@ -1686,7 +1661,7 @@ Status flat_union_find(const Mechanisms& mm, const Field& field, int64_t nd, int
 nb::object union_find_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                             nb::handle line_probability, bool generators, int64_t fewest) {
     constexpr int64_t kMost = kMostNumbers;
-    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > kMost || no > kMost || max_lines < 1 ||
+    if (d < 2 || d > 2147483647 || !sdim_native::is_prime(static_cast<uint64_t>(d)) || nd < 0 || no < 0 || nd > kMost || no > kMost || max_lines < 1 ||
         max_lines > INT64_MAX / (d + 1))
         return nb::none();
     Mechanisms mm;
@@ -1919,7 +1894,7 @@ void flatten(const Edges& edges, int64_t d, int64_t nd, int64_t no, double max_w
 nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight,
                           int form, int64_t most_columns, int64_t fewest) {
-    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
+    if (d < 2 || d > 2147483647 || !sdim_native::is_prime(static_cast<uint64_t>(d)) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
         max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0) ||
         !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
         return nb::none();

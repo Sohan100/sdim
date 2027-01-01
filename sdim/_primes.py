@@ -9,6 +9,8 @@ from functools import lru_cache
 # to all of them is 318665857834031151167461; Sorenson and Webster, 2015).
 _BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
 _EXACT_BELOW = 318665857834031151167461
+# Below this, the first four are enough.
+_FOUR_BASES_BELOW = 3215031751
 
 
 def isprime(n) -> bool:
@@ -43,7 +45,7 @@ def _exact_isprime(n: int) -> bool:
     while odd % 2 == 0:
         odd //= 2
         twos += 1
-    for a in _BASES:
+    for a in _BASES[:4] if n < _FOUR_BASES_BELOW else _BASES:
         x = pow(a, odd, n)
         if x == 1 or x == n - 1:
             continue

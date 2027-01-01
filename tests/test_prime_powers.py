@@ -173,3 +173,11 @@ def test_a_part_with_a_fixed_outcome_leaves_its_stream_alone():
             size = {4: {12: 4, 3: 1, 4: 4, 6: 2}, 3: {12: 3, 3: 3, 4: 1, 6: 3}}[part][s]
             rest = kappa % (part // size)
             assert m % part == (rest if size == 1 else alone(size, rest))
+
+
+@pytest.mark.parametrize("q, parts", [
+    (1, ()), (2, ((2, 1),)), (6, ((2, 1), (3, 1))), (49, ((7, 2),)), (2 ** 30, ((2, 30),)), (2147483647, ((2147483647, 1),)),
+    (2147483646, ((2, 1), (3, 2), (7, 1), (11, 1), (31, 1), (151, 1), (331, 1))), (46337 ** 2, ((46337, 2),)),
+    (2 * 211 * 1000003, ((2, 1), (211, 1), (1000003, 1))), (211 ** 2 * 223, ((211, 2), (223, 1)))])
+def test_the_parts_of_q(q, parts):
+    assert prime_powers(q) == parts

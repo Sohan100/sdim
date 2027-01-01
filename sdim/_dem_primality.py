@@ -13,6 +13,8 @@ import operator
 # Miller-Rabin with these bases is exact for every n below _MILLER_RABIN_EXACT (Sorenson and Webster, 2015).
 _MILLER_RABIN_BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41)
 _MILLER_RABIN_EXACT = 3317044064679887385961981
+# Below this, the first four are enough.
+_FOUR_BASES_BELOW = 3215031751
 
 
 def _is_prime(n) -> bool:
@@ -41,7 +43,7 @@ def _is_prime(n) -> bool:
         odd //= 2
         s += 1
     # Baillie-PSW needs base 2 only; below the bound, the 13 bases are exact without the Lucas test.
-    for a in (_MILLER_RABIN_BASES if n < _MILLER_RABIN_EXACT else (2,)):
+    for a in (_MILLER_RABIN_BASES[:4] if n < _FOUR_BASES_BELOW else _MILLER_RABIN_BASES if n < _MILLER_RABIN_EXACT else (2,)):
         x = pow(a, odd, n)
         if x == 1 or x == n - 1:
             continue

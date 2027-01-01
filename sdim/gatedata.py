@@ -123,6 +123,8 @@ def _magic_gate_name(gate_id: int) -> str:
 # to all of them is 318665857834031151167461; Sorenson and Webster, 2015), far above the 2**31 that
 # Circuit allows.
 _MILLER_RABIN_BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+# Below this, the first four are enough.
+_FOUR_BASES_BELOW = 3215031751
 
 
 @functools.lru_cache(maxsize=256)
@@ -130,7 +132,8 @@ def _is_odd_prime(n: int) -> bool:
     """
     Whether n is an odd prime, by a deterministic Miller-Rabin test.
 
-    It costs 12 modular exponentiations, O(log(n)**3) bit operations, with no sieve and no table.
+    It costs 4 modular exponentiations for any n below 2**31 and 12 above 3215031751, O(log(n)**3) bit operations,
+    with no sieve and no table.
     Results are cached by n, since a circuit asks about its one dimension at every T it adds.
     """
     if n < 3 or n % 2 == 0:
@@ -142,7 +145,7 @@ def _is_odd_prime(n: int) -> bool:
     while odd % 2 == 0:
         odd //= 2
         twos += 1
-    for a in _MILLER_RABIN_BASES:
+    for a in _MILLER_RABIN_BASES[:4] if n < _FOUR_BASES_BELOW else _MILLER_RABIN_BASES:
         x = pow(a, odd, n)
         if x == 1 or x == n - 1:
             continue
