@@ -178,8 +178,18 @@ def test_first_match_from_a_circuit(q, monkeypatch, tmp_path):
     want = flat.decode_shots(rows)
     reloaded = pickle.loads(pickle.dumps(made))
     # Exercise the serialized fallback when edge names have no single repeated offset.
+    original = _folded._Folded.__getstate__
+    known = made._lines
+
+    def between(obj):
+        state = original(obj)
+        # Another caller finishes naming the graph just after the snapshot is taken.
+        obj._lines = known
+        return state
+
     with monkeypatch.context() as patch:
         patch.setattr(made, "_lines", False)
+        patch.setattr(_folded._Folded, "__getstate__", between)
         separate = pickle.loads(pickle.dumps(made))
     monkeypatch.setattr(_folded, "_LIFT_VALUES", 4 * flat.num_detectors)
     mapped = np.memmap(tmp_path / "rows", mode="w+", dtype=rows.dtype, offset=1, shape=rows.shape)
@@ -277,3 +287,34 @@ def test_reloaded_matcher_with_no_observables():
         reloaded.decode_shots(rows[:, :-1])
     with pytest.raises(ValueError, match="threads"):
         reloaded._decode_shots_threads(rows, 0)
+
+
+@pytest.mark.parametrize("q", (2, 3, 2147483647))
+def test_named_calls_reuse_the_full_search_after_loading(q, monkeypatch):
+    """Every named call, including the first after loading, must use the full search order."""
+    from sdim.dem import DetectorErrorModel
+    from shepherd.benchmarking.ler import z_memory_circuit
+    from shepherd.codes.css import repetition_code
+    from shepherd.decoders._from_circuit import decoder_for_circuit
+
+    circuit = z_memory_circuit(repetition_code(9, q), p=0.0001, rounds=2048)
+    model = DetectorErrorModel.from_circuit(circuit)
+    rows = model.compile_sampler(seed=514).sample(16)[0].astype(np.int64)
+    rows[1::4] *= -1
+    decoder = Decoder.create("pymatching")
+    live = decoder_for_circuit(decoder, circuit)
+    assert isinstance(live, _folded.FoldedMatching)
+    loaded = pickle.loads(pickle.dumps(live))
+    expected = decoder.compile_decoder_for_dem(model).decode_shots_with_lines(rows)
+    assert len(expected[2]) > 1
+
+    def no_rebuild():
+        pytest.fail("the named decoder already knows each edge's line")
+
+    for compiled in (loaded, live):
+        for repeat in range(2):
+            if repeat:
+                monkeypatch.setattr(compiled, "_flat", no_rebuild)
+            for a, b in zip(compiled.decode_shots_with_lines(rows), expected, strict=True):
+                np.testing.assert_array_equal(a, b)
+        np.testing.assert_array_equal(compiled.decode_shots(rows), expected[0])
