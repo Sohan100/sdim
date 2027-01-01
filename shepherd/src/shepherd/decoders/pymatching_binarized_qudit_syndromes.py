@@ -762,11 +762,40 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if not self._batch:
             from sdim.dem import SparseDetectors
             step = max(1, _BLOCK_ENTRIES // self.num_detectors)
+
+            def original(method, implementation):
+                return getattr(method, "__func__", None) is implementation and getattr(method, "__self__", None) is self
+
+            direct = (type(self) is CompiledMatchingDecoder and type(self.dimension) is int
+                      and 2 <= self.dimension < 1 << 31
+                      and original(self.decode_shots, _DEFAULT_DECODE)
+                      and original(self._decode_blocks, _DEFAULT_BLOCKS)
+                      and original(self._match_and_lift, _DEFAULT_LIFT))
             for start in range(0, shots, step):
                 stop = min(start + step, shots)
                 lo, hi = ptr[start], ptr[stop]
-                rows = SparseDetectors(ptr[start:stop + 1] - lo, idx[lo:hi], val[lo:hi])
-                out[start:stop] = self.decode_shots(rows.to_dense(self.num_detectors))
+                offsets = ptr[start:stop + 1] - lo
+                if not direct or stop - start <= _LIFT_SHOTS:
+                    rows = SparseDetectors(offsets, idx[lo:hi], val[lo:hi])
+                    out[start:stop] = self.decode_shots(rows.to_dense(self.num_detectors))
+                    continue
+                if lo == hi:
+                    continue
+                # Empty syndromes predict zero. When there are fewer entries than
+                # shots, expand only the nonempty rows, preserving their order.
+                live = None
+                if hi - lo < stop - start:
+                    live = np.flatnonzero(offsets[1:] != offsets[:-1])
+                    offsets = np.append(offsets[live], hi - lo)
+                    live += start
+                # Reduce the listed entries before expansion. The new dense
+                # block can serve as the lift's private, writable residuals.
+                rows = SparseDetectors(offsets, idx[lo:hi], val[lo:hi] % self.dimension)
+                residuals = rows.to_dense(self.num_detectors)
+                target = out[start:stop] if live is None else np.zeros((len(live), self.num_observables), np.int64)
+                self._match_and_lift(residuals, target, self.matching_passes, None, self.dimension > 2)
+                if live is not None:
+                    out[live] = target
             return out
 
         ptr, idx = self._matched_events(ptr, idx, val)
@@ -1495,6 +1524,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 active = np.delete(active, failed)
 
 
+# Reusing a sparse block as scratch must preserve dense overrides.
+_DEFAULT_DECODE = CompiledMatchingDecoder.decode_shots
+_DEFAULT_BLOCKS = CompiledMatchingDecoder._decode_blocks
 # Only the original call accepts the predictions-only argument.
 _DEFAULT_LIFT = CompiledMatchingDecoder._match_and_lift
 
