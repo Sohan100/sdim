@@ -265,12 +265,13 @@ def test_the_table_of_the_noise_comes_after_a_few_calls(q, shots, monkeypatch):
     rows = []
     for call in range(1, 9):
         rows.append(program.sample_measurements(shots))
-    assert made == [records._TABLE_CALLS]
+    made_at = [records._TABLE_CALLS + (shots == 1)]     # a first call for one shot makes no plan
+    assert made == made_at
     # The rows are those of new programs, which never get that far.
     seeded(4)
     for own in rows:
         np.testing.assert_array_equal(Program(circuit).sample_measurements(shots), own)
-    assert made == [records._TABLE_CALLS]
+    assert made == made_at
 
 
 @pytest.mark.parametrize("q", PRIMES)
@@ -688,7 +689,7 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
         return circuit, copy.deepcopy(program) if kind == "start" else program
 
     circuit, program = made()
-    for shots in (1, 1, 3, 1, 300, 2):
+    for shots in (2, 1, 1, 3, 1, 300):      # a first call for one shot would not search
         seeded(shots)
         rows = program.sample_measurements(shots)
         assert len(searched) == 1

@@ -11,7 +11,11 @@ from ._signals import raised_by_signal_handler
 from .gatedata import _held_params
 
 
-def _engine_kind(gate: int, params: dict, q: int, objects: list):
+class NotLoaded(Exception):
+    """A call that holds locks needs sdim._circuit_core, which isn't loaded yet."""
+
+
+def _engine_kind(gate: int, params: dict, q: int, objects: list, locked: bool = False):
     """(channel, p, factor, inverse, slot) of an N1, N2 or MUL. The params of a table go to `objects`. None for other values."""
     if gate == 22:
         factor = params.get("a", params.get("scalar"))
@@ -23,6 +27,8 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
         objects.append(params)
         return "t", 0.0, 0, 0, len(objects) - 1
     if gate not in (17, 18):
+        if locked and _loaded_core is None:
+            raise NotLoaded
         return circuit_core()._other_kind(gate, params, q, objects)
     p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
     return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
@@ -115,12 +121,13 @@ def _load_core() -> None:
     _loaded_core = _circuit_core
 
 
-def core_of_store(store, num_qudits: int, dimension: int, labels: bool = False):
+def core_of_store(store, num_qudits: int, dimension: int, labels: bool = False, locked: bool = False):
     """
     (core, objects) of an open store, or None if an object can't hold it. `objects` has the params that the fields of a row don't
     say, such as those of noise gates with a table. They are the ones of the store, so a call sees a change of them. The object
     has nothing else for the instructions. An engine refuses an object with gates that it doesn't know, such as T. Labels of
-    detectors and observables are in `objects` too with `labels`, and give None without it.
+    detectors and observables are in `objects` too with `labels`, and give None without it. `locked` is for a caller that
+    holds the lock of the store, so nobody can change it. It raises NotLoaded then for a circuit that needs a module which isn't loaded yet.
     """
     native = _backend._native()
     if native is None or type(num_qudits) is not int or type(dimension) is not int:
@@ -128,20 +135,22 @@ def core_of_store(store, num_qudits: int, dimension: int, labels: bool = False):
     objects: list = []
 
     def kind_of(gate, head, value):
-        return _engine_kind(gate, _held_params(head, value), dimension, objects)
+        return _engine_kind(gate, _held_params(head, value), dimension, objects, locked)
 
     try:
-        core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of, labels)
+        whole = locked and not store.pending and (store.folded or store.short is None)      # without loops that have been written out
+        core = native._CircuitCore.from_store(store if whole else store.folded_store(), num_qudits, dimension, kind_of, labels)
     except (KeyError, TypeError, ValueError, RuntimeError):     # the last is a cast in C++, for the arrays of a damaged pickle
         return None
     return None if core is None else (core, objects)
 
 
-def held_core(circuit):
+def held_core(circuit, locked: bool = False):
     """
     (core, objects, known) of core_of_store or core_of_chp for a circuit as it is now, or None. The store keeps it until it changes,
     and a circuit that has only been read from a text has it already. `known` is a dict for what is found out about the object.
-    After a few noiseless shots of such a circuit the object gets the forms that sdim._symbol_run keeps for later ones.
+    After a few noiseless shots of such a circuit the object gets the forms that sdim._symbol_run keeps for later ones. `locked` is
+    that of core_of_store.
     """
     n, q = circuit.num_qudits, circuit.dimension
     while True:
@@ -167,7 +176,7 @@ def held_core(circuit):
         if store.pending:
             store._pack()
             continue
-        found = core_of_store(store, n, q)
+        found = core_of_store(store, n, q, locked=locked)
         if found is not None:
             found = *found, {}
         if seen == (store.version, len(store.rows)) and not store.pending:

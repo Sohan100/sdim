@@ -177,7 +177,7 @@ def test_a_circuit_that_changes_during_the_search(q, unread, monkeypatch):
                 return key, records.STOPPED if stopped else found
             with monkeypatch.context() as patch:
                 patch.setattr(records, "_core_plan", plan)
-                program.sample_measurements(1)
+                program.sample_measurements(2)
                 assert records.is_refused(program, program.circuits, program.circuits[0].num_qudits, q) is (stopped and not changes)
             fresh = Program(make())
             if changes:

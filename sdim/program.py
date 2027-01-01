@@ -5579,9 +5579,15 @@ def _load_for(program, call: str) -> None:
 
 def _unread_store(circuits):
     """The store of the only circuit of a program while it has just been read from a text, else None."""
+    store = _only_store(circuits)
+    return store if store is not None and store.unread is not None else None
+
+
+def _only_store(circuits):
+    """The store of the only circuit of a program while it has its operations as arrays or a text, else None."""
     if type(circuits) is list and len(circuits) == 1 and type(circuit := circuits[0]) is Circuit:
         store = circuit.__dict__.get("operations")
-        if type(store) is _OperationStore and store.unread is not None and not store.closed:
+        if type(store) is _OperationStore and not store.closed:
             return store
     return None
 
@@ -6655,7 +6661,7 @@ class Program:
             records = None
             if (type(shots) is int and shots == 1 and "_record_plan" not in self.__dict__ and chunk_size is None and method == "frame"
                     and reference == "tableau" and type(_reset_columns) is bool and type(self) is Program
-                    and _unread_store(self.circuits) is not None
+                    and _only_store(self.circuits) is not None
                     and (row := self._text_row(dtype, bit_packed, _reset_columns)) is not None):
                 return row
             if type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
@@ -6681,11 +6687,13 @@ class Program:
                                     **({} if _reset_columns else {"_reset_columns": False}))
 
     def _text_row(self, dtype, bit_packed, reset_columns: bool) -> np.ndarray | None:
-        """The row of sample_measurements(1) for the first call on a circuit from a text (see _object_shot.first_row), or None."""
-        if ("_first_row" in self.__dict__ or _backend._native() is None or not _streams.EVENTS
+        """The row of sample_measurements(1) for the first call of a program on one circuit (see _object_shot.first_row), or None."""
+        if ("_first_row" in self.__dict__ or _backend._native() is None or not (_streams.EVENTS and _streams.FRAMES)
                 or _chain() is not None or _own_shots(self)):
             return None
-        return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
+        if _unread_store(self.circuits) is not None:
+            return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
+        return _under_program(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
 
     def _draw_measurements(self, shots, chunk_size, dtype, bit_packed, method, reference, _reset_columns, records):
         if reference != "tableau":

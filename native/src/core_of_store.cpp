@@ -180,6 +180,19 @@ private:
         return true;
     }
 
+    // Whether a text that read_value has found is the "noise_channel" and the float the "prob".
+    static bool usual_names(PyObject* keys, PyObject* value) {
+        if (PyDict_CheckExact(value)) {
+            PyObject *text = nullptr;
+            std::uint64_t bits = 0;
+            return read_dict(value, text, bits);
+        }
+        if (!PyTuple_CheckExact(value)) return PyTuple_GET_SIZE(keys) == 1 && is(PyTuple_GET_ITEM(keys, 0), "prob");
+        if (PyTuple_GET_SIZE(value) != 2 || PyTuple_GET_SIZE(keys) != 2) return false;
+        const int at = PyUnicode_CheckExact(PyTuple_GET_ITEM(value, 0)) ? 0 : 1;
+        return is(PyTuple_GET_ITEM(keys, at), "noise_channel") && is(PyTuple_GET_ITEM(keys, 1 - at), "prob");
+    }
+
     PyObject* head(const StoreRow& r) const { return PyList_GET_ITEM(view_.heads, r.head); }
 
     // The kind of a noise gate or a MUL, or -1. kind_of(gate, head, value) in Python gives (channel, p, factor, inverse, slot).
@@ -195,18 +208,29 @@ private:
         for (auto s = room_->seen.rbegin(); s != room_->seen.rend(); ++s) {
             if (s->head == r.head && s->slot == slot && (!number || (s->text == text && s->bits == bits))) return s->kind;
         }
-        const nb::object made = kind_of_(r.gate, nb::handle(head(r)), nb::handle(value));
-        if (made.is_none()) return -1;
         CoreKind kind;
         kind.gate = r.gate;
         kind.shape = r.kind & kHasTargets ? CoreShape::two : CoreShape::one;
-        const auto channel = utf8_of(nb::object(made[0]).ptr());
-        if (!channel || channel->size() > 1) return -1;
-        kind.channel = channel->empty() ? 0 : (*channel)[0];
-        kind.p = nb::cast<double>(made[1]);
-        kind.factor = nb::cast<std::uint32_t>(made[2]);
-        kind.inverse = nb::cast<std::uint32_t>(made[3]);
-        kind.slot = nb::cast<I32>(made[4]);
+        const bool two = r.gate == kCoreN2;
+        nb::object made;
+        // What kind_of says for a float "prob" and a text, without the call.
+        if (!number || (!two && !text) || !usual_names(keys, value)) {
+            made = kind_of_(r.gate, nb::handle(head(r)), nb::handle(value));
+            if (made.is_none()) return -1;
+        }
+        if (const nb::object from = made.is_valid() ? nb::object(made[0]) : nb::borrow(two ? nullptr : text); from.is_valid()) {
+            const auto channel = utf8_of(from.ptr());
+            if (!channel || channel->size() > 1) return -1;
+            kind.channel = channel->empty() ? 0 : (*channel)[0];
+        }
+        if (made.is_valid()) {
+            kind.p = nb::cast<double>(made[1]);
+            kind.factor = nb::cast<std::uint32_t>(made[2]);
+            kind.inverse = nb::cast<std::uint32_t>(made[3]);
+            kind.slot = nb::cast<I32>(made[4]);
+        } else {
+            std::memcpy(&kind.p, &bits, 8);
+        }
         if (!read_again()) return -1;
         const I32 index = core_.kind_index(kind);
         // Where each gate has params of its own, only the last ones are looked through.

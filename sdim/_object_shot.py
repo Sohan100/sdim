@@ -7,12 +7,13 @@ call can leave a forked child waiting for it forever (see `load_first` of sdim._
 from __future__ import annotations
 
 import random
+from functools import lru_cache
 from types import BuiltinMethodType, MethodType
 
 import numpy as np
 
 from . import _backend, _form_shots, _frame_forward, _measurement_records
-from ._circuit_object import arrays_of, held_core
+from ._circuit_object import NotLoaded, arrays_of, held_core
 from ._locks import load_first
 from ._sampling import _sample_dtype
 from ._frame_forward import _NAMES, PendingFrame
@@ -184,41 +185,67 @@ def _keeps_shot_arrays(unread) -> bool:
     return True
 
 
-def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True):
+def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, locked: bool = False):
     """
-    The array of `Program.sample_measurements(1)` for the first call of a program without noise on qubits whose one circuit has only been
-    read from a text, or None for any other call, with nothing drawn. The row and the draws are those of `few_records` of
-    sdim._measurement_records, which makes a plan for many shots first. The second call makes it. Call it with the program's lock.
+    The array of `Program.sample_measurements(1)` for the first call of a program with one circuit at a prime q, or None for a call
+    that a plan has to answer, with nothing drawn. The row and the draws are those of `few_records` of sdim._measurement_records,
+    which makes a plan for many shots first. The second call makes it. Call it with the program's lock. `locked` says that the
+    caller has that of the circuit too, which a circuit needs that has not only been read from a text.
     """
     state = program.__dict__
-    if "_first_row" in state or "_record_plan" in state or type(dtype) not in (type, str) or type(bit_packed) is not bool:
+    if ("_first_row" in state or "_record_plan" in state or "_record_refused" in state or type(dtype) not in (type, str)
+            or type(bit_packed) is not bool):
         return None
     initial, circuits = state.get("initial_tableau"), program.circuits
-    if type(initial) is not PendingIdentity or initial.dimension != 2 or type(circuits) is not list or len(circuits) != 1:
+    if type(initial) is not PendingIdentity or type(circuits) is not list or len(circuits) != 1:
         return None
-    circuit = circuits[0]
+    circuit, q = circuits[0], initial.dimension
     store = operations_of(circuit) if type(circuit) is Circuit else None
-    unread = store.unread if type(store) is _OperationStore else None       # which another thread may take away
-    if unread is None or store.closed or circuit.dimension != 2:
+    if type(store) is not _OperationStore or store.closed or circuit.dimension != q or not _is_prime_dimension(q) or bit_packed and q != 2:
         return None
-    core = unread[1][0]
-    if core.num_qudits != initial.num_qudits or core.dimension != 2 or program._tableau_size() != (initial.num_qudits, 2):
+    unread = store.unread       # which another thread may take away
+    if unread is not None:
+        core = unread[1][0]
+    elif not locked or len(store.rows) >> 5 > _MOST_ROWS or store.odd or store.exposed():
+        return None
+    else:
+        try:
+            held = held_core(circuit, True)
+        except NotLoaded:       # the other way loads it before it takes the locks
+            return None
+        if held is None:
+            return None
+        core = held[0]
+    if core.num_qudits != initial.num_qudits or core.dimension != q or program._tableau_size() != (initial.num_qudits, q):
         return None
     wide = dtype is np.int64 and not bit_packed
     if not wide:
-        dtype = _sample_dtype(dtype, 2)
+        dtype = _sample_dtype(dtype, q)
     state["_first_row"] = True      # also after a None, which can take as long as a shot
-    records, forms = _measurement_records, _form_shots
-    limits = (_frame_forward._LONG, forms.MOST_WORK, *forms._MOST_TERMS, records._MOST_REACHED, records._FEWEST_QUDITS, records._PROBED,
-              records._PROBED_PER)
-    row = _backend._native().text_row(core, limits, _backend.native_isa(), _frame_forward._draw_seed, lacks_random(), wide,
-                                     reset_columns)
+    native, isa, row = _backend._native(), _backend.native_isa(), None
+    if unread is not None and q == 2 and not core.has_noise():      # in less time than `shot_row`, and for longer circuits, without noise
+        records, forms = _measurement_records, _form_shots
+        limits = (_frame_forward._LONG, forms.MOST_WORK, *forms._MOST_TERMS, records._MOST_REACHED, records._FEWEST_QUDITS, records._PROBED,
+                  records._PROBED_PER)
+        row = native.text_row(core, limits, isa, _frame_forward._draw_seed, lacks_random(), wide, reset_columns)
+    if row is None:
+        row = native.shot_row(core, _ways(q), isa, _frame_forward._draw_seed, wide or q > 256, reset_columns)
     if row is None:
         return None
     state.update(_pending_reference=PendingShot(core, program._reference_seed()), _reference_records=None, _measurement_results=None,
                  _stabilizer_tableau=None)
     state.pop("_lazy_tableau", None)
-    return row if wide else np.packbits(row, axis=1, bitorder="little") if bit_packed else row.astype(dtype)
+    return row if wide else np.packbits(row, axis=1, bitorder="little") if bit_packed else row.astype(dtype, copy=False)
+
+
+# `shot_row` takes at most this many operations.
+_MOST_ROWS = 1 << 15
+
+
+@lru_cache(maxsize=64)
+def _ways(q: int) -> tuple:
+    forward = _frame_forward
+    return forward._plain_rate, forward._slow_count, *forward._digits(q), forward.rules.MAX_BLOCK_WORK
 
 
 MEASURE_RESET = 1000        # the row of MR in circuit_core.hpp, an M and a RESET for each qudit in turn

@@ -5,8 +5,10 @@
 #include "compile.hpp"
 #include "core_engines.hpp"
 #include "flat_ops.hpp"
+#include "frame_small.hpp"
 #include "kept_shots.hpp"
 #include "long_run.hpp"
+#include "noise_rates.hpp"
 #include "numpy_out.hpp"
 #include "record_plan.hpp"
 
@@ -161,7 +163,8 @@ Guess guess_terms(const CircuitCore& core, std::int64_t most) {
 }
 
 // Takes the values of the RESET records out of the records of a shot.
-void leave_out_resets(const CircuitCore& core, std::vector<std::uint32_t>& values) {
+template <class T>
+void leave_out_resets(const CircuitCore& core, std::vector<T>& values) {
     CoreRuns runs;
     if (!list_runs(core, CoreList::gates, kMostRuns, runs, true)) throw std::logic_error("a shot has unknown gates");
     std::size_t from = 0, to = 0;
@@ -178,6 +181,19 @@ void leave_out_resets(const CircuitCore& core, std::vector<std::uint32_t>& value
     }
     if (from != values.size()) throw std::logic_error("a shot has another number of records");
     values.resize(to);
+}
+
+// The values as an array of one row.
+template <class T>
+nb::object one_row(const std::vector<T>& values, bool wide) {
+    void* data = nullptr;
+    auto& np = numpy_out_detail::numpy();
+    if (!np.ok()) throw nb::python_error();
+    nb::object out = nb::steal(np.empty(wide ? np.i64 : np.u8, 2, 1, values.size(), data));
+    if (!out.is_valid()) throw nb::python_error();
+    if (wide) std::copy(values.begin(), values.end(), static_cast<std::int64_t*>(data));
+    else std::copy(values.begin(), values.end(), static_cast<std::uint8_t*>(data));
+    return out;
 }
 
 // text_row(core, limits, isa, draw, free, wide, resets): the row of the first shot of sdim._measurement_records as uint8, or int64 if `wide`, for a
@@ -218,14 +234,92 @@ nb::object text_row(nb::handle object, const RowLimits& limits, const char* isa_
         if (sure) throw std::logic_error("a shot has no records");
         return nb::none();
     }
-    void* data = nullptr;
-    auto& np = numpy_out_detail::numpy();
-    if (!np.ok()) throw nb::python_error();
-    nb::object out = nb::steal(np.empty(wide ? np.i64 : np.u8, 2, 1, values.size(), data));
-    if (!out.is_valid()) throw nb::python_error();
-    if (wide) std::copy(values.begin(), values.end(), static_cast<std::int64_t*>(data));
-    else std::copy(values.begin(), values.end(), static_cast<std::uint8_t*>(data));
-    return out;
+    return one_row(values, wide);
+}
+
+// Up to this many operations a shot takes less time than a plan on any circuit, and up to the second number on those of
+// `has_checks`, as long as their loops are written out. A plan reads the rounds of a loop once, so there the limit is the third.
+// On dense circuits at q = 3 with 4,000 operations the shot took up to 1.7 times as long as the plan.
+constexpr std::int64_t kAnyShot = 1 << 11, kCheckShot = 1 << 15, kLoopShot = 1 << 13;
+// A wide circuit costs the shot a row of the tableau for each qudit.
+constexpr std::int64_t kWidestShot = 1 << 11;
+
+// Whether the gates on two qudits join a check with a qudit of a code, but for one in eight. A check has a record after at most six of
+// these gates, and the other qudit has more of them between its records. The rows of the tableau stay short then, and in a circuit
+// with random gates at most about half of them are like that.
+bool has_checks(const CircuitCore& core, const CoreRuns& runs) {
+    constexpr std::int32_t kMostOfCheck = 6;
+    std::vector<std::int32_t> part(static_cast<std::size_t>(core.qudits())), gates(part.size(), 0), pairs;   // from one record of a qudit to the next
+    for (std::size_t a = 0; a < part.size(); ++a) part[a] = static_cast<std::int32_t>(a);
+    RunWalk walk(runs);
+    while (const CoreRun* const run = walk.next()) {
+        if (run->gate >= 9 && run->gate <= kCoreSwap) {
+            for (std::int64_t k = 0; k < 2 * run->count; ++k) {
+                const std::int32_t own = part[static_cast<std::size_t>(run->at[k])];
+                ++gates[static_cast<std::size_t>(own)];
+                pairs.push_back(own);
+            }
+        } else if (run->gate == kMeasureReset || run->gate == kCoreM || run->gate == kCoreMX || run->gate == kCoreReset) {
+            for (std::int64_t k = 0; k < run->count; ++k) {
+                part[static_cast<std::size_t>(run->at[k])] = static_cast<std::int32_t>(gates.size());
+                gates.push_back(0);
+            }
+        }
+    }
+    std::size_t others = 0;
+    for (std::size_t k = 0; k < pairs.size(); k += 2) {
+        others += (gates[static_cast<std::size_t>(pairs[k])] <= kMostOfCheck) == (gates[static_cast<std::size_t>(pairs[k + 1])] <= kMostOfCheck);
+    }
+    return 16 * others <= pairs.size();
+}
+
+// Whether the first row takes less time from a shot than from a plan, for a circuit whose gates and noise the shot knows.
+bool worth_shot(const CircuitCore& core) {
+    const std::int64_t operations = core.totals().operations;
+    if (operations > kCheckShot || core.qudits() > kWidestShot) return false;
+    for (const CoreKind& kind : core.kinds()) {
+        if (kind.gate != kCoreN1 && kind.gate != kCoreN2) continue;
+        const bool two = kind.gate == kCoreN2;
+        UniformRate rate;
+        if (kind.channel == 't' || (!two && kind.channel == '2')) return false;
+        const RateFound found = uniform_rate(two ? '2' : kind.channel, kind.p, core.dimension(), rate);
+        if (found != RateFound::none && found != RateFound::some) return false;
+    }
+    CoreRuns runs;      // so that the detectors and observables are sums
+    if (!list_runs(core, CoreList::frames, kMostRuns, runs, true)) return false;
+    if (operations <= kAnyShot) return true;
+    const bool loops = std::any_of(runs.runs.begin(), runs.runs.end(), [](const CoreRun& run) { return run.gate == kRunLoop; });
+    return (!loops || operations <= kLoopShot) && has_checks(core, runs);
+}
+
+// shot_row(core, ways, isa, draw, wide, resets): the first row of a call as uint8 or int64 (`wide`), at a prime q with or without noise,
+// from one shot on the circuit and not from a plan. It is the row of docs/design/measurement-records.md, "The first row". `ways` are
+// (_plain_rate, _slow_count, *_digits(q), MAX_BLOCK_WORK) of sdim._frame_forward and `draw` gives the seed. None, with nothing drawn,
+// where a plan takes less time or the shot doesn't know the circuit.
+nb::object shot_row(nb::handle object, const nb::tuple& ways, const char* isa_text, nb::handle draw, bool wide, bool resets) {
+    CoreRecords out;
+    out.core = core_of(object);
+    const CircuitCore& core = *out.core;
+    Isa isa;
+    if (!isa_from_name(isa_text, isa) || !isa_supported(isa)) throw nb::value_error("this CPU or build has no kernels for this isa");
+    if (!wide && core.dimension() > 256) throw nb::value_error("a byte doesn't hold the values");
+    if (core.in_loop() || !worth_shot(core)) return nb::none();
+    std::uint64_t start, gamma;
+    stream_key_of(nb::cast<std::uint64_t>(draw()), start, gamma);
+    const auto words = nb::cast<std::int64_t>(ways[3]);
+    std::vector<CoreRecords::Error> errors;
+    CoreRuns runs;
+    bool done = core_events(core, runs, ways[0], ways[1], nb::cast<std::int64_t>(ways[2]), words, nb::cast<std::int64_t>(ways[4]), start,
+                            gamma, errors);
+    if (done) {
+        CounterDraws draws(std::move(errors), start, gamma, words);
+        without_gil([&] {
+            done = noisy_records(isa, draws, out, &runs);
+            if (done && !resets) leave_out_resets(core, out.values);
+        });
+    }
+    if (!done) throw std::logic_error("a shot has no records");
+    return one_row(out.values, wide);
 }
 
 // The records of a noiseless shot, a byte for each, without NumPy. None for a circuit that the other ways have to take.
@@ -340,6 +434,7 @@ bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, Co
 void bind_text_shot(nb::module_& m) {
     m.def("text_row", &text_row, nb::arg("core"), nb::arg("limits"), nb::arg("isa"), nb::arg("draw"), nb::arg("free"), nb::arg("wide"),
           nb::arg("resets") = true);
+    m.def("shot_row", &shot_row, nb::arg("core"), nb::arg("ways"), nb::arg("isa"), nb::arg("draw"), nb::arg("wide"), nb::arg("resets") = true);
     m.def("text_bytes", &text_bytes, nb::arg("core"), nb::arg("seed"));
 }
 
