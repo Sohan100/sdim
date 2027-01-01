@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 05:58 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 06:28 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -38,8 +38,8 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Studies of repeated rounds, READY on e369a843, in the merge that runs | `decoders-keep-loops` |
 | Planner | Loss 11, first measurements with one column for each measurement, and of small circuits in a running process, after the merge | `measurement-columns-first-shot` |
 | Codex | `skip-unread-parts` and `label-times-charge`, READY. Later `grid-first-measurements` and `read-wide-circuit-rounds` | part 0 |
-| Codex | Repeated rounds with matching at q > 2, part 5b, built and reviewed in part, pickles, a second start and Ctrl+C still to check | `qudit-matching-in-loops` 5fc7e5e3 |
-| Codex | First direct decode with matching at q > 2, part 5b, trial | `first-match-above-two` |
+| Codex | Direct matching of small error models at q > 2, trial | `first-qudit-edges` |
+| Codex | First direct decode with matching at q > 2, part 5b, reviewed, tests go on | `first-match-above-two` b7ac6558 |
 | Codex | The GPU files, piece three of the large branch, READY | `gpu-sampling-upgrades` 8657cb24 |
 
 Every line above is taken now but the ones marked free.
@@ -55,12 +55,12 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 | `skip-unread-parts` 8ba35cba | Decoders leave out detectors no observable can see | structural, on 637af054 now, no conflict with the open branches. All 80 cells within the limits, matching at d = 11 with set-up and the first 1,001 shots 2.31 ms before and .82 now at q = 6. READY on 8ba35cba, goes into the next merge |
 | `label-times-charge` 01a15296 | Shortcut in union-find, after the one above | speed, READY on 01a15296, goes into the next merge |
 | `equal-rows-in-wide-batches` 5100d257 | Equal rows of a batch are found without sorting the whole width, every q from 257 on | speed, on `decoders-keep-loops`. Surface d = 5 with 2,048 rounds, p = .00001, q = 2147483647, first 1,000 shots through `collect` 8.1 s before and 1.5 now. READY on 5100d257, goes into the next merge |
-| `qudit-matching-in-loops` 5fc7e5e3 | Studies of repeated rounds with matching keep the loop at q > 2 | structural, over `decoders-keep-loops` and the two above. Repetition code d = 9 with 2,048 rounds, p = .00001, first 1,000 shots 1,141 ms before and 111 now at q = 3, 1,180 and 117 at q = 2147483647. Surface d = 7 at p = .005 with 100,000 shots 375 s before and 252 at q = 2147483647. Suites passed, READY still to come |
+| `qudit-matching-in-loops` 5fc7e5e3 | Studies of repeated rounds with matching keep the loop at q > 2 | structural, over `decoders-keep-loops` and the two above. Repetition code d = 9 with 2,048 rounds, p = .00001, first 1,000 shots 1,141 ms before and 111 now at q = 3, 1,180 and 117 at q = 2147483647. Surface d = 7 at p = .005 with 100,000 shots 375 s before and 252 at q = 2147483647. Lower peak memory in all 432 cells against the branch above. READY on 5fc7e5e3, goes into the next merge |
 | `read-wide-circuit-rounds` 63de9dc2 | First shot of long circuits at d = 21 | speed, an experiment on the old large branch, has to be cut out of it |
 | `grid-first-measurements` 1d031c92 | Fair timing step for first measurements | final table, only files of the benchmarks. Found loss 11 |
 
 - [x] Codex pushed them on Jan 1 at 02:07 UTC and goes on with them
-- [ ] `one-gpu-event-key` is in the merge that runs, the next one takes `gpu-sampling-upgrades`, then `skip-unread-parts`, `label-times-charge` and `equal-rows-in-wide-batches`. `grid-first-measurements` and `read-wide-circuit-rounds` follow when they are ready. The planner's sessions don't build them
+- [ ] `one-gpu-event-key` is in the merge that runs, the next one takes `gpu-sampling-upgrades`, then `skip-unread-parts`, `label-times-charge`, `equal-rows-in-wide-batches` and `qudit-matching-in-loops`. `grid-first-measurements` and `read-wide-circuit-rounds` follow when they are ready. The planner's sessions don't build them
 
 ## 1. First merges (Dec 30 to 31)
 
@@ -71,7 +71,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] Merged as 1a0c91ad on Dec 31 at 06:19 UTC. `faster-first-matching` 4f0d59ff, `reviewed-small-upgrades` b767ea18 and `reviewed-lock-repairs` 90c6ab72, plus a repair where the first and the last one meet, a child forked during a first matching decode could wait forever on a Mac. With the extension 34,052 passed, without 23,524 passed, shepherd 2,855 and 1,842 passed, no failure
 - [x] Merged as df1db55c on Dec 31 at 15:07 UTC. `faster-first-error-model-samples` 760e5309, `packed-sampling-upgrades` 050e823f, `faster-single-noiseless-shot` b9d75ef7, `faster-small-strings` d71d6e52, `error-models-keep-loops` e5b886df, `collector-after-interrupts` 1156661c and `smaller-startup-memory` d891786e, plus a repair, the last merge had switched off a fast way to build small models. With the extension 35,257 passed, without 23,845 passed, shepherd 2,880 and 1,843 passed, no new failure. Address sanitizer over 178 files, no report of a wrong memory access
 - [x] Merged as 637af054 on Dec 31 at 22:16 UTC. `extended-model-upgrades` 8050c223, `faster-small-strings` d45d48aa, `faster-first-measurements` c158b134 and `collector-after-interrupts` 19dbf73a. With it the tests of the Intel Mac job in several processes and a fair baseline for the speed job on AMD machines
-- [~] The next merge runs since 02:39 UTC on Jan 1, done Jan 1 to 2. `faster-first-text-shot` 002c7a2e, `faster-circuit-reading` bc2a98ca, `array-and-xdem-repairs` 4e72442e, `one-gpu-event-key` 73037a5e and `decoders-keep-loops` e369a843, all READY, and nothing else. Joined at afedc04, its reviewer says READY, 40,107 tests passed with the extension, the run without it and the sanitizer go on. Then the next one with `gpu-sampling-upgrades`, `skip-unread-parts`, `label-times-charge` and `equal-rows-in-wide-batches`
+- [~] The next merge runs since 02:39 UTC on Jan 1, done Jan 1 to 2. `faster-first-text-shot` 002c7a2e, `faster-circuit-reading` bc2a98ca, `array-and-xdem-repairs` 4e72442e, `one-gpu-event-key` 73037a5e and `decoders-keep-loops` e369a843, all READY, and nothing else. Joined at afedc04, its reviewer says READY, 40,107 tests passed with the extension, the run without it and the sanitizer go on. Then the next one with `gpu-sampling-upgrades`, `skip-unread-parts`, `label-times-charge`, `equal-rows-in-wide-batches` and `qudit-matching-in-loops`, and nothing else
 
 ## 2. Biggest losses
 
@@ -137,7 +137,7 @@ The owner asked for it on Dec 31. Several of the newest speedups were built agai
 - [ ] A table of every fast way at q = 2, 3, 5, 101, 65537, 2147483647 and at 4, 6, 36 and 2147483646, first and later calls
 - [ ] One noiseless shot and the default first shot of a text at q > 2. `simulate(1)`, the tableau method and the command line have it at every prime q on `faster-first-text-shot`, the default `sample_measurements(1)` and the shot by columns only at q = 2
 - [ ] First measurements at q > 2, the newest step of `faster-first-measurements` takes q = 2 only
-- [~] First decode and studies of repeated rounds with matching at q > 2. Union-find has both at every prime q. Codex, the studies on `qudit-matching-in-loops`, the first decode on `first-match-above-two`
+- [~] First decode and studies of repeated rounds with matching at q > 2. Union-find has both at every prime q. Codex, the studies on `qudit-matching-in-loops`, READY, the first decode on `first-match-above-two`
 - [ ] Composite q wherever a definition exists, first of all in `from_stim`, which refuses it
 
 ## 6. Later, after the losses (mid January)
