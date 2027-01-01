@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-31, 22:19 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 02:29 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -16,7 +16,7 @@ Effort, model and review. The owner's rules of Dec 30, the same for the planner,
 - Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged.
 - Archive sessions that are done or out of date, after their work is on a branch.
 
-154 planned tasks, 82 finished, 32 built with a check, review or merge open, 22 in work, 15 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 637af054, since 22:16 UTC on Dec 31. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
+154 planned tasks, 82 finished, 33 built with a check, review or merge open, 21 in work, 15 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 637af054, since 22:16 UTC on Dec 31. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
 
 ## Who does what now
 
@@ -25,35 +25,35 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Who | Task | Branch |
 |---|---|---|
 | Planner | Merges, one after the other | `poisson-sampler-qudits` |
-| Planner | Loss 9, first shot of a circuit read from a Stim text, now being joined with the new base and with loss 6, then a last look of the reviewer | `faster-first-text-shot` |
-| Planner | Arrays that aren't aligned in memory, and the first small batch of a small extended error model, since 22:19 UTC | `array-and-xdem-repairs` |
+| Planner | Loss 9, first shot of a circuit read from a Stim text, joined with 637af054 and with loss 6. Whole suites run, the reviewer looks at the last change | `faster-first-text-shot` |
+| Planner | Arrays that aren't aligned in memory, and the first small batch of a small extended error model. Findings of the review being corrected | `array-and-xdem-repairs` |
 | Planner | Loss 4, the split of `program.py`, after the next merge | `smaller-program-module` |
-| Planner | Loss 6, reading and building small circuits, reviewed, now being joined into the branch of loss 9 | `faster-circuit-reading` |
+| Planner | Loss 6, reading and building small circuits, READY, waits for the next merge | `faster-circuit-reading` bc2a98ca |
 | Free | Noiseless, error model and peak memory cells again on 637af054. The 104 cells on 1a0c91ad gave 72 won, 7 level, 25 behind | `less-memory-at-start` |
 | Planner | First measurements, done | `faster-first-measurements` |
 | Planner | Loss 7, strings and single gates, done | `faster-small-strings` |
 | Planner | Piece two of the large branch, extended error models on the CPU, done | `extended-model-upgrades` |
 | Planner | Studies of repeated rounds without writing the rounds out, since 12:34 UTC. Files are shepherd's `task.py`, `worker.py`, `collect.py`, `decoder_cache.py` and `decoders/_sample_decode.py` | `decoders-keep-loops` |
-| Codex | Push the six branches of part 0 as they are, then `skip-unread-parts` until it is ready to merge | part 0 |
-| Codex | The GPU files, cut out of the large branch as piece three | `gpu-sampling-upgrades` |
+| Codex | The five branches of part 0, since 02:02 UTC on Jan 1, `one-gpu-event-key` first | part 0 |
+| Codex | The GPU files, cut out of the large branch as piece three, since 02:02 UTC on Jan 1 | `gpu-sampling-upgrades` |
 
 Every line above is taken now but the one marked free.
 
 Order since Dec 30, the biggest losses first. First merges and repairs stay in front, 2.1 can't go out without them.
 
-## 0. Not pushed yet, only Codex has them
+## 0. Codex's recovered branches, on the fork since Jan 1
 
 | Branch | What it does | For 2.1 |
 |---|---|---|
-| `restore-gc-after-read` | Garbage collector can stay off after Ctrl+C | not needed any more, `collector-after-interrupts` does it for all 45 places |
-| `one-gpu-event-key` | GPU draws without a seed use two different keys | needed |
-| `skip-unread-parts` | Decoders leave out detectors no observable can see | structural |
-| `label-times-charge` | Shortcut in union-find, after the one above | speed |
-| `read-wide-circuit-rounds` | First shot of long circuits at d = 21 | speed |
-| `grid-first-measurements` | Fair timing step for first measurements | final table |
+| `restore-gc-after-read` 6460f48d | Garbage collector can stay off after Ctrl+C | archive only, `collector-after-interrupts` does it for all 45 places |
+| `one-gpu-event-key` 73037a5e | GPU draws without a seed used two different keys | needed, on 637af054, no conflict with the open branches, both backends being tested |
+| `skip-unread-parts` 5db23b2c | Decoders leave out detectors no observable can see | structural, a draft on f445e13e. Its one conflict is native/src/match_kernel.hpp |
+| `label-times-charge` c052c96e | Shortcut in union-find, after the one above | speed, a draft on the one above |
+| `read-wide-circuit-rounds` 63de9dc2 | First shot of long circuits at d = 21 | speed, an experiment on the old large branch, has to be cut out of it |
+| `grid-first-measurements` 5079e0d8 | Fair timing step for first measurements | final table, only files of the benchmarks |
 
-- [ ] Codex pushes them as they are when it is back, unfinished ones too, with a line on what is open
-- [ ] From about Jan 2 on the planner's sessions build what is still missing, the first two first. A board entry comes before each start, so nothing is built twice
+- [x] Codex pushed them on Jan 1 at 02:07 UTC and goes on with them
+- [ ] They go in with the merge after the next one, `one-gpu-event-key` with the next one if it is READY by then. The planner's sessions don't build them
 
 ## 1. First merges (Dec 30 to 31)
 
@@ -64,7 +64,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] Merged as 1a0c91ad on Dec 31 at 06:19 UTC. `faster-first-matching` 4f0d59ff, `reviewed-small-upgrades` b767ea18 and `reviewed-lock-repairs` 90c6ab72, plus a repair where the first and the last one meet, a child forked during a first matching decode could wait forever on a Mac. With the extension 34,052 passed, without 23,524 passed, shepherd 2,855 and 1,842 passed, no failure
 - [x] Merged as df1db55c on Dec 31 at 15:07 UTC. `faster-first-error-model-samples` 760e5309, `packed-sampling-upgrades` 050e823f, `faster-single-noiseless-shot` b9d75ef7, `faster-small-strings` d71d6e52, `error-models-keep-loops` e5b886df, `collector-after-interrupts` 1156661c and `smaller-startup-memory` d891786e, plus a repair, the last merge had switched off a fast way to build small models. With the extension 35,257 passed, without 23,845 passed, shepherd 2,880 and 1,843 passed, no new failure. Address sanitizer over 178 files, no report of a wrong memory access
 - [x] Merged as 637af054 on Dec 31 at 22:16 UTC. `extended-model-upgrades` 8050c223, `faster-small-strings` d45d48aa, `faster-first-measurements` c158b134 and `collector-after-interrupts` 19dbf73a. With it the tests of the Intel Mac job in several processes and a fair baseline for the speed job on AMD machines
-- [ ] Next merge, Jan 2 to 4. `faster-first-text-shot`, which holds `faster-circuit-reading` aa0e85fc, then `decoders-keep-loops` and `array-and-xdem-repairs`, each when its reviewer says READY
+- [ ] Next merge, Jan 2 to 4. `faster-first-text-shot`, `faster-circuit-reading` bc2a98ca, `decoders-keep-loops` and `array-and-xdem-repairs`, each when its reviewer says READY
 
 ## 2. Biggest losses
 
@@ -75,10 +75,10 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 | 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` b9d75ef7 | merged on Dec 31. 20 of 24 cells won. Still lost, microseconds sdim and Stim, d = 9 of the repetition code 59 and 49, the next shot 74 to 77 and 68 to 70, d = 3 of the surface code 99 to 104 and 60, the next shot 116 to 119 and 83. 4 to 11 of them come from the larger library since the last merge, the order of the functions in the library was set against that in the merge | merged, 4 cells still lost, first half of January |
 | 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `smaller-startup-memory` d891786e for the code, `less-memory-at-start` for the measurements | first part merged on Dec 31. Peak MiB on the joined code at d = 3, sdim and Stim, one detector shot 36.3 and 33.4, a noiseless shot 35.6 and 18.6, an error model 40.5 and 19.0. In the last two Stim does not load NumPy, with NumPy it needs 33. Next, the split of `program.py`. Older numbers, the gap was about halved or better at d = 3 to 11. Peak MiB before, now and Stim, one detector shot at d = 3 46.8, 41.9 and 41.6, its error model 51.8, 42.0 and 41.6, at d = 11 61.9, 50.3 and 48.6. Still behind at d = 81 of the repetition code, 83.3, 67.3 and 48.9. The start-up code of the extension was spread over 26 MB and now lies together. Import of `sdim.dem` 30 to 17.5 ms. Copilot's own timing of 6ed08e06 on another machine, median gap over 16 cells 7.75 to 3.23 MiB. The last review found a hang after a fork while numpy.random loads, and a fifth look found more hangs of the same kind, so numpy.random loads at import again, as on the base. Error models then close 47 % of the gap at d = 3, 50 % at d = 11, shots and records stay as measured. The 14 microseconds on one noiseless shot came from code that was read in during the call, first timing of the repair within .4 % | first part done, the rest Jan 4 to 12 |
 | 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 760e5309 | merged on Dec 31. Packed samples at d = 9 of the repetition code, microseconds before, now, xtim and Stim, one shot 1,157, 278, 402 and 610, 1,024 shots 1,154, 321, 411 and 818, 65,536 shots 1,970, 1,016, 1,168 and 17,256. d = 3, 5 and 11 of the rotated code at 1,024 shots are ahead of both too, the other lost cells are timed again after the merge. About half a millisecond moves into the import | merged, the other cells are timed again Jan 2 to 5 |
-| 6 | Reading and building small circuits in a new process, Stim | up to 3.7 times, 5 of 6 cells | `faster-circuit-reading`, first call, microseconds before, now and Stim | reading won, building not all. Reading d = 3 with 5,000 rounds 144, 42 and 49, d = 5 with 1,000 rounds 170, 47 and 72. Building d = 5 632, 453 and 450, a circuit never built before 637, 434 and 446, both level. Still lost, building d = 3 683, 272 and 186, the repetition code at d = 9 534, 372 and 318. Stim writes a text there and reads it, gate by gate it takes 4,300 at d = 3. Both ways are timed on both sides now. Whole suite with the extension 35,288 passed. Reviewed, now being joined into `faster-first-text-shot` | Jan 2 to 4 |
+| 6 | Reading and building small circuits in a new process, Stim | up to 3.7 times, 5 of 6 cells | `faster-circuit-reading`, first call, microseconds before, now and Stim | reading won, building not all. Reading d = 3 with 5,000 rounds 144, 42 and 49, d = 5 with 1,000 rounds 170, 47 and 72. Building d = 5 632, 453 and 450, a circuit never built before 637, 434 and 446, both level. Still lost, building d = 3 683, 272 and 186, the repetition code at d = 9 534, 372 and 318. Stim writes a text there and reads it, gate by gate it takes 4,300 at d = 3. Both ways are timed on both sides now. Whole suite with the extension 35,288 passed. Gate by gate on both sides, microseconds sdim and Stim, d = 3 268 and 4,420, d = 9 of the repetition code 352 and 9,010, d = 5 376 and 18,600. READY on bc2a98ca, which has checks at q = 2147483645 to 2147483647 | Jan 2 to 4 |
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` d45d48aa | won, merged on Dec 31. All 13 cells ahead in a new process and prepared, against scaled numbers of ultsim. New process, sdim and ultsim, one string of 100 qubits 31 and 61 microseconds, 10,000 qubits 441 and 616, 300,000 qubits 14.1 and 16.0 ms, generators at 10,000 qubits 15.3 and 39.6 ms. Every Clifford name that `from_stim` accepts now gives the fast circuit object | done |
 | 8 | One shot at composite q, QuickQudits | was up to 2 times, 6 cells | no change needed | won. All six cells in both orders, one shot .04 to .09 ms against 2.6 to 3.2, first calls too. Timed on two machines | done |
-| 9 | First shot of circuits read from a Stim text | about 10 times, found on Dec 31 | `faster-first-text-shot`, reading and first shot together, microseconds now and Stim | two of three calls won in the review, nine texts each. `sample_measurements(1)` at d = 3, 11 and 21 289 to 314 and 534 to 537, 838 to 845 and 1,233 to 1,255, 3,236 to 3,699 and 6,176 to 6,270. With method="tableau" 245 to 256 and 530 to 593, 495 to 554 and 1,146 to 1,214, about 1,880 and 6,170. `simulate(1)` still loses all nine against TableauSimulator, 352 to 360 against 131 to 138 at d = 3. The review found dense circuits up to 88 % slower and a long shot that stopped the other threads. Corrected twice, third review next | Jan 2 to 4 |
+| 9 | First shot of circuits read from a Stim text | about 10 times, found on Dec 31 | `faster-first-text-shot`, reading and first shot together, microseconds now and Stim | two of three calls won in the review, nine texts each. `sample_measurements(1)` at d = 3, 11 and 21 289 to 314 and 534 to 537, 838 to 845 and 1,233 to 1,255, 3,236 to 3,699 and 6,176 to 6,270. With method="tableau" 245 to 256 and 530 to 593, 495 to 554 and 1,146 to 1,214, about 1,880 and 6,170. `simulate(1)` still loses all nine against TableauSimulator, 352 to 360 against 131 to 138 at d = 3. The review found dense circuits up to 88 % slower and a long shot that stopped the other threads. Corrected, and circuits with long loops go the old way in their first shot, the new one took too much memory. 177 texts not slower than 637af054. Whole suites run now | Jan 2 to 4 |
 
 - [x] First measurements on `faster-first-measurements` c158b134, merged on Dec 31. 38 of 160 cells were not won, now all are ahead of Stim, one of them only with 41 runs. One shot, milliseconds before, now and Stim, d = 5 .481, .341, .445, d = 11 1.030, .750, .864, d = 81 of the repetition code 1.374, .948, 1.119
 - [ ] First measurements in the default 64 bit integers from 64 shots on, 12 of 18 cells tried are behind Stim, d = 11 with 1,024 shots 8.6 against 4.2 ms. The 160 cells above use dtype="auto" and packed rows
@@ -94,6 +94,7 @@ Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those b
 - [x] Python 3.13 and 3.14, places where a stop skips the clean-up, on the same branch, a test guards them
 - [x] `collector-after-interrupts` 19dbf73a, reviewed, merged on Dec 31. Ctrl+C no longer leaves the garbage collector off, 132 of 21,376 stops before, 0 of 22,847 now. A fork beside a first call, hung children 34 of 98 and 14 of 26 before for two calls, 0 of 246 now over six. The first error model of a process at q = 3 and d = 11 takes 3.7 ms in place of 9. A fork beside 8 busy threads takes 6 to 12 % longer
 - [~] `array-and-xdem-repairs`, planner. Some C++ functions read and write an array from NumPy that isn't aligned as if it were. The rows are right on x86, nothing outside of the array is touched. Old, found by the sanitizer in the last merge
+- [ ] Texts with MPP in long loops are written out round by round and run out of 8 GB at 900 qubits. Old, found in the review of loss 9. Planner, after the next merge
 - [~] `mac-signal-tests` 47419ee9 merged, then results on GitHub's Macs
 - [~] Suite in parts for Intel Macs, the last run was stopped at 360 minutes, in several processes since 637af054
 
@@ -111,10 +112,10 @@ The large branch goes in as three pieces, so that the five branches on top of it
 
 ## 5. Structural work (early to mid January)
 
-- [~] Decoders of repeated rounds connected to `Task`, `collect` and `run_batch`, on `decoders-keep-loops`, planner, since Dec 31. Don't build on 7ce33704. Its results are right and the first 1,000 shots are 7 to 14 times faster, but whole runs of 100,000 shots were up to 6 times slower. The sampler is rewritten and is timed on whole runs, no cell may be more than 5 % slower. The decoders are there, set-up 6 to 25 ms for 100,000 rounds in place of 7 s and more, union-find at every prime q and matching at q = 2
+- [~] Decoders of repeated rounds connected to `Task`, `collect` and `run_batch`, on `decoders-keep-loops`, planner, since Dec 31. Don't build on 7ce33704. Its results are right and the first 1,000 shots are 7 to 14 times faster, but whole runs of 100,000 shots were up to 6 times slower. The sampler is rewritten and is timed on whole runs, no cell may be more than 5 % slower. The decoders are there, set-up 6 to 25 ms. At f7c5567e in its last review, no wrong result in the rounds before for 100,000 rounds in place of 7 s and more, union-find at every prime q and matching at q = 2
 - [ ] Split `native/src/frame_forward.cpp` by number type on `faster-extension-build`, planner, after the next merge. It takes 8 to 12 minutes to compile alone and the whole build waits for it
 - [ ] Folded sampling with the error rates in C++
-- [ ] Decoders leave out detectors no observable can see (part 0)
+- [ ] Decoders leave out detectors no observable can see (part 0, Codex)
 - [ ] Review of `gpu-decoding` bb114e25, then sampling and decoding in one call on the GPU
 
 ## 5b. Every speedup at every q (Jan 5 to 16)
