@@ -86,6 +86,11 @@ endif()
 
 # The linker keeps the first copy of a function that several files have, so the search of the first call comes early.
 set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp src/compile.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp
+    src/frame_forward_trits.cpp
+    src/frame_forward_bits.cpp
+    src/frame_forward_u32.cpp
+    src/frame_forward_u16.cpp
+    src/frame_forward_u8.cpp
     src/frame_events.cpp src/frame_events_q.cpp src/frame_packed.cpp src/dem_build.cpp src/dem_core.cpp
     src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/circuit_store.cpp src/dem_fused.cpp src/dem_sampler.cpp
     src/frame_fused.cpp
@@ -144,6 +149,7 @@ set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_
     src/frame_kernel.cpp
     src/fault_count.cpp
     src/chp_text.cpp
+    src/poisson_marks.cpp
     src/poisson_rows.cpp
     src/long_rows.cpp
     src/poisson_rows_q.cpp
@@ -168,7 +174,7 @@ set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_
     src/record_relations.cpp src/power_relations.cpp src/record_rows.cpp src/record_shifts.cpp src/core_records.cpp src/noise_rates.cpp src/fixed_detectors.cpp src/first_row.cpp src/next_records.cpp
     src/m2d.cpp src/shot_text.cpp
     src/graphlike_split.cpp
-    src/poisson_sparse.cpp src/poisson_marks.cpp src/loop_rows.cpp src/sample_decode.cpp
+    src/poisson_sparse.cpp src/loop_rows.cpp src/sample_decode.cpp
     src/worker_wait.cpp
     src/correlated_match.cpp
     src/flip_simulator.cpp src/poisson_fired.cpp

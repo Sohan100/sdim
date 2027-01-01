@@ -101,6 +101,14 @@ A run that asks for detectors can leave out all fills once it knows that none re
 - Detectors are shifts from the reference shot, so their values do not need it.
 - The call takes one draw of 64 bits from `random`. The reference shot runs from that number when `measurement_results` or `stabilizer_tableau` is read, or at once if the call returns records. It is the shot of the circuits as they were at the call.
 
+### Reading a large circuit
+
+The first read can spend much of its time growing arrays. When the gate array has no reserved space, the plain reader can use the operand count to estimate how many noise sites to reserve. It waits for a group to reach 1,024 sites before using the estimate. For the last detector and observable terms it can allow one extra term per wire, up to 512. These estimates only affect storage.
+
+Some flat circuits spell out each round in full. At every dimension a copy keeps the coefficients modulo q and changes only the record numbers of the terms. After the first group of detectors the reader can validate one round and reuse its data for four or more exact copies. Each copy gets its own gate positions and record numbers. A lookback into the previous round requires the same measurement spacing through resets. An absolute record index rules out this shortcut.
+
+A long run of one kind of noise can keep one period of sites. A hit still has the same site number in the event stream. A later change of kind expands the sites in order. The reader handles the remaining rows individually, including any calls into Python. The draws and their order stay the same.
+
 ## Cost
 
 Counted on rotated surface codes with depolarizing noise at p = 0.001, q = 2 and r = d. A tile of 64 shots at d = 21 has 5,230 events, where 1024 shots would have 83,700.
