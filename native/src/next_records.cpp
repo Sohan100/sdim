@@ -141,8 +141,8 @@ public:
         if (!has_usual_shots(program, state)) return nb::none();
         const nb::object plan = item(kept, 1), noise = attr(plan, N.noise);
         const bool packed = truth(bit_packed);
-        // Another layout of the columns has another plan, but for a circuit without a RESET.
-        if (!attr(plan, N.reset_columns).is(reset_columns) && !equal(attr(plan, N.columns), attr(plan, N.records))) return nb::none();
+        // The other layout has another plan. But one without RESET columns serves both if each record has a column.
+        if (!attr(plan, N.reset_columns).is(reset_columns) && (!truth(reset_columns) || !equal(attr(plan, N.columns), attr(plan, N.records)))) return nb::none();
         if (!made && (!attr(pending, N.plan).is(noise) || !attr(pending, N.initial).is_none() || !truth(attr(pending, N.results))
                       || !truth(attr(pending, N.tableau)))) {
             return nb::none();

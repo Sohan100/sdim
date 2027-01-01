@@ -195,7 +195,12 @@ def test_turns_on_one_program_with_edits_between(q, text, switch):
     """Calls with both layouts on one program give the rows of fresh programs, also once the circuit has been edited."""
     if q > 2:       # the text has H 0, X_ERROR and DEPOLARIZE1 for any q, and MXX and MPP for qubits
         text = text.replace("MXX 0 2\nMPP X0*X1 Z1*Z2\n", "M 0\nMX 2\n")
-    circuit = from_stim(text, q)
+    if q in (6, 2147483646):        # the reader takes prime dimensions
+        circuit = Circuit(3, q)
+        for gate in from_stim(text, 3).operations:
+            circuit.add_gate(gate.name, gate.qudit_index, gate.target_index, **(gate.params or {}))
+    else:
+        circuit = from_stim(text, q)
     program = Program(circuit)
     seed = 0
     for edit in (None, "M", "RESET", "N1"):
@@ -223,7 +228,7 @@ def test_turns_on_one_program_with_edits_between(q, text, switch):
 @pytest.mark.parametrize("q", (2, 3, LARGE))
 def test_both_plans_are_kept(q, monkeypatch):
     """A program searches the relations once for both layouts, and keeps a plan for each until the circuit changes."""
-    circuit = surface_like(q, 3, 3)
+    circuit, columns = surface_like(q, 3, 3), len(measured([surface_like(q, 3, 3)]))    # reading the operations would close the store
     program, made, way = Program(circuit), [], records._core_plan
 
     def core_plan(circuit, n, dimension, reset_columns, known):
@@ -235,7 +240,7 @@ def test_both_plans_are_kept(q, monkeypatch):
     for on in (True, False, True, False, False, True):
         program.sample_measurements(3, _reset_columns=on)
         plan = program._record_plan[1]
-        assert plan.reset_columns is on and plan.columns == (plan.records if on else len(measured([circuit])))
+        assert plan.reset_columns is on and plan.columns == (plan.records if on else columns)
         plans.add(id(plan))
     assert made == [(True, False), (False, True)] and len(plans) == 2
     circuit.add_gate("M", 0)
@@ -263,7 +268,7 @@ def test_a_plan_from_the_object_is_that_of_the_arrays(q):
         native, one = _backend._native(), first[1].made
         ways = frame_ways(q)
         native.planned_records(records._core_plan(small, 1, q)[0][1], ways, (1 << 16, 0, 8, 1 << 22, 1 << 22, 64, 1024, 64, 192, 16),
-                               None, False, one)
+                               print, False, one)
 
 
 def frame_ways(q):

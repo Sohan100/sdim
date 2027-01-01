@@ -898,10 +898,10 @@ def _with_columns(program, kept: tuple, reset_columns: bool) -> RecordPlan | Non
     """
     The plan that a program keeps for circuits that are still the same, with the columns of a call, or None if there is none yet.
     `kept` is (key, plan) or (key, plan, a copy or None, the plan with the other columns or None). The plan of the last call
-    comes first, where the extension looks for it. Without a RESET one plan has both layouts.
+    comes first, where the extension looks for it. A plan without RESET columns that has a column for each record serves both.
     """
     plan = kept[1]
-    if plan.reset_columns is reset_columns or plan.columns == plan.records:
+    if plan.reset_columns is reset_columns or not plan.reset_columns and plan.columns == plan.records:
         return plan
     other = kept[3] if len(kept) > 3 else None
     if other is None or other.tables is not None and not other.same_noise():
