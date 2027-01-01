@@ -845,6 +845,7 @@ class FoldedMatching(_Folded):
     """
 
     _kernel = "decode_match_folded"
+    _keeps_lifts = False
     _shortest = 80
     _goes_over = True
 
@@ -873,7 +874,7 @@ class FoldedMatching(_Folded):
             raise NotFolded("no line joins two detectors, so there is nothing to match")
         self._lifts = not compiled._batch or compiled.num_observables > 64
         if self._lifts:                         # a longer graph saves less, as PyMatching is called for each cluster
-            if self._as_whole:
+            if self._as_whole and not self._keeps_lifts:
                 raise NotFolded("PyMatching's choice in a tie at q > 2 depends on the graph")
             self._passes_per_share = _PASSES_PER_SHARE * 0.4
 
@@ -1034,7 +1035,7 @@ class FoldedMatching(_Folded):
             found = self._tie_ways.setdefault(k, (compiled._adj_start, compiled._adj_other, length, near, self._farthest))
         return found
 
-    def _to_boundary(self, level: _Level) -> tuple:
+    def _to_boundary(self, level: _Level, *, few_steps: bool = False) -> tuple:
         """
         ((3, detectors) distances, most): bounds of how far the detectors of `level` are from the boundary in the whole
         graph, where `level` stands for its beginning, for passes between and for its end, and the largest that a detector
@@ -1044,8 +1045,6 @@ class FoldedMatching(_Folded):
         for this pass at every place that the graph is moved to. The detectors before it need a path that stays
         before `hi`, at the first place, and those behind it one that stays behind `lo`, at the last.
         """
-        from scipy.sparse import csr_matrix
-        from scipy.sparse.csgraph import dijkstra
         compiled, _, lo, hi = level
         n, s = compiled.num_detectors, self.period.detectors
         u, v = compiled.edge_u, np.where(compiled.edge_v < 0, n, compiled.edge_v)
@@ -1057,8 +1056,23 @@ class FoldedMatching(_Folded):
         found, most = np.full((3, n), np.inf), 0.0
         for k, (first, end, a, b) in enumerate(((0, hi, 0, middle), (lo, hi, middle, middle + s), (lo, n, middle, n))):
             keep = (u >= first) & (u < end) & ((v == n) | (v >= first) & (v < end))
-            graph = csr_matrix((size[keep], (u[keep], v[keep])), shape=(n + 1, n + 1))
-            found[k] = dijkstra(graph, directed=False, indices=n)[:n]
+            if few_steps:
+                # Lifting needs only an upper bound. At first use a few relaxations cost less than
+                # loading scipy. A detector with no path in that many steps keeps an infinite bound.
+                x, y, w = u[keep], v[keep], size[keep]
+                near = np.full(n + 1, np.inf)
+                near[n] = 0
+                for _ in range(_MOST_HOPS):
+                    np.minimum.at(near, x, near[y] + w)
+                    np.minimum.at(near, y, near[x] + w)
+                    if np.isfinite(near[a:b][used[a:b]]).all():
+                        break
+                found[k] = near[:n]
+            else:
+                from scipy.sparse import csr_matrix
+                from scipy.sparse.csgraph import dijkstra
+                graph = csr_matrix((size[keep], (u[keep], v[keep])), shape=(n + 1, n + 1))
+                found[k] = dijkstra(graph, directed=False, indices=n)[:n]
             most = max(most, float(found[k, a:b][used[a:b]].max(initial=0.0)))
         return found, most
 
@@ -1285,6 +1299,68 @@ class FoldedMatching(_Folded):
         if whole.size:
             out[whole] = self._decode_refused(whole, far[whole], *given, record)
         return out, counts
+
+
+class _LoopMatching(FoldedMatching):
+    """Matching for a study at q > 2. Keep the sampler's loop even when a shot needs the whole graph."""
+
+    _keeps_lifts = True
+    _shortest = 64
+
+    def _room(self) -> int:
+        return max(128, super()._room())
+
+    def _check_size(self) -> None:
+        # A study gets sparse rows from the loop. The ordinary size rule counts the cost of reading dense rows.
+        pass
+
+    def _ready(self) -> None:
+        # Every path from an event ends within its distance to the boundary. In one matching pass
+        # that many steps can lead to a new residual. Leave another edge at each end for a neighbour
+        # PyMatching can see even when the edge between their two reaches is too long to cross.
+        level = self._levels[0]
+        least = int(integer_weights(level.compiled.edge_weight)[0].min())
+        most = self._to_boundary(level, few_steps=True)[1]
+        if least <= 0 or most > _clock.LIMIT or level.passes == self.passes:
+            raise NotFolded("the matching regions need a finite bound in steps to the boundary")
+        self._radius = self._reach * (1 + self._settings["matching_passes"] * (int(most) // least))
+        if self._radius >= self.num_detectors:
+            raise NotFolded("no room for the matching regions")
+
+    def _whole_pays(self, events: int, to_come: float = 0) -> bool:
+        # A switch here would write out the sampler too.
+        return False
+
+    def _decode(self, ptr, det, val, record: list | None = None) -> tuple:
+        shots = ptr.size - 1
+        self._shots += shots
+        counts = np.zeros(4, dtype=np.int64)
+        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        if not det.size:
+            return out, counts
+        if record is not None:
+            return self._decode_whole(np.arange(shots), ptr, det, val, record), counts
+        if self._whole is None and det.size < 1 << 31:
+            level = self._levels[0]
+            s = self.period.detectors
+            further = self.passes - level.passes
+            # Split only between disjoint reaches, including those of every later lifting pass.
+            # Keep each region's detector order. In a tie even the order of edges of one tree matters.
+            cut = np.empty(det.size + 1, dtype=bool)
+            np.greater(np.diff(det), 2 * self._radius, out=cut[1:-1])
+            cut[ptr] = True
+            at = np.flatnonzero(cut).astype(np.int64, copy=False)
+            move = np.clip((det[at[:-1]] - self._radius - level.lo) // s, 0, further)
+            stop = det[at[1:] - 1] - move * s + self._radius
+            if ((stop < level.hi) | (move == further)).all():
+                row = np.searchsorted(ptr, at[:-1], side="right") - 1
+                here = det - np.repeat(move * s, np.diff(at))
+                found = level.compiled._lift_sparse(at, here, val)
+                np.add.at(out, row, found)
+                out %= self.dimension
+                counts[1] = row.size
+                return out, counts
+        return self._whole_graph()._lift_sparse(ptr, det, val), counts
 
 
 @matching._mends_graphs

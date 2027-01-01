@@ -493,7 +493,6 @@ class LiftRows {
     bool uniform() const { return uniform_; }
 
     nb::object decode(nb::handle detections, int64_t passes) {
-        auto& np = sdim_native::numpy_out_detail::numpy();
         const sdim_native::DetectorRows rows(detections.ptr(), detectors_, uniform() ? 4096 : sdim_native::kFewRows);
         if (!rows.ok) return nb::none();
         // Above 64 shots, leave busy batches to the general lift. In repetition
@@ -510,26 +509,64 @@ class LiftRows {
                 if (events > 12 * sample) return nb::none();
             }
         }
+        return solve(rows.shots, passes, [&](int64_t s, Work& work) {
+            rows.read(s, [&](const auto* row, bool boolean) {
+                sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d, [&](int64_t t, int64_t v) {
+                    work.residual[static_cast<size_t>(t)] = v;
+                    work.used.push_back(t);
+                });
+            });
+        });
+    }
+
+    // The same lift for a loop's sparse rows. A long quiet interval between
+    // events then costs no more than a short one. Check each range just before
+    // reading it, as a Python call can separate two rows.
+    nb::object sparse(I64In1 ptr, I64In1 det, I64In1 val, int64_t passes) {
+        if (!lift_aligned(ptr.data()) || !lift_aligned(det.data()) || !lift_aligned(val.data()) ||
+            !ptr.shape(0) || det.shape(0) != val.shape(0) || ptr(0) != 0 ||
+            ptr(ptr.shape(0) - 1) != static_cast<int64_t>(det.shape(0)) || passes < 1)
+            outside("LiftRows: invalid sparse rows");
+        int64_t consumed = 0;
+        return solve(static_cast<int64_t>(ptr.shape(0) - 1), passes, [&](int64_t s, Work& work) {
+            const auto row = static_cast<size_t>(s);
+            const auto begin = ptr(row), end = ptr(row + 1);
+            if (begin != consumed || end < begin || end > static_cast<int64_t>(det.shape(0)) ||
+                (row + 2 == ptr.shape(0) && end != static_cast<int64_t>(det.shape(0))))
+                outside("LiftRows: invalid sparse offsets");
+            consumed = end;
+            int64_t previous = -1;
+            for (auto i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+                const auto t = det(i);
+                if (t <= previous || t >= detectors_) outside("LiftRows: invalid sparse detector");
+                previous = t;
+                const auto v = mod(val(i), graph_.d);
+                if (v) {
+                    work.residual[static_cast<size_t>(t)] = v;
+                    work.used.push_back(t);
+                }
+            }
+        });
+    }
+
+    template <class Read>
+    nb::object solve(int64_t shots, int64_t passes, Read read) {
+        auto& np = sdim_native::numpy_out_detail::numpy();
         const auto no = static_cast<size_t>(observables_);
         void* data = nullptr;
-        nb::object out = nb::steal(np.empty(np.i64, 2, static_cast<size_t>(rows.shots), no, data));
+        nb::object out = nb::steal(np.empty(np.i64, 2, static_cast<size_t>(shots), no, data));
         if (!out.is_valid()) throw nb::python_error();
         auto* predicted = static_cast<int64_t*>(data);
-        std::fill_n(predicted, static_cast<size_t>(rows.shots) * no, int64_t{0});
+        std::fill_n(predicted, static_cast<size_t>(shots) * no, int64_t{0});
         std::unique_ptr<Work> work = pool_.take();
         if (!work) work = std::make_unique<Work>(detectors_);
         Seen seen;
-        for (int64_t s = 0; s < rows.shots; ++s, predicted += no) {
+        for (int64_t s = 0; s < shots; ++s, predicted += no) {
             if (s && s % sdim_native::kFewRows == 0) seen.clear();
             work->used.clear();
-            rows.read(s, [&](const auto* row, bool boolean) {
-                sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d, [&](int64_t t, int64_t v) {
-                    work->residual[static_cast<size_t>(t)] = v;
-                    work->used.push_back(t);
-                });
-            });
+            read(s, *work);
             // An exception leaves residuals behind, so it drops the work arrays with them.
-            const bool done = lift(*work, rows.shots > 1 ? &seen : nullptr, passes, predicted);
+            const bool done = lift(*work, shots > 1 ? &seen : nullptr, passes, predicted);
             for (const int64_t t : work->used) work->residual[static_cast<size_t>(t)] = 0;
             if (!done) {
                 pool_.give_back(std::move(work));
@@ -693,6 +730,7 @@ void bind_decode_lift(nb::module_& m) {
              "obs"_a.noconvert(), "d"_a, "unread"_a = nb::none())
         .def_prop_ro("_uniform", &LiftRows::uniform)
         .def("_uniform_edges", &LiftRows::uniform_edges, "weight"_a.noconvert())
+        .def("_sparse", &LiftRows::sparse, "ptr"_a.noconvert(), "det"_a.noconvert(), "val"_a.noconvert(), "passes"_a)
         .def("__call__", &LiftRows::decode, "detections"_a.none(), "passes"_a,
              "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
     m.def("match_lift_unread", &lift_unread, "matchable"_a.noconvert(), "edge_u"_a.noconvert(),

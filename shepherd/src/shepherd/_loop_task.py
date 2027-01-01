@@ -97,7 +97,7 @@ class LoopModel:
     def decoder(self, decoder: Any) -> Any | None:
         """`decoder` compiled on the graph of a few passes, or None where that would not pay or not give the same predictions."""
         from shepherd.decoders._from_circuit import _on_a_short_graph
-        return _on_a_short_graph(decoder, self._folded)
+        return _on_a_short_graph(decoder, self._folded, for_task=True)
 
     def __reduce__(self) -> tuple:
         # The native walk can't be pickled. It is made again from the circuit, unless that was changed since.
@@ -160,7 +160,7 @@ def takes(decoder: Any, q: int) -> bool:
     """Whether `decoder` can be compiled from a LoopModel. One that is kept on disk is compiled from the written-out model."""
     from shepherd.decoder_cache import is_cacheable
     from shepherd.decoders._from_circuit import _takes
-    return _takes(decoder, q) and not is_cacheable(decoder)
+    return _takes(decoder, q, for_task=True) and not is_cacheable(decoder)
 
 
 def _joined(parts: list[tuple]) -> tuple:

@@ -275,17 +275,17 @@ def state_of(task: Task, **decoders) -> WorkerState:
 def test_counts_of_equal_events(always, monkeypatch, name, q):
     """The decoder of the written-out model counts the same errors for the rows that the worker drew."""
     monkeypatch.setattr(_Folded, "_wants_whole", lambda self, to_come=0: False)    # test_from_many_events_on_the_whole_graph_decodes has that
+    kept = 0
     for seed in range(8):
         circuit = random_circuit(200 + seed, q, 60 + 7 * seed, equal=seed % 2 == 1)
         task = Task(circuit, name)
         state = state_of(task)
         compiled = _get_compiled("it", state)
-        if name == "pymatching" and q > 2:
-            assert not compiled.by_passes and isinstance(task.detector_error_model, DetectorErrorModel)
-            continue
-        if not compiled.by_passes:      # a line on more than two detectors
+        if not compiled.by_passes:      # a hyperedge in union-find or no safe window in matching
             assert not isinstance(compiled.decoder, _Folded)
+            assert isinstance(task.detector_error_model, DetectorErrorModel)
             continue
+        kept += 1
         assert isinstance(compiled.decoder, _Folded) and task.__dict__.get("detector_error_model") is None
         flat = Decoder.create(name).compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
         drawn, draw = [], type(compiled.sampler).rows
@@ -297,6 +297,11 @@ def test_counts_of_equal_events(always, monkeypatch, name, q):
         monkeypatch.setattr(type(compiled.sampler), "rows", draw)
         assert stats.shots == 500 == sum(len(rows[0]) - 1 for rows in drawn) and len(drawn) > 1
         assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
+        if name == "pymatching" and q > 2:
+            for *rows, _ in drawn:
+                np.testing.assert_array_equal(compiled.decoder.decode_shots_sparse(*rows), flat.decode_shots_sparse(*rows))
+    if name == "pymatching":
+        assert kept > 0
 
 
 @native
@@ -476,7 +481,7 @@ def test_who_gets_the_loop(always):
             (Task(circuit, "union_find", postselection=(1,)), {}, False), (Task(circuit, "none"), {}, False),
             (Task(circuit, "mine"), {"mine": Mine()}, False), (Task(circuit, "mine"), {"mine": Decoder.create("union_find")}, True),
             (Task(circuit, "union_find", detector_error_model=DetectorErrorModel.from_circuit(circuit)), {}, False),
-            (Task(random_circuit(6, 3, 300), "pymatching"), {}, False), (Task(random_circuit(6, 2, 3), "union_find"), {}, False)):
+            (Task(random_circuit(6, 3, 300), "pymatching"), {}, True), (Task(random_circuit(6, 2, 3), "union_find"), {}, False)):
         task.strong_id()
         made = _worker_task("it", task, decoders)
         assert isinstance(made.dem, LoopModel) == loops, task.decoder
