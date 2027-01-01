@@ -41,7 +41,14 @@ class _Reuse:
         module.__spec__ = self.spec
         module.__loader__ = self.spec.loader
         if self in sys.meta_path:
-            sys.meta_path.remove(self)
+            # If importlib sees exec_module raise, it will discard the
+            # child. A retry must reuse the original graph module.
+            try:
+                sys.meta_path.remove(self)
+            except BaseException:
+                if self not in sys.meta_path:
+                    sys.meta_path.insert(sys.meta_path.index(machinery.PathFinder), self)
+                raise
 
 
 def _load():
@@ -49,9 +56,9 @@ def _load():
     # CPython takes the import lock before a fork. Unlike a module lock
     # it won't be orphaned in the child if the fork interrupts this load.
     bootstrap = sys.modules.get("_frozen_importlib")
-    context = getattr(bootstrap, "_ImportLockContext", None)
+    imp = sys.modules.get("_imp")
     locks = getattr(bootstrap, "_module_locks", None)
-    if context is None or locks is None or sys.implementation.name != "cpython":
+    if imp is None or locks is None or sys.implementation.name != "cpython":
         return
     package = util.find_spec(_PACKAGE)
     if (package is None or type(package.loader) is not machinery.SourceFileLoader
@@ -60,7 +67,13 @@ def _load():
     spec = machinery.PathFinder.find_spec(_NAME, package.submodule_search_locations)
     if spec is None or type(spec.loader) is not machinery.ExtensionFileLoader:
         return
-    with context():
+    # As in sdim._locks.under_lock, include acquisition in the try.
+    # A signal can raise just after acquire_lock, even inside __enter__.
+    # Never risk releasing an import lock taken by our caller.
+    if imp.lock_held():
+        return
+    try:
+        imp.acquire_lock()
         # An import that already found the package can still publish
         # it while we hold the global lock. If a module lock for either
         # name exists, leave that import to finish on the regular path.
@@ -80,14 +93,25 @@ def _load():
             spec.loader.exec_module(module)
             reuse = _Reuse(module, spec)
             sys.meta_path.insert(sys.meta_path.index(machinery.PathFinder), reuse)
+            # Single-phase initializers publish the extension themselves.
+            # Remove it before exposing the private reference. A signal
+            # during this step has the same cleanup as a failed load.
+            if sys.modules.get(_NAME) is module and _PACKAGE not in sys.modules:
+                del sys.modules[_NAME]
             _core = module
-        finally:
-            # Single-phase extension initializers also publish their module themselves.
-            # A signal can arrive after creation and before the assignment.
+        except BaseException:
+            # A signal can also arrive after creation but before assignment.
             published = sys.modules.get(_NAME)
             if published is not None and _PACKAGE not in sys.modules and (
                     published is module or module is None and getattr(published, "__file__", None) == spec.origin):
                 del sys.modules[_NAME]
+            raise
+    finally:
+        try:
+            imp.release_lock()
+        except RuntimeError as error:  # interrupted before acquire_lock
+            if raised_by_signal_handler(error):
+                raise
 
 
 def graph_module():

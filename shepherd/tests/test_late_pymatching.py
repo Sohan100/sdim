@@ -432,3 +432,52 @@ assert len(created) == 1 and created[0] is pymatching._cpp_pymatching
 assert type(d._matching) is pymatching.Matching
 assert np.array_equal(first, d.decode_shots(tie))
 """)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or sys.implementation.name != "cpython", reason="CPython signals")
+@pytest.mark.parametrize("stage", ["acquire", "cleanup", "publish"])
+def test_signal_during_the_first_import(stage):
+    _run(f"stage = {stage!r}\n" + """
+import _imp, signal
+from shepherd.decoders import _matching_core as loader
+
+def interrupt(signum, frame):
+    raise TimeoutError("test signal")
+
+def after(frame, event, call):
+    if event != "c_return":
+        return
+    if stage == "acquire":
+        hit = frame.f_code is loader._load.__code__ and call is _imp.acquire_lock
+    elif stage == "cleanup":
+        hit = (frame.f_code is loader._load.__code__ and loader._NAME in sys.modules
+               and getattr(call, "__self__", None) is sys.modules and getattr(call, "__name__", None) == "get")
+    else:
+        hit = frame.f_code is loader._Reuse.exec_module.__code__ and getattr(call, "__name__", "") == "remove"
+    if hit:
+        sys.setprofile(None)
+        signal.raise_signal(signal.SIGUSR1)
+
+signal.signal(signal.SIGUSR1, interrupt)
+if stage == "publish":
+    first = loader.graph_module()
+    assert first is not None
+assert not _imp.lock_held()
+sys.setprofile(after)
+try:
+    if stage != "publish":
+        loader.graph_module()
+    else:
+        import pymatching
+except TimeoutError as error:
+    assert str(error) == "test signal"
+else:
+    raise AssertionError("signal did not run")
+finally:
+    sys.setprofile(None)
+assert not _imp.lock_held()
+if stage != "publish":
+    first = loader.graph_module()
+import pymatching
+assert first is pymatching._cpp_pymatching is sys.modules["pymatching._cpp_pymatching"]
+""")
