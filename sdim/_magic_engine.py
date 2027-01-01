@@ -1374,7 +1374,10 @@ class StateSampler:
             pace.add(end - start, draw(start, end), 1)      # which sees a signal itself
             return
         spent = []
-        size = max(1, min(64, -(-(high - low) // (4 * threads)))) * _SHOTS
+        # One native worker can use the full 64 blocks before returning
+        # to Python. It polls for signals while building states, and sees
+        # how many shots can still use each table in this call.
+        size = (64 if paced and threads == 1 else max(1, min(64, -(-(high - low) // (4 * threads))))) * _SHOTS
         cuts = [done, *range((done // size + 1) * size, end, size), end]
 
         def task(i):

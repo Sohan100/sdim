@@ -285,6 +285,39 @@ def test_sharing_survives_changes_in_the_space_for_tables(seed, small_first):
         np.testing.assert_array_equal(got, want[first:last])
 
 
+@native_only
+@pytest.mark.parametrize("shots", [1024, 2048, 4096])
+def test_repeating_a_call_that_fits_the_tables(shots):
+    """The last few levels split, but the tables hold all the shots of the call."""
+    worker = engine.prepare(_wide("random-12-40-60-1")).engine
+    outputs = worker.fault_columns()[0] - len(worker.fault_rows)
+    after = np.random.default_rng(1234).integers(1 << 64, size=(shots // 256, 4), dtype=np.uint64)
+    want = _rows(worker, 2, after, None, 0, shots, outputs, 1 << 23, False)
+    before = worker.steps
+    got = _rows(worker, 2, after, None, 0, shots, outputs, 1 << 23, False)
+    np.testing.assert_array_equal(got, want)
+    assert worker.steps == before
+
+
+@native_only
+def test_a_replayed_block_after_a_miss_and_a_partial_block():
+    circuit = _wide("random-12-40-60-1")
+    worker = engine.prepare(circuit).engine
+    outputs = worker.fault_columns()[0] - len(worker.fault_rows)
+    states = np.random.default_rng(44278).integers(1 << 64, size=(64, 4), dtype=np.uint64)
+    fresh = np.random.default_rng(111).integers(1 << 64, size=(1, 4), dtype=np.uint64)
+    want = _rows(worker, 2, states, None, 0, 16384, outputs, 1 << 23, False)
+    # Probe a different stream. A partial table hit must not carry any
+    # of its outcome bits into the ordinary draw.
+    oracle = engine.prepare(circuit).engine
+    expected = _rows(oracle, 2, fresh, None, 0, 256, outputs, 0, True)
+    np.testing.assert_array_equal(_rows(worker, 2, fresh, None, 0, 256, outputs, 1 << 23, False), expected)
+    np.testing.assert_array_equal(_rows(worker, 2, states, None, 113, 145, outputs, 1 << 23, False), want[113:145])
+    before = worker.steps
+    np.testing.assert_array_equal(_rows(worker, 2, states, None, 0, 256, outputs, 1 << 23, False), want[:256])
+    assert worker.steps == before
+
+
 def test_the_rows_follow_the_law(version):
     for q, seed in ((2, 0), (2, 1), (2, 2), (3, 0), (3, 1)):
         rng = np.random.default_rng([q, seed, 9])

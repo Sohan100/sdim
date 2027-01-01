@@ -885,7 +885,7 @@ struct WorkerBase {
     virtual ~WorkerBase() = default;
     // Shots first .. last - 1 of block b. `out` is the row of shot `first`, for the first `width` outputs, and `more` is
     // that for the others.
-    virtual void block(const Input& in, int64_t b, int first, int last, size_t width, void* out, void* more) = 0;
+    virtual void block(const Input& in, int64_t b, int first, int last, int64_t left, size_t width, void* out, void* more) = 0;
     virtual void law(const uint32_t* digits, const uint32_t* shifts, double* out) = 0;
     virtual void limit(size_t numbers, bool tight) = 0;
     virtual uint64_t steps() const = 0;
@@ -909,7 +909,8 @@ public:
         made_.resize(p.levels.size());
         one_threshold_.resize(values ? values - 1 : 0);
         one_norm_.resize(values);
-        settles_ = kBits && std::all_of(p.levels.begin(), p.levels.end(), [](const Level& v) { return v.bits <= kKnownBits; });
+        if (kBits && std::all_of(p.levels.begin(), p.levels.end(), [](const Level& v) { return v.bits <= kKnownBits; }))
+            mode_ = Tables::grow;
     }
     void watch(std::atomic<uint64_t>* stops) override { watch_.start(stops); }
     // With `tight` the worker holds at most `numbers` beyond its two buffers: the nodes that several shots of a block
@@ -930,19 +931,26 @@ public:
         }
         // The full tables and the shared prefix count different work.
         // Start a fresh window when a new budget switches between them.
-        if (settles_ && ((!tight && numbers >= 8 * kKnown) != (!tight_ && cap_ >= 8 * kKnown))) {
+        if (mode_ != Tables::off && ((!tight && numbers >= 8 * kKnown) != (!tight_ && cap_ >= 8 * kKnown))) {
             reset_counts();
             window_ = 4 * kShots;
         }
         cap_ = numbers;
         tight_ = tight;
+        if (mode_ == Tables::replay) mode_ = Tables::grow;
+        if (mode_ == Tables::paused && !tight && numbers >= 8 * kKnown) {
+            if (entry_.empty())
+                resume(Tables::grow);
+            else
+                mode_ = Tables::probe;
+        }
     }
     uint64_t steps() const override { return watch_.steps(); }
     size_t memory() const override {
         return vector_.capacity() + state_.capacity() + saved_ + buffer_[0].capacity() + buffer_[1].capacity();
     }
 
-    void block(const Input& in, int64_t b, int first, int last, size_t width, void* out, void* more) override {
+    void block(const Input& in, int64_t b, int first, int last, int64_t left, size_t width, void* out, void* more) override {
         const size_t L = p_.levels.size(), C = static_cast<size_t>(p_.coins), R = static_cast<size_t>(p_.num_rows());
         Lanes lanes(in.after + 4 * b);
         if constexpr (kBits) {
@@ -961,7 +969,7 @@ public:
             draws_.resize(L * kShots);
             k_.fill(lanes, draws_.data(), draws_.size());
             together(first, last);
-        } else if (draws_.resize(kShots); !known(lanes, first, last)) {
+        } else if (draws_.resize(kShots); !known(lanes, first, last, left)) {
             if (held() > cap_) clear();
             int32_t node[kShots];
             const size_t shared = std::min(shared_, L);
@@ -1150,6 +1158,15 @@ private:
     }
 
     // -------------------------------------------------- the finished tables
+    // A sparse tail pauses growth until the next call can probe for
+    // reuse. Only the hard capacity limit turns the tables off for good.
+    enum class Tables { grow, paused, probe, replay, off };
+    void resume(Tables mode) {
+        mode_ = mode;
+        shared_ = p_.levels.size();
+        window_ = 4 * kShots;
+        reset_counts();
+    }
     // The start of the entries of a state of level l.
     int32_t entries(int l, int32_t state) {
         if (start_of_.size() <= static_cast<size_t>(state)) start_of_.resize(first_.size(), -1);
@@ -1168,11 +1185,19 @@ private:
     }
     // Draws the MEASUREs of a block with one table for all of a state, for circuits with few states. Returns false, with
     // nothing drawn, when there are too many. The block then goes the way below, which gives the same rows.
-    bool known(const Lanes& from, int first, int last) {
+    bool known(const Lanes& from, int first, int last, int64_t left) {
         if constexpr (!kBits) return false;
-        if (!settles_ || cap_ < 8 * kKnown) return false;
+        if (mode_ == Tables::off || mode_ == Tables::paused || cap_ < 8 * kKnown) return false;
         Lanes lanes = from;
         if (held() > cap_) clear();
+        // After an early cut, try the first block of a new call against
+        // the old entries, without adding any. A whole block of hits is
+        // evidence of reuse, e.g. a replay of the same shots.
+        if (mode_ == Tables::probe) {
+            if (entry_.empty()) resume(Tables::grow);
+            else if (last - first != kShots) return false;
+        }
+        const size_t entries_before = entry_.size(), held_before = held();
         const int L = static_cast<int>(p_.levels.size());
         int32_t at[kShots];
         std::fill(at, at + kShots, L ? entries(0, begin()) : 0);
@@ -1186,6 +1211,11 @@ private:
             k_.fill(lanes, draws_.data(), kShots);
             uint64_t* out = &outcome_[static_cast<size_t>(l) * kWords];
             for (int s = first; (s = k_.follow(entry_.data(), key, stride, draws_.data(), at, s, last, out)) < last;) {
+                if (mode_ == Tables::probe) {
+                    mode_ = Tables::paused;
+                    outcome_.assign(outcome_.size(), 0);
+                    return false;
+                }
                 const size_t j = static_cast<size_t>(at[s]) + key[s * stride];
                 const int32_t state = owner_[std::upper_bound(starts_.begin(), starts_.end(), at[s]) - starts_.begin() - 1];
                 const int32_t node = look(l, state, key + s * stride);
@@ -1202,16 +1232,30 @@ private:
             made_[l] += node_state_.size() - before;
             if (entry_.size() > kKnown || held() > cap_) {
                 reset_counts();
-                settles_ = false;
+                mode_ = Tables::off;
                 forget_entries();
                 outcome_.assign(outcome_.size(), 0);
                 return false;
             }
         }
+        if (mode_ == Tables::probe) {
+            resume(Tables::replay);
+            return true;
+        }
         visits_ += static_cast<uint64_t>(last - first);
         if (visits_ >= window_) {
-            // A quarter of the smallest working budget for these tables.
-            const size_t cut = held() > 2 * kKnown ? sparse_tail() : p_.levels.size();
+            // Keep tables that could last to the end of this call. A
+            // caller can replay its shots and use all those entries again.
+            // Project the last block's growth, allowing for it to halve.
+            const double blocks = 0.5 * static_cast<double>(left) / kShots;
+            const bool short_space = blocks * static_cast<double>(held() - held_before) > static_cast<double>(cap_ - held());
+            const bool short_table = blocks * static_cast<double>(entry_.size() - entries_before) >
+                                     static_cast<double>(kKnown - entry_.size());
+            // With spare space a small state can be remembered even when
+            // its fast table is full. Large vectors cost more to retain.
+            const bool full = short_space || (short_table && v_.length(p_.width) > 32);
+            const size_t cut = mode_ == Tables::grow && full && held() > 2 * kKnown
+                                   ? sparse_tail(short_space) : p_.levels.size();
             reset_counts();
             if (cut < p_.levels.size()) {
                 // Allow the prefix to fill before shortening it again.
@@ -1219,8 +1263,7 @@ private:
                 // budget had shared only a shorter prefix.
                 shared_ = cut;
                 window_ *= 8;
-                settles_ = false;
-                forget_entries();
+                mode_ = Tables::paused;
             }
         }
         return true;
@@ -1230,7 +1273,7 @@ private:
     // compute. Avoid growing tables for a run of such levels. Give a
     // single busy level time to fill its table, and leave the tables
     // intact if later levels save enough work when the shots meet again.
-    size_t sparse_tail() const {
+    size_t sparse_tail(bool short_space) const {
         const size_t end = p_.levels.size();
         size_t cut = end;
         double stored = 0, separate = 0;
@@ -1242,7 +1285,9 @@ private:
             stored += work * static_cast<double>(made_[l]);
             separate += work * static_cast<double>(visits_);
             const bool missing = 20 * made_[l] > 19 * visits_;
-            if (sparse && missing && 3 * stored > separate) cut = l;
+            // Use the same cost as choose(), doubled when the nodes
+            // themselves will overflow and have to be made again.
+            if (sparse && missing && (short_space ? 3 : 1.5) * stored > separate) cut = l;
             sparse = missing;
         }
         return cut;
@@ -1756,7 +1801,7 @@ private:
     size_t shared_ = ~size_t(0);
     vector<Entry> entry_;
     vector<int32_t> start_of_, starts_, owner_;  // of each state, and of each run of entries
-    bool settles_ = false;
+    Tables mode_ = Tables::off;
 
     // The block.
     const uint64_t* planes_ = nullptr;
@@ -1980,7 +2025,7 @@ public:
                 at = 0;
             }
             const size_t row = static_cast<size_t>(s - first) * unit;
-            worker->block(in, at, static_cast<int>(s - b * kShots), static_cast<int>(end - b * kShots), width[0],
+            worker->block(in, at, static_cast<int>(s - b * kShots), static_cast<int>(end - b * kShots), last - end, width[0],
                           data[0] + row * width[0], data[1] ? data[1] + row * width[1] : nullptr);
             s = end;
         }
