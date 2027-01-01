@@ -63,6 +63,7 @@ private:
         return static_cast<std::size_t>(place - shift_);
     }
     void find(std::int64_t place) const;
+    void find_round(std::int64_t place) const;
 
     const CoreRun* list_;
     std::vector<std::int64_t> ends_;        // by run of the list, the operations up to its end in the round around it
@@ -70,6 +71,18 @@ private:
     std::int64_t most_records_ = 0;
     // The places low_ .. high_ - 1 are the runs low_ - shift_, ... of the list, and before_ operations are before their round.
     mutable std::int64_t low_ = 0, high_ = 0, shift_ = 0, before_ = 0;
+    // The last loop without a loop inside that was looked at, with the place and operation where it starts in the circuit and its end.
+    struct Inner {
+        std::int64_t first = 0, place = 0, operation = 0, places = 1, operations = 0;
+    };
+    // The round with a loop inside that was looked at last.
+    struct Around {
+        std::size_t loop = 0;
+        std::int64_t place = 0, operation = 0, end = 0;
+    };
+    mutable Around around_;
+    mutable Inner inner_;
+    mutable std::int64_t inner_end_ = 0;
 };
 
 }  // namespace sdim_native

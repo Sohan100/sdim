@@ -445,11 +445,29 @@ private:
 
     // Writes out the rounds of the loop at run `first`, whose body is the rest of the list, if that has no loop and few operations.
     bool short_loop(std::size_t first, I64 rounds) {
-        I64 operations = 0;
+        // A shot can leave out measurements that repeat, but only in a loop, so each counts as seven. After an odd number of H on a
+        // qubit its outcome is mostly random, and then no round is left out.
+        I64 operations = 0, measured = 0;
+        bool random = false;
+        open_.clear();
         for (std::size_t i = first + 1; i < out_.runs.size(); ++i) {
-            operations += out_.runs[i].count;
-            if (out_.runs[i].gate == kRunLoop || operations > written_ / rounds) return false;
+            const CoreRun& run = out_.runs[i];
+            operations += run.count;
+            if (run.gate == kRunLoop || operations > written_ / rounds) return false;
+            const bool measures = (run.gate >= kCoreM && run.gate <= kCoreReset) || run.gate == kMeasureReset;
+            if (measures) measured += run.count;
+            if (!measures && run.gate != 5 && run.gate != 6) continue;          // H and its inverse
+            for (I64 k = 0; k < run.count; ++k) {
+                const auto at = std::find(open_.begin(), open_.end(), run.at[k]);
+                if (at != open_.end()) {
+                    random |= measures;
+                    open_.erase(at);
+                } else if (!measures) {
+                    open_.push_back(run.at[k]);
+                }
+            }
         }
+        if (!random && operations + 6 * measured > written_ / rounds) return false;
         out_.runs.erase(out_.runs.begin() + static_cast<I64>(first));
         const std::size_t size = out_.runs.size() - first, all = static_cast<std::size_t>(rounds) * size;
         if (out_.rounds.empty()) out_.rounds.push_back({static_cast<I64>(first), static_cast<I64>(size), static_cast<I64>(first + all)});      // says that there was one
@@ -461,6 +479,7 @@ private:
     const CircuitCore& c_;
     bool frames_, noise_, paulis_;
     bool repeats_ = false;                      // inside a loop of several rounds
+    std::vector<std::int32_t> open_;            // of short_loop()
     std::unordered_set<std::uint32_t> numbers_; // of the observables so far
     I64 most_;
     CoreRuns& out_;

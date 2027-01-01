@@ -251,6 +251,32 @@ def test_written_out_parity_checks(kind, n):
     assert np.array_equal(row, other) and left == left_other
 
 
+@pytest.mark.parametrize("front", [40, 700])
+@pytest.mark.parametrize("n", [8, 64, 192])
+def test_random_layers_before_a_written_out_code(n, front):
+    code = [f"CX {' '.join(f'{i} {i + 1}' for i in range(0, n - 1, 2))}", f"MR {' '.join(map(str, range(1, n, 2)))}"]
+    text = "\n".join([_written_layers(n, front, 3), *code * 900, f"MX {' '.join(map(str, range(n)))}"])
+    _, row, left = _shot(from_stim(text), 5)
+    _, other, left_other = _shot(from_stim("REPEAT 200000 {\nX 0\nX 0\n}\n" + text), 5)
+    assert np.array_equal(row, other) and left == left_other
+
+
+_SHORT = [["X 0"], ["M 0"], ["H 0", "M 0"], ["H 0", "M 0", "H 0"], ["CX 0 1 2 1", "MR 1"], ["H 1", "CX 1 2", "M 1 2"], ["H 0 0", "M 0"],
+          ["H 2", "R 2", "CX 2 0"]]
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537, LARGE])
+@pytest.mark.parametrize("rounds", [2, 5, 8, 9, 10, 21, 33, 64, 65])
+def test_short_loops_inside_a_loop(q, rounds):
+    for body in _SHORT:
+        lines = ["H 1", "CX 1 2", ("REPEAT", 40, [("REPEAT", rounds, body), "H 0", "CX 0 2", "M 0"]), ("REPEAT", rounds, body), "M 0 1 2"]
+        rows = []
+        for form in (_folded, _written):
+            text = "\n".join(form(lines)) + "\n"
+            rows.append(_shot(_read(text, q), 11)[1:])
+        assert np.array_equal(rows[0][0], rows[1][0]) and rows[0][1] == rows[1][1]
+
+
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
 @pytest.mark.parametrize("body", ["X 0\nM 0 70", "X 0\nMR 0 70\nX 1\nM 1"])
 def test_ctrl_c_ends_a_long_loop_on_few_qudits(body):

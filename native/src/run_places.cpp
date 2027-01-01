@@ -46,8 +46,10 @@ void RunPlaces::read(std::int32_t loop) {
 }
 
 void RunPlaces::find(I64 place) const {
-    I64 start = 0, before = 0;              // the places and operations before the round
-    const Loop* loop = &loops_[0];
+    if (place >= inner_.place && place < inner_end_) return find_round(place);
+    if (place < around_.place || place >= around_.end) around_ = {0, 0, 0, loops_[0].places};
+    I64 start = around_.place, before = around_.operation;              // the places and operations before the round
+    const Loop* loop = &loops_[around_.loop];
     while (true) {
         const I64 in_round = place - start;
         // The last loop in this round that starts here or earlier.
@@ -59,11 +61,21 @@ void RunPlaces::find(I64 place) const {
         if (next != loop->inside.begin()) {
             const Loop& last = loops_[static_cast<std::size_t>(next[-1])];
             from = last.place + last.rounds * last.places;
+            if (in_round < from && last.inside.empty()) {
+                inner_.first = last.first;
+                inner_.places = last.places;
+                inner_.operations = last.operations;
+                inner_.place = start + last.place;
+                inner_.operation = before + last.operation;
+                inner_end_ = start + from;
+                return find_round(place);
+            }
             if (in_round < from) {
                 const I64 round = (in_round - last.place) / last.places;
                 start += last.place + round * last.places;
                 before += last.operation + round * last.operations;
                 loop = &last;
+                around_ = {static_cast<std::size_t>(next[-1]), start, before, start + last.places};
                 continue;
             }
             at = last.stop;
@@ -74,6 +86,14 @@ void RunPlaces::find(I64 place) const {
         before_ = before;
         return;
     }
+}
+
+void RunPlaces::find_round(I64 place) const {
+    const I64 round = (place - inner_.place) / inner_.places;
+    low_ = inner_.place + round * inner_.places;
+    high_ = low_ + inner_.places;
+    shift_ = low_ - inner_.first;
+    before_ = inner_.operation + round * inner_.operations;
 }
 
 bool RunPlaces::rounds_in(std::int32_t loop, I64 from, I64 start, Rounds& out) const {

@@ -9,7 +9,6 @@
 namespace sdim_native {
 namespace {
 
-using I32 = std::int32_t;
 using I64 = std::int64_t;
 using U64 = std::uint64_t;
 
@@ -43,13 +42,14 @@ bool same_operands(const Operands& of, I64 a, I64 b, I64 size) {
 U64 RepeatedRows::key(I64 place) const {
     U64 key = 0;
     for (I64 k = std::max<I64>(0, place - kWindow + 1); k <= place; ++k) {
-        const I64 r = row(k), g = a_.list.gate(r), begin = start(r), end = a_.list.end(r);
-        key = mix(key, static_cast<U64>(g) << 32 ^ static_cast<U64>(end - begin));
-        if (runs_) {
-            const I32* const at = list_[r].at;
-            key = mix(key, static_cast<U64>(at[0]) << 32 ^ static_cast<U64>(has_target(g) ? at[1] : 0));
+        if (list_) {        // every run is a place
+            const CoreRun& run = list_[k];
+            key = mix(key, static_cast<U64>(run.gate) << 32 ^ static_cast<U64>(run.count));
+            key = mix(key, static_cast<U64>(run.at[0]) << 32 ^ static_cast<U64>(has_target(run.gate) ? run.at[1] : 0));
             continue;
         }
+        const I64 r = row(k), g = a_.list.gate(r), begin = start(r), end = a_.list.end(r);
+        key = mix(key, static_cast<U64>(g) << 32 ^ static_cast<U64>(end - begin));
         if (end > begin) key = mix(key, static_cast<U64>(a_.qudits.at(begin)));
         if (end > begin && has_target(g)) key = mix(key, static_cast<U64>(a_.targets.at(begin)));
     }

@@ -326,58 +326,23 @@ bool likely_in_rows(const CircuitCore& core, bool only_layers, LikelyRandom& out
     return true;
 }
 
-// The stabilizers of a state that anticommute with a Pauli, as far as `many_random_rows` knows them: the number of the newest one that can
-// be there, and whether it surely is. Numbers grow with each new stabilizer, so an old one can't hide that a newer one is there.
-struct Anticommuting {
-    std::int32_t newest = 0;
-    bool sure = false;
-};
-
-// Whether more than kLayers rows of a circuit without a loop have a record that is surely random, with the gates on two qubits counted,
-// which the count above leaves out. So it also sees parity checks with a random outcome, but not those that a code repeats.
+// Tells for the rows of a circuit whether they have a record that is surely random, with the gates on two qubits counted, which the
+// count above leaves out. So it also sees parity checks with a random outcome, but not those that a code repeats.
 // Each measurement and reset begins a stabilizer, and a measured Pauli that anticommutes with one is random and ends it.
-// Returns early where few measurements are random.
-bool many_random_rows(const CircuitCore& core) {
-    struct Qubit {
-        Anticommuting z, x;
-    };
-    std::vector<std::uint8_t> alive{0};
-    std::int32_t floor = 0;             // only newer ones are surely still there
-    const auto begun = [&]() -> Anticommuting {
-        alive.push_back(1);
-        return {static_cast<std::int32_t>(alive.size() - 1), true};
-    };
-    const auto look = [&](Anticommuting& of) {
-        if (!of.sure || (of.newest > floor && alive[static_cast<std::size_t>(of.newest)])) return;
-        // A random outcome multiplies the older ones by the one that it ends.
-        of = {of.newest > floor ? of.newest - 1 : of.newest, false};
-    };
-    std::vector<Qubit> qubits(static_cast<std::size_t>(core.qudits()));
-    for (Qubit& one : qubits) one.x = begun();
-    // What anticommutes with both of two Paulis commutes with their product.
-    const auto times = [&](Anticommuting& to, Anticommuting& by) {
-        look(to);
-        look(by);
-        if (to.newest < by.newest) to = by;
-        else if (to.newest == by.newest) to = {to.newest - (to.sure && by.sure), false};
-    };
-    const auto measure = [&](Anticommuting& measured, Anticommuting& other) {
-        look(measured);
-        if (measured.sure) alive[static_cast<std::size_t>(measured.newest)] = 0;
-        else floor = std::max(floor, measured.newest);
-        other = begun();
-        return std::exchange(measured, {}).sure;
-    };
-    const std::int32_t* const words = core.words();
-    std::int64_t layers = 0, measured = 0;
-    for (std::int64_t row = 0, from = 0; row < core.rows() && layers <= kLayers; ++row) {
-        const CoreKind& kind = core.kind(row);
-        const std::int64_t first = std::exchange(from, core.end(row));
+class SurelyRandom {
+public:
+    explicit SurelyRandom(const CircuitCore& core) : core_(core), qubits_(static_cast<std::size_t>(core.qudits())) {
+        for (Qubit& one : qubits_) one.x = begun();
+    }
+
+    bool operator()(std::int64_t row) {
+        const CoreKind& kind = core_.kind(row);
+        const std::int32_t* const words = core_.words();
+        const std::int64_t first = core_.start(row), last = core_.end(row);
         bool random = false;
-        if (measures(kind) && few_random(layers, ++measured)) return false;
         if (kind.shape == CoreShape::one) {
-            for (std::int64_t k = first; k < from; ++k) {
-                Qubit& one = qubits[static_cast<std::size_t>(words[k])];
+            for (std::int64_t k = first; k < last; ++k) {
+                Qubit& one = qubits_[static_cast<std::size_t>(words[k])];
                 if (kind.gate == 5 || kind.gate == 6) std::swap(one.z, one.x);
                 else if (kind.gate == 7 || kind.gate == 8) times(one.x, one.z);
                 else if (kind.gate == kCoreM || kind.gate == kMeasureReset) random |= measure(one.z, one.x);
@@ -385,8 +350,8 @@ bool many_random_rows(const CircuitCore& core) {
                 else if (kind.gate == kCoreReset) measure(one.z, one.x);
             }
         } else if (kind.shape == CoreShape::two && kind.gate >= kCoreCnot && kind.gate <= kCoreSwap) {
-            for (std::int64_t k = first; k + 1 < from; k += 2) {
-                Qubit &a = qubits[static_cast<std::size_t>(words[k])], &b = qubits[static_cast<std::size_t>(words[k + 1])];
+            for (std::int64_t k = first; k + 1 < last; k += 2) {
+                Qubit &a = qubits_[static_cast<std::size_t>(words[k])], &b = qubits_[static_cast<std::size_t>(words[k + 1])];
                 if (kind.gate == kCoreSwap) {
                     std::swap(a, b);
                 } else if (kind.gate <= 10) {
@@ -398,9 +363,95 @@ bool many_random_rows(const CircuitCore& core) {
                 }
             }
         }
-        layers += random;
+        return random;
+    }
+
+private:
+    // The stabilizers that anticommute with a Pauli, as far as they are known: the number of the newest one that can be there, and
+    // whether it surely is. Numbers grow with each new stabilizer, so an old one can't hide that a newer one is there.
+    struct Anticommuting {
+        std::int32_t newest = 0;
+        bool sure = false;
+    };
+    struct Qubit {
+        Anticommuting z, x;
+    };
+
+    Anticommuting begun() {
+        alive_.push_back(1);
+        return {static_cast<std::int32_t>(alive_.size() - 1), true};
+    }
+    void look(Anticommuting& of) const {
+        if (!of.sure || (of.newest > floor_ && alive_[static_cast<std::size_t>(of.newest)])) return;
+        // A random outcome multiplies the older ones by the one that it ends.
+        of = {of.newest > floor_ ? of.newest - 1 : of.newest, false};
+    }
+    // What anticommutes with both of two Paulis commutes with their product.
+    void times(Anticommuting& to, Anticommuting& by) const {
+        look(to);
+        look(by);
+        if (to.newest < by.newest) to = by;
+        else if (to.newest == by.newest) to = {to.newest - (to.sure && by.sure), false};
+    }
+    bool measure(Anticommuting& measured, Anticommuting& other) {
+        look(measured);
+        if (measured.sure) alive_[static_cast<std::size_t>(measured.newest)] = 0;
+        else floor_ = std::max(floor_, measured.newest);
+        other = begun();
+        return std::exchange(measured, {}).sure;
+    }
+
+    const CircuitCore& core_;
+    std::vector<std::uint8_t> alive_{0};
+    std::int32_t floor_ = 0;            // only newer ones are surely still there
+    std::vector<Qubit> qubits_;
+};
+
+// Whether more than kLayers rows of a circuit without a loop have a surely random record. Returns early where few measurements do,
+// or too few for that many in the whole circuit.
+bool many_random_rows(const CircuitCore& core) {
+    SurelyRandom random(core);
+    const std::int64_t all = core.totals().records;
+    std::int64_t layers = 0, measured = 0, records = 0;
+    // The same where `measured` was the last power of two. The first layers can have fewer random records than the later ones, so the
+    // rest of the circuit is taken to be like the rows since then.
+    std::int64_t layers_then = 0, records_then = 0;
+    for (std::int64_t row = 0; row < core.rows() && layers <= kLayers; ++row) {
+        if (measures(core.kind(row))) {
+            if (few_random(layers, ++measured)) return false;
+            if (measured >= 64 && !(measured & (measured - 1))) {
+                const std::int64_t most = (9 * kLayers / 8 - layers) * (records - records_then);
+                if (8 * records >= all && (layers - layers_then) * (all - records) < most) return false;
+                layers_then = layers;
+                records_then = records;
+            }
+            records += core.end(row) - core.start(row);
+        }
+        layers += random(row);
     }
     return layers > kLayers;
+}
+
+// Whether that many random layers are all over the circuit and not only at its start. Symbols leave out what a code repeats after it.
+// Looks at a few rows in eight places, as if the rows between them weren't there, and compares the records of the places with and without
+// random layers.
+bool random_all_over(const CircuitCore& core) {
+    constexpr std::int64_t kPlaces = 8, kRows = 40;
+    SurelyRandom random(core);
+    std::int64_t with = 0, without = 0;
+    for (std::int64_t place = 0; place < kPlaces; ++place) {
+        const std::int64_t begin = core.rows() * place / kPlaces, end = std::min(begin + kRows, core.rows() * (place + 1) / kPlaces);
+        std::int64_t layers = 0, measured = 0, records = 0;
+        for (std::int64_t row = begin; row < end; ++row) {
+            if (measures(core.kind(row))) {
+                ++measured;
+                records += core.end(row) - core.start(row);
+            }
+            layers += random(row);
+        }
+        (8 * layers > measured ? with : without) += records;
+    }
+    return with >= without;
 }
 
 // Whether the first tableau shot of a circuit on qubits runs by columns. Needs no GIL.
@@ -432,13 +483,16 @@ bool first_by_columns(const CircuitCore& core) {
         likely = likely_random(runs, n);
     }
     const std::int64_t records = core.totals().records, random = likely.records;
-    if (rewritten) return 4 * random >= records && random;
-    if (n <= kSmallColumns && (likely.layers > kLayers || (rows && records > kLayers && many_random_rows(core)))) return !narrow || !loops();
+    const bool mostly = 4 * random >= records && random;
+    if (rewritten) return mostly;
+    if (n <= kSmallColumns && !narrow && mostly) return true;
+    if (n <= kSmallColumns && (likely.layers > kLayers || (rows && records > kLayers && many_random_rows(core))) && random_all_over(core))
+        return !narrow || !loops();
     if (narrow) return false;
     if (n > kSmallColumns && likely.layers > kLayers && random < kPerLayer * likely.layers &&
         likely.passes * likely.used > (likely.pairs >= random ? kPasses : kPassesAlone) * random) return false;
     if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
-    return 4 * random >= records && random;
+    return mostly;
 }
 
 bool coin_shot(Isa isa, PyObject* getrandbits, CoreRecords& out) {

@@ -836,8 +836,7 @@ public:
                 }
             }
             I64 end = 0;
-            const CoreRun* const now_run = c_.runs ? &c_.runs->run(row, end) : nullptr;
-            if (!now_run) end = c_.list.end(row);
+            const CoreRun* const now_run = run_at(row, end);
             I64 g = now_run ? now_run->gate : c_.list.gate(row);
             // A run that goes on with flat columns starts inside of a row.
             const I64 first = now_run ? end - operations_of(*now_run) : 0;
@@ -909,6 +908,17 @@ private:
     template <class, class>
     friend class Dense;
 
+    // The run of a circuit object at a row, or null for arrays, and where its operations end.
+    SDIM_FE_INLINE const CoreRun* run_at(I64 row, I64& end) const {
+        if (flat_) {            // most circuits have no loop
+            end = flat_ends_[row];
+            return flat_ + row;
+        }
+        if (c_.runs) return &c_.runs->run(row, end);
+        end = c_.list.end(row);
+        return nullptr;
+    }
+
     void set_start() {
         for (I64 i = 0; i < n_; ++i) {
             columns_.set(beta(static_cast<U32>(i)), i, 1);
@@ -950,8 +960,7 @@ private:
         I64 progress = c_.rows ? c_.list.end(c_.rows - 1) : 0, left_then = left;
         for (I64 row = c_.rows - 1; row >= 0 && left > 0; --row) {
             I64 end = 0;
-            const CoreRun* const run = c_.runs ? &c_.runs->run(row, end) : nullptr;
-            if (!run) end = c_.list.end(row);
+            const CoreRun* const run = run_at(row, end);
             const I64 g = run ? 0 : c_.list.gate(row), start = run ? end - operations_of(*run) : row ? c_.list.end(row - 1) : 0;
             if (left != left_then) {
                 left_then = left;
@@ -2095,6 +2104,9 @@ private:
     SavedState saved_;
     std::vector<I64> coins_;        // the records of reset_alone(), but for those of rounds that were left out
     std::vector<I64> random_;       // with c_.folded, the records with a random outcome that it has not taken yet
+    // The runs and their ends, if they have no loop.
+    const CoreRun* flat_ = c_.runs && c_.runs->flat() ? c_.runs->list() : nullptr;
+    const I64* flat_ends_ = flat_ ? c_.runs->ends() : nullptr;
     // The values that are kept next to c_.folded, at least a few rounds of each loop.
     std::size_t window_ = c_.runs ? static_cast<std::size_t>(std::max<I64>(1 << 14, 3 * c_.runs->most_records())) : 0;
     I64 records_before_ = -1;       // the records before the last round, -1 for a round that was not seen
