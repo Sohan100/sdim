@@ -41,7 +41,7 @@ from sdim._sparse_events import SparseEventStream
 from sdim._tasks import _stream_key
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
-BIG = 2147483629        # the largest prime below 2^31
+BIG = 2147483629        # a large prime below 2^31
 SIZES = [10 ** k for k in range(3, 9)]
 CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q in qs]
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
@@ -258,6 +258,11 @@ def xdem_models():
     from sdim._magic_xdem import read_xdem
     from sdim.magic import MagicDetectorErrorModel
 
+    # Plain packed rows with and without a separate observable array take
+    # different kernels. Check both at the tail of a partial output byte.
+    for name, suffix in (("packed", ""), ("readout", " L0")):
+        model = read_xdem(f"error(0.001) D0 D8{suffix}\n" * 40)
+        yield name, 2, model, {"bit_packed": True}
     yield "bits", 2, read_xdem("""xdem 1 detectors 3 observables 1 gauge 3 hidden 0 tc 0
 axis Q0 img D0 L0 gauge g0
 axis Q1 img D1 L0 gauge g1
