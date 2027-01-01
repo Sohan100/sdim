@@ -2417,6 +2417,7 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
             throw std::invalid_argument("decode_growth_folded: a level that does not fit the layout");
         all.push_back(level);
     }
+    if (unread && unread->size() != folded.size) throw std::invalid_argument("decode_growth_folded: marks of another model");
     // Every window must move on: its first event is at most `margin` + 1 passes behind lo.
     if (all[0].hi - all[0].lo < (folded.margin + 2) * folded.detectors + folded.reach && all[0].passes != folded.passes)
         throw std::invalid_argument("decode_growth_folded: the first level is too short for its margin");

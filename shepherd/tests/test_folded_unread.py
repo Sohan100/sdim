@@ -41,15 +41,15 @@ def dense(rows, shots, detectors):
 
 class Chains:
     """
-    Detectors in rows along the passes. Row a has one detector in each pass, joined to the next pass by edges of `gain`, and an
-    edge to the boundary in every pass where `walls[a]` is "all", in the first or the last one, or nowhere. `seen` are the
-    (row, pass) whose edge moves the observable, with negative passes from the end. `steps[a]` is how many passes the edges of row a
-    go ahead, so that the row falls into as many parts.
+    Detectors in rows along the passes. Row a has one detector in each pass, joined to the next pass, and an edge to the boundary
+    in every pass where `walls[a]` is "all", in the first or the last one, or nowhere. `seen` are the (row, pass) whose edge moves
+    the observable, with negative passes from the end. `steps[a]` is how many passes the edges of row a go ahead, so that the row
+    falls into as many parts. The values of an edge between two detectors add up to zero, but those of row a to 1 - `gains[a]`.
     """
 
-    def __init__(self, q, walls, seen=(), steps=None, rungs=(), p=0.02):
+    def __init__(self, q, walls, seen=(), steps=None, rungs=(), p=0.02, gains=None):
         self.q, self.walls, self.seen, self.p = q, walls, seen, p
-        self.steps, self.rungs = steps or [1] * len(walls), rungs
+        self.steps, self.rungs, self.gains = steps or [1] * len(walls), rungs, gains or [1] * len(walls)
 
     def __call__(self, passes):
         s, q, lines = len(self.walls), self.q, []
@@ -58,7 +58,7 @@ class Chains:
             for a, wall in enumerate(self.walls):
                 moves = {s * passes: 1} if (a, r) in seen else {}
                 if r + self.steps[a] < passes:
-                    lines.append({s * r + a: 1, s * (r + self.steps[a]) + a: q - 1} | moves)
+                    lines.append({s * r + a: 1, s * (r + self.steps[a]) + a: -self.gains[a] % q} | moves)
                 if wall == "all" or wall == "first" and r < self.steps[a] or wall == "last" and r >= passes - self.steps[a]:
                     lines.append({s * r + a: 1} | (moves if r + self.steps[a] >= passes else {}))
             for a, b in self.rungs:
@@ -153,6 +153,71 @@ def test_planted_parts(case, name, q, passes):
         want = whole.decode_shots(detections)
         np.testing.assert_array_equal(short.decode_shots(detections), want)
         np.testing.assert_array_equal(short._decode_shots_threads(detections, 3), want)
+
+
+@pytest.mark.parametrize("q", (3, 5, 2147483647))
+def test_edges_whose_values_do_not_cancel(q):
+    """Union-find may hand a cluster with such edges to its other kernel, so it keeps them. Matching doesn't look at the values."""
+    for gains, rows in (([1, 1, 2], {1}), ([2, 1, 1], {1, 2})):
+        model = Chains(q, ["all"] * 3, [(0, 0)], gains=gains)
+        short, whole = both("union_find", model, 60)
+        assert {t % 3 for t in np.flatnonzero(marked(short))} == rows
+        detections = model(60).compile_sampler(1).sample(300)[0]
+        np.testing.assert_array_equal(short.decode_shots(detections), whole.decode_shots(detections))
+        assert {t % 3 for t in np.flatnonzero(marked(both("pymatching", model, 400)[0]))} == {1, 2}
+
+
+@pytest.mark.parametrize("width", (255, 256))
+def test_the_most_steps_to_the_boundary(width):
+    """The steps are kept in a byte. A sheet with one wall is marked up to 255 rows, and one more row keeps all of it."""
+    model = Chains(2, ["all", "all"] + ["none"] * (width - 1), [(0, 0)], rungs=[(a, a + 1) for a in range(1, width)])
+    short, whole = both("union_find", model, 40, 10, 16)
+    if width == 256:
+        assert short._unread is None
+    else:
+        assert short._unread.farthest == 255 and short._unread.marked == 40 * width
+    detections = np.zeros((2, whole.num_detectors), dtype=np.int64)
+    detections[0, [5, width - 3 + 3 * (width + 1)]] = 1
+    detections[1, ::97] = 1
+    np.testing.assert_array_equal(short.decode_shots(detections), whole.decode_shots(detections))
+
+
+def test_marks_take_detectors_of_their_model_only():
+    native = sdim_native()
+    short = both("pymatching", Chains(3, ["all", "all"], [(0, 0)]), 400)[0]
+    marks, size = short._unread, short.num_detectors
+    assert [marks.steps(1), marks.steps(size - 1)] == [1, 1]
+    for t in (-1, size, 10 ** 15):
+        with pytest.raises(IndexError, match="no such detector"):
+            marks.steps(t)
+    one = np.ones(1, dtype=np.int64)
+    for t in (-1, size, 10 ** 15):
+        with pytest.raises(ValueError, match="invalid event list"):
+            native.match_regions(np.array([0, 1]), t * one, one, 4, marks)
+    for name, q in (("union_find", 3), ("pymatching", 2)):
+        short = both(name, Chains(q, ["all", "all"], [(0, 0)]), 100)[0]
+        short._unread = marks
+        with pytest.raises(ValueError, match="marks of another model"):
+            short.decode_shots(np.ones((1, 200), dtype=np.int64))
+
+
+def test_small_calls_with_the_whole_graph(monkeypatch):
+    """Once matching at q > 2 has the whole graph, a call with few events goes straight to it. Each call gives the same answer."""
+    circuit = surface(3, 3, 1400, 0.0004)
+    short = _from_circuit._on_a_short_graph(Decoder.create("pymatching"), _from_circuit._folded_model(circuit), for_task=True)
+    rows = tuple(DetectorErrorModel.from_circuit(circuit).compile_sampler(3).sample_sparse(40)[0])
+    want = short.decode_shots_sparse(*rows)
+    cuts, regions = [], type(short)._regions
+    monkeypatch.setattr(type(short), "_regions", lambda self, *r: cuts.append(r[1].size) or regions(self, *r))
+    short._whole_graph()
+    for s in range(40):
+        part = slice(rows[0][s], rows[0][s + 1])
+        for events in (0, 1, _folded._FEWEST_TO_CUT - 1, _folded._FEWEST_TO_CUT, 1000):
+            det, val = rows[1][part][:events], rows[2][part][:events]
+            got = short.decode_shots_sparse(np.array([0, det.size]), det, val)
+            np.testing.assert_array_equal(got, short._whole.decode_shots_sparse(np.array([0, det.size]), det, val))
+        np.testing.assert_array_equal(got[0], want[s])
+    assert cuts and min(cuts) >= _folded._FEWEST_TO_CUT
 
 
 # -- what a shot can ask for -----------------------------------------------------------------------------------------------

@@ -342,8 +342,8 @@ _FLAT_MEMORY = 2 ** 30
 _BYTES_PER_EDGE = 1000
 # With `as_whole` at q = 2 both graphs give one prediction. The short one is ready sooner and takes up to 0.1 us
 # more for each event, and the whole one with its tables takes about 1.5 us for each edge to make. So a decoder
-# changes over after so many events per edge, but only below `_FLAT_MEMORY`. Where both graphs leave out the detectors
-# that no observable can see, the short one loses a third of that time, so twice as many of the other events have to come.
+# changes over after so many events per edge, but only below `_FLAT_MEMORY`. Events that the short one leaves out because no
+# observable can see them cost it next to nothing, so they don't count.
 _EVENTS_PER_EDGE = 15
 # With `as_whole` at q = 2, a shot that is too long for the graph after so many doublings goes to the whole one.
 _DOUBLINGS = 1
@@ -361,6 +361,8 @@ _LIFT_VALUES = 1 << 22
 # for more of them. After this many such calls, and one more for each 64 detectors, it makes the whole graph. Eight calls
 # without an event count as one.
 _SHORT_SHOTS, _SHORT_EVENTS, _SHORT_CALLS = 64, 64, 256
+# With the whole graph made, a call with fewer events than this is not worth the time to cut it into regions.
+_FEWEST_TO_CUT = 16
 _NO_COUNTS = (0, 0, 0, 0)
 
 
@@ -966,7 +968,7 @@ class FoldedMatching(_Folded):
         """The events that make up for the time to make the whole graph."""
         enough = _EVENTS_PER_EDGE * self.passes * self.period.edges
         if self._unread is not None:            # the share of the events that are left is taken from the detectors
-            enough *= 2 * self.num_detectors / max(1, self.num_detectors - self._unread.marked)
+            enough *= self.num_detectors / max(1, self.num_detectors - self._unread.marked)
         return enough
 
     def _leaps(self, levels: list) -> bool:
@@ -1554,7 +1556,7 @@ class _LoopMatching(FoldedMatching):
             return out, counts
         if record is not None:
             return self._decode_whole(np.arange(shots), ptr, det, val, record), counts
-        if det.size < 1 << 31 and (self._whole is None or self._unread is not None):
+        if det.size < 1 << 31 and (self._whole is None or self._unread is not None and det.size >= _FEWEST_TO_CUT):
             at, row, first, last, det, val = self._regions(ptr, det, val)
             if not det.size:
                 return out, counts

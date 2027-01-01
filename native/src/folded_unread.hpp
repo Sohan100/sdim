@@ -51,6 +51,8 @@ class FoldedUnread {
         return steps_[static_cast<std::size_t>(front_) + static_cast<std::size_t>(r)];
     }
     bool empty() const { return steps_.empty(); }
+    // The detectors of G.
+    int64_t size() const { return size_; }
     // How many detectors of G are marked, and the most of them among `span` detectors in a row.
     int64_t marked() const { return marked_; }
     int64_t marked_within(int64_t span) const { return std::min(marked_, (span / pass_ + 2) * per_pass_ + at_ends_); }
@@ -66,8 +68,10 @@ class FoldedUnread {
     template <class Begin, class Across, class Moves>
     FoldedUnread(int64_t n, int64_t lo, int64_t hi, int64_t pass, int64_t passes, const Begin& begin, const Across& across,
                  Moves&& moves) {
-        if (n < 1 || n > std::numeric_limits<int32_t>::max() || lo < 0 || hi > n || lo >= hi || pass < 1 || passes < 0)
+        if (n < 1 || n > std::numeric_limits<int32_t>::max() || lo < 0 || hi > n || lo >= hi || pass < 1 || passes < 0 ||
+            passes > (std::numeric_limits<int64_t>::max() / 4 - n) / pass)
             throw std::invalid_argument("folded_unread: no such graph");
+        size_ = n + passes * pass;
         if (passes == 0) lo = n, hi = n, pass = 1;      // all of G is at hand, and each detector is a class
         front_ = lo, pass_ = pass, end_ = hi + passes * pass;
         factor_ = std::numeric_limits<uint64_t>::max() / static_cast<uint64_t>(pass) + 1;
@@ -169,7 +173,7 @@ class FoldedUnread {
   private:
     static constexpr int32_t kMostSteps = 255;
     std::vector<uint8_t> steps_;    // by class, empty when every detector stays
-    int64_t front_ = 0, pass_ = 1, end_ = 0;
+    int64_t size_ = 0, front_ = 0, pass_ = 1, end_ = 0;
     uint64_t factor_ = 0;
     int64_t reach_ = 0, farthest_ = 0;
     int64_t per_pass_ = 0, at_ends_ = 0, marked_ = 0;

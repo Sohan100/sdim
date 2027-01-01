@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <queue>
 #include <stdexcept>
@@ -617,6 +618,8 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
     if (static_cast<int64_t>(shot_ptr.shape(0)) != shots + 1 || static_cast<int64_t>(out.shape(0)) != shots ||
         no > 64 || ptr[0] != 0 || ptr[shots] != count)
         throw std::invalid_argument("decode_match_folded: arrays of the wrong shape");
+    if (unread && unread->size() != folded.fold.size)
+        throw std::invalid_argument("decode_match_folded: marks of another model");
     for (int64_t s = 0; s < shots; ++s) {
         if (ptr[s + 1] < ptr[s] || ptr[s + 1] > count)
             throw std::invalid_argument("decode_match_folded: invalid offsets");
@@ -678,6 +681,7 @@ nb::tuple match_regions(I64In1 shot_ptr, I64In1 events, I64In1 values, int64_t g
         throw std::invalid_argument("match_regions: arrays of the wrong shape");
     sdim_native::RawArray<int64_t> det(static_cast<std::size_t>(count)), val(static_cast<std::size_t>(count));
     std::vector<int64_t> at{0}, shot, first, last;
+    const int64_t size = unread ? unread->size() : std::numeric_limits<int64_t>::max();
     int64_t left = 0;
     {
         nb::gil_scoped_release release;
@@ -686,7 +690,7 @@ nb::tuple match_regions(I64In1 shot_ptr, I64In1 events, I64In1 values, int64_t g
             const int64_t begin = left;
             for (int64_t e = ptr[s]; e < ptr[s + 1]; ++e) {
                 const int64_t t = events.data()[e];
-                if (t < 0) throw std::invalid_argument("match_regions: invalid event list");
+                if (t < 0 || t >= size) throw std::invalid_argument("match_regions: invalid event list");
                 if (unread && unread->steps(t)) continue;
                 if (left == begin || t - det[left - 1] > gap) {
                     if (left != begin) last.push_back(det[left - 1]), at.push_back(left);
@@ -713,7 +717,10 @@ void bind_decode_match_folded(nb::module_& m) {
     nb::class_<FoldedUnread>(m, "FoldedUnread")
         .def_prop_ro("farthest", &FoldedUnread::farthest)
         .def_prop_ro("marked", &FoldedUnread::marked)
-        .def("steps", &FoldedUnread::steps, "detector"_a);
+        .def("steps", [](const FoldedUnread& marks, int64_t t) {
+            if (t < 0 || t >= marks.size()) throw std::out_of_range("FoldedUnread.steps: no such detector");
+            return marks.steps(t);
+        }, "detector"_a);
     m.def("match_folded_unread", &match_folded_unread, "start"_a.noconvert(), "other"_a.noconvert(), "edge"_a.noconvert(),
           "obs"_a.noconvert(), "place"_a.noconvert(),
           "The detectors of a model with many equal passes that no observable can see, from a matching graph of a few "
