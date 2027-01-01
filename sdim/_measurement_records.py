@@ -887,9 +887,10 @@ def wants_object(native, store, n: int, q: int) -> bool:
     if q > 2:
         return False
     counts = native.store_counts(store)
-    if counts is None or counts[0] > _SMALL:
+    if counts is None or counts[0] > _SMALL[1]:
         return False
-    return bool(store.pending) or native.store_has_gate(store, _NOISE_BYTES) is not False or not _has_forms(False, counts, n)
+    noisy = bool(store.pending) or native.store_has_gate(store, _NOISE_BYTES) is not False
+    return counts[0] <= _SMALL[noisy] and (noisy or not _has_forms(False, counts, n))
 
 
 def _made_plan(n: int, q: int, made, kinds, tables):
@@ -968,7 +969,7 @@ def _search(native, store, held, size, known, reset_columns: bool, only: bool = 
 def plan_first(core) -> bool:
     """Whether two calls for one shot take less time if the first makes the plan."""
     if not core.has_noise():
-        return core.totals()[0] > (_TINY if core.dimension > 2 else _SHORT)
+        return core.totals()[0] > _TINY[core.dimension > 2]
     return core.totals()[0] > _SHORT and core.dimension <= _PLAN_FIRST
 
 
@@ -999,10 +1000,10 @@ def first_row(program, store, held, unread: bool, wide: bool, reset_columns: boo
 # Up to this many operations the first call for one shot takes its row from the relations and finishes the plan too, in some us. The
 # row reads each operation, while the search leaves out rounds that repeat. So for longer circuits two calls take less time with a plan
 # at once, and with noise that is so up to this q. Above it the values of a plan's row take longer, and the row from the relations comes
-# first at any length. Without noise at odd q the row saves less, and only up to fewer operations.
-_SHORT, _PLAN_FIRST, _TINY = 1 << 12, 128, 512
-# Up to this many operations at q = 2 a circuit that was made gate by gate gets an object for its plan.
-_SMALL = 2500
+# first at any length. Without noise the row saves less, and only up to fewer operations, at q = 2 and at odd q.
+_SHORT, _PLAN_FIRST, _TINY = 1 << 12, 128, (1024, 512)
+# Up to this many operations at q = 2 a circuit that was made gate by gate gets an object for its plan, without noise and with noise.
+_SMALL = 1536, 2000
 
 
 def _has_forms(noisy: bool, counts: tuple | None, n: int) -> bool:

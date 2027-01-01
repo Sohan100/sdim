@@ -552,3 +552,45 @@ def test_texts_without_noise(q, tmp_path):
                 assert ("_record_plan" in program.__dict__) is (rounds == 200 and not reset_columns)
             assert _object_shot.takes_plan(operations_of(make()).unread[1][0], reset_columns) is (
                 not tiny if q > 2 else rounds == 200 and not reset_columns)
+
+
+@pytest.mark.parametrize("reset_columns", [True, False])
+@pytest.mark.parametrize("noisy", [True, False])
+@pytest.mark.parametrize("size", [1000, 1100, 1500, 1600, 1900, 2100])
+def test_dense_circuits_around_the_limits(size, noisy, reset_columns):
+    """Which circuits made gate by gate get an object and a plan in the first call at q = 2, with the rows of a call with a plan."""
+    def make():
+        rng, circuit = random.Random(size), Circuit(6, 2)
+        for k in range(size - 6):
+            kind = rng.random()
+            if kind < .1:
+                circuit.add_gate("M" if k % 2 else "RESET", rng.randrange(6))
+            elif kind < .5:
+                circuit.add_gate("CNOT", *rng.sample(range(6), 2))
+            elif noisy and kind < .6:
+                circuit.add_gate("N1", rng.randrange(6), prob=.02, noise_channel="d")
+            else:
+                circuit.add_gate(rng.choice("HP"), rng.randrange(6))
+        circuit.add_gate("M", list(range(6)))
+        return circuit
+    same(*both_ways(make, 5, _reset_columns=reset_columns))
+    program = Program(make())
+    program.sample_measurements(1, _reset_columns=reset_columns)
+    assert (operations_of(program.circuits[0]).kept_core is not None) is (size <= (2000 if noisy else 1536))
+    assert "_record_plan" in program.__dict__
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_circuits_replaced_before_the_lock(q, monkeypatch):
+    """A handler that empties the list of circuits after the first look at it doesn't make the call fail."""
+    circuit = Circuit(2, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", [0, 1])
+    program, own = Program(circuit), sys.modules["sdim.program"]._only_store
+
+    def only_store(circuits):
+        store = own(circuits)
+        program.circuits = []
+        return store
+    monkeypatch.setattr("sdim.program._only_store", only_store)
+    assert program.sample_measurements(1).shape == (1, 0)

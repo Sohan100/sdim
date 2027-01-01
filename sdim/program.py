@@ -6703,8 +6703,9 @@ class Program:
             if _object_shot.takes_plan(held[1][0], reset_columns):
                 self.__dict__.setdefault("_first_row", 0)       # later calls don't ask again
                 return None
-        elif store.kept_core is None and not store.folded and self.circuits[0].dimension > 2:
-            return None         # its plan needs no object, see wants_object of sdim._measurement_records
+        elif store.kept_core is None and not store.folded and getattr(self.__dict__.get("initial_tableau"), "dimension", 2) > 2:
+            return None         # its plan needs no object, see wants_object of sdim._measurement_records. The list of circuits
+            # isn't read again here without the lock, since a signal handler or another thread may have replaced it.
         if _backend._native() is None or not (_streams.EVENTS and _streams.FRAMES) or _chain() is not None or _own_shots(self):
             return None
         if held is not None:
