@@ -179,6 +179,29 @@ def test_many_short_calls_load_the_graph(row, sparse, monkeypatch):
     assert ("_matching" in vars(compiled)) == (any(row) or not sparse)
 
 
+@pytest.mark.parametrize("name, change", (("edge_weight", 0), ("edge_weight", 2), ("dimension", 5)))
+def test_changes_after_the_first_call(name, change, monkeypatch):
+    """A decoder whose graph is there from the start keeps its weights and dimension. So must one that makes it later."""
+    rows = np.array([[1, 1], [1, 2], [2, 1], [0, 1], [2, 2]], dtype=np.int64)
+
+    def decode():
+        compiled = path(3, 3.0)
+        first = compiled.decode_shots(rows[1:2])
+        if name == "dimension":
+            object.__setattr__(compiled, name, change)
+        else:
+            compiled.edge_weight[change] = 9.0
+        return compiled, first, compiled.decode_shots(rows[3:4]), compiled.decode_shots(rows)
+
+    expected = decode()
+    monkeypatch.setattr(matching, "_is_loaded", lambda: False)
+    got = decode()
+    for a, b in zip(got[1:], expected[1:]):
+        np.testing.assert_array_equal(a, b)
+    copied = pickle.loads(pickle.dumps(got[0]))
+    assert "_fixed_edges" not in vars(copied)
+
+
 def test_graph_loaded_while_checking_pairs(monkeypatch):
     monkeypatch.setattr(matching, "_is_loaded", lambda: False)
     compiled = path(3)

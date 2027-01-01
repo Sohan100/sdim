@@ -427,7 +427,8 @@ piece. At 12,000 to 15,000 edges its batches were up to 28 % slower there, from 
 +8 % or faster. Matching at q = 2 takes it from 5 times the passes of the piece on, where making it takes as long as making the whole
 graph. The whole graph with its tables can decode many shots up to 3 times as fast. So matching changes over to it after
 15 events for each edge, while that graph takes less than 1 GiB. It also does when more than half of the shots needed the
-whole graph for a tie. From 1 GiB on, which is about 9,900 rounds at d = 5, only rounded shots and ties with very many events around them can still ask for it.
+whole graph for a tie. At q > 2, a call of up to 16 shots with up to 64 events takes 20 to 60 us longer on the short graph. So the
+decoder of a loop makes the whole one after 256 of them, and one more for each 64 detectors. From 1 GiB on, which is about 9,900 rounds at d = 5, only rounded shots and ties with very many events around them can still ask for it.
 
 **Dense shots without a boundary.** On a code without a boundary, a shot with many events can be one part from end to end. Each longer graph solved it
 again, up to the whole one. One shot with events on half of the detectors of a ring of 4 checks took 22 s at 4,000 rounds. Now matching goes to the whole graph after one longer

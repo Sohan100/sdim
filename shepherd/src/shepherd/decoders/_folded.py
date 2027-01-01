@@ -356,6 +356,9 @@ _KEEP = 32
 _EVENTS_PER_THREAD = 20_000
 # Detector entries converted to sparse events together for a dense call to _LoopMatching.
 _LIFT_VALUES = 1 << 22
+# _LoopMatching takes 20 to 60 us longer than the whole graph for a call of so few shots with so few events, and less time
+# for more of them. After this many such calls, and one more for each 64 detectors, it makes the whole graph.
+_SHORT_SHOTS, _SHORT_EVENTS, _SHORT_CALLS = 16, 64, 256
 
 
 def union_find_edges(compiled: CompiledUnionFind) -> Edges:
@@ -788,7 +791,7 @@ class _Folded:
     def __getstate__(self) -> dict:
         self._find_lines()
         state = dict(self.__dict__)
-        for name in ("_whole", "_names", "_tables", "_twins", "_tie_ways"):
+        for name in ("_whole", "_names", "_tables", "_twins", "_tie_ways", "_short_calls"):
             state.pop(name, None)
         state["_flat"] = None
         state["_levels"] = self._levels[:1]
@@ -1399,6 +1402,7 @@ class _LoopMatching(FoldedMatching):
 
     _keeps_lifts = True
     _shortest = 96
+    _short_calls = 0        # calls of a few shots with a few events so far
 
     def _room(self) -> int:
         # A study keeps using its graph over many batches. Give its regions more room.
@@ -1518,6 +1522,14 @@ class _LoopMatching(FoldedMatching):
             self._shots += len(detections)
             self.last_counts = (0, 0, 0, 0)
             return np.empty((len(detections), 0), dtype=np.int64)
+        whole = self._whole
+        if (whole is not None and len(detections) <= _SHORT_SHOTS and detections.ndim == 2
+                and detections.shape[1] == self.num_detectors):
+            _threads.check_threads(threads)
+            out = whole.decode_shots(detections)
+            self._shots += len(detections)
+            self.last_counts = (0, 0, 0, 0)
+            return out
         if detections.ndim != 2 or detections.shape[1] != self.num_detectors or detections.size <= _LIFT_VALUES:
             return super()._decode_shots_threads(detections, threads)
         _threads.check_threads(threads)
@@ -1530,6 +1542,15 @@ class _LoopMatching(FoldedMatching):
             counts += part
         self.last_counts = tuple(counts.tolist())
         return out
+
+    def _run(self, rows: tuple, threads: int) -> np.ndarray:
+        shots, events = rows[0].size - 1, rows[1].size
+        if self._whole is None and shots <= _SHORT_SHOTS and 0 < events <= _SHORT_EVENTS:
+            self._short_calls += 1
+            if (self._short_calls > _SHORT_CALLS + self.num_detectors // 64
+                    and self.passes * self.period.edges * _BYTES_PER_EDGE < _FLAT_MEMORY):
+                self._has_whole()
+        return super()._run(rows, threads)
 
     def _first_lift(self, ptr, det, val):
         """Try the same forced edges as on a graph without a loop."""

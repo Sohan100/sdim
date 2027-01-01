@@ -530,3 +530,54 @@ def test_first_edges_in_the_larger_window(monkeypatch):
     assert bounds is not None
     np.testing.assert_array_equal(short.decode_shots(row), expected)
     assert longer._first_bounds[0] is bounds and "_matching" not in vars(longer)
+
+
+@pytest.mark.parametrize("q", (3, 2147483647))
+@pytest.mark.parametrize("sparse", (False, True))
+def test_many_short_calls_take_the_whole_graph(q, sparse, monkeypatch):
+    """One shot at a time is faster on the whole graph. The switch to it must not change a prediction."""
+    monkeypatch.setattr(_folded, "_SHORT_CALLS", 5)
+    decoder = Decoder.create("pymatching")
+
+    def compile_passes(k):
+        return decoder.compile_decoder_for_dem(equal_weights("surface", 3, q, k))
+
+    short, whole = _folded._LoopMatching(compile_passes, 384, 12, 112, as_whole=True), compile_passes(384)
+    n = whole.num_detectors
+    rng = np.random.default_rng(7)
+    rows = np.zeros((40, n), dtype=np.int64)
+    for row in rows[1:]:
+        row[rng.integers(0, n, 8)] = rng.integers(1, q, 8)
+    expected = whole.decode_shots(rows)
+    limit = 5 + n // 64
+
+    def decode(compiled, rows):
+        if not sparse:
+            return compiled.decode_shots(rows)
+        return compiled.decode_shots_sparse(*sdim_native().fired_detectors(np.ascontiguousarray(rows), q))
+
+    assert limit > 20
+    for shots in (slice(None), slice(0, 1)):        # many events, and none
+        np.testing.assert_array_equal(decode(short, rows[shots]), expected[shots])
+    assert short._short_calls == 0
+    for call in range(limit + 5):
+        i = 1 + call % (len(rows) - 2)
+        shots = slice(i, i + 1 + call % 2)
+        np.testing.assert_array_equal(decode(short, rows[shots]), expected[shots])
+        assert (short._whole is not None) == (call >= limit)
+        if call == 20:
+            copied = pickle.loads(pickle.dumps(short))
+            assert copied._short_calls == 0 and short._short_calls == 21
+    np.testing.assert_array_equal(decode(short, rows), expected)
+    with pytest.raises(ValueError):
+        short.decode_shots(rows[:1, :-1])
+    # Without the memory for the whole graph, the decoder goes on as before.
+    monkeypatch.setattr(_folded, "_SHORT_CALLS", -n)
+
+    def no_memory():
+        raise MemoryError
+
+    monkeypatch.setattr(copied, "_whole_graph", no_memory)
+    for i in range(3):
+        np.testing.assert_array_equal(decode(copied, rows[i:i + 1]), expected[i:i + 1])
+    assert copied._whole_fails

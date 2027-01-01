@@ -291,6 +291,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             # Only a rebuild can have a lift or projection mask to discard.
             state.pop("_unread", None)
             state.pop("_first_bounds", None)
+            state.pop("_fixed_edges", None)
             if "_adj_start" in state:
                 for name in _LIFT:
                     state.pop(name, None)
@@ -363,8 +364,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
         The PyMatching graph of a decoder that `_load_native` left without one. Threads that need
         it at the same time may each make one, and all of them use the one that is kept.
         """
-        found = self._native_columns()
-        made = _matching_graph(self) if found is None else self._columns_matching(found)
+        edges = self
+        fixed = self.__dict__.get("_fixed_edges")
+        if fixed is not None:
+            # The first call fixes the graph, also if it needed none. Later changes of the arrays do not count.
+            edges = object.__new__(CompiledMatchingDecoder)
+            edges.__dict__.update(self.__dict__, edge_u=fixed[0], edge_v=fixed[1], edge_weight=fixed[2])
+        found = edges._native_columns()
+        made = _matching_graph(edges) if found is None else edges._columns_matching(found)
         graph = self.__dict__.setdefault("_matching", made)
         self.__dict__.pop("_first_bounds", None)
         return graph
@@ -373,6 +380,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """Drops PyMatching's graphs. The next call that needs one makes it again."""
         self.__dict__.pop("_matching", None)
         self.__dict__.pop("_first_bounds", None)
+        self.__dict__.pop("_fixed_edges", None)
         self._near = self._few = self._clock = self._shots_tables = self._local = None
         if type(self) is CompiledMatchingDecoder:
             self._unread = None
@@ -821,7 +829,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if cell is not None:
             # These answers take longer than a loaded solver does. After many of them loading it costs less.
             cell[1] -= 1
-            return cell[1] > 0
+            fixed = state.get("_fixed_edges")
+            return cell[1] > 0 and (fixed is None or fixed[3] == self.dimension)
         if state.get("_lines_model") is None:
             if self.num_detectors >= 1 << 31:
                 return False
@@ -832,9 +841,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 return False
         # Validate once. A first nonempty shot fills the bounds, shared by later calls
         # until the graph is loaded. Keep the cell separate so recovery can discard it.
+        # The edges that the graph will get are those of this call.
+        state.setdefault("_fixed_edges", (np.array(self.edge_u), np.array(self.edge_v), np.array(self.edge_weight),
+                                          self.dimension))
         state.setdefault("_first_bounds", [None, _FIRST_BUDGET])
         if "_matching" in state:  # another thread finished loading the graph while the keys were sorted
             state.pop("_first_bounds", None)
+            state.pop("_fixed_edges", None)
             return False
         return True
 
@@ -850,12 +863,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
             cell[1] -= _EVENT_COST
         bounds = cell[0] if cell is not None else None
         if bounds is None:
-            lengths = integer_weights(self.edge_weight)[0]
+            fixed = self.__dict__.get("_fixed_edges")
+            u, v, weight = (self.edge_u, self.edge_v, self.edge_weight) if fixed is None else fixed[:3]
+            lengths = integer_weights(weight)[0]
             least = int(lengths.min())
             if least <= 0:
                 return None
-            inner = self.edge_v >= 0
-            reach = int(np.abs(self.edge_u[inner] - self.edge_v[inner]).max(initial=0))
+            inner = v >= 0
+            reach = int(np.abs(u[inner] - v[inner]).max(initial=0))
             bounds = lengths < 2 * least, reach
             if cell is not None:
                 cell[0] = bounds
@@ -2240,9 +2255,11 @@ def _lift_rows(decoder: CompiledMatchingDecoder):
         return None
     graph = decoder._matching
     decode = _edges_call(graph)
+    fixed = decoder.__dict__.get("_fixed_edges")
+    dimension, weight = (decoder.dimension, decoder.edge_weight) if fixed is None else (fixed[3], fixed[2])
     made = make(decode, decoder._matchable, decoder.num_detectors, decoder.num_observables,
                 decoder._adj_start, decoder._adj_other, decoder._adj_edge, decoder._edge_u, decoder._edge_v,
-                decoder._coef_u, decoder._coef_v, decoder._inv_u, decoder._inv_v, decoder._obs, decoder.dimension,
+                decoder._coef_u, decoder._coef_v, decoder._inv_u, decoder._inv_v, decoder._obs, dimension,
                 *(decoder._lift_unread() if type(decoder) is CompiledMatchingDecoder else ()))
     # A replacement graph or callback must still receive every event list.
     if (type(decoder) is CompiledMatchingDecoder and decoder.__dict__.get("_unread") is not None
@@ -2250,7 +2267,7 @@ def _lift_rows(decoder: CompiledMatchingDecoder):
             and type(graph) is _pymatching().Matching
             and type(getattr(decode, "__self__", None)) is getattr(_cpp_pymatching(), "MatchingGraph", None)
             and type(getattr(decode, "__func__", decode)) is BuiltinFunctionType):
-        made._uniform_edges(np.ascontiguousarray(decoder.edge_weight))
+        made._uniform_edges(np.ascontiguousarray(weight))
     return made
 
 
@@ -2366,7 +2383,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
 _DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
-            "_costs", "_first", "_first_bounds", "_num_nodes", "_matchable", "_shots_tables") + _LIFT
+            "_costs", "_first", "_first_bounds", "_fixed_edges", "_num_nodes", "_matchable", "_shots_tables") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.
@@ -2417,9 +2434,9 @@ _MORE_ENTRIES = 1 << 23
 _LIFT_SHOTS = 64
 # Bound the two int64 event arrays for an initial lift to one MiB together.
 _FIRST_EVENTS = 1 << 16
-# A decoder answers about 2,000 calls with events or 32,000 without before it loads the graph on its own. Either takes
-# less than half the time of loading PyMatching, and a loaded solver takes 1 us for a shot where this way takes 40.
-_FIRST_BUDGET, _EVENT_COST = 1 << 15, 15
+# A decoder answers about 256 calls with events or 4,096 without before it loads the graph on its own. Either takes about
+# 10 ms, a small part of loading PyMatching, and a loaded solver takes 1 us for a shot where this way takes 40.
+_FIRST_BUDGET, _EVENT_COST = 1 << 12, 15
 _SINGLE_SHOTS = 16
 _BUILD_SCALE = 1.0
 _LOADED = False
