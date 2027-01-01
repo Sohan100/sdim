@@ -51,6 +51,15 @@ class _Reuse:
                 raise
 
 
+def _previous(spec):
+    # Keep the loop outside the frame that must release the lock. On
+    # CPython a signal at the jump back can skip that frame's finally.
+    for finder in sys.meta_path:
+        if type(finder) is _Reuse and finder.spec.origin == spec.origin:
+            return finder.module
+    return None
+
+
 def _load():
     global _core
     # CPython takes the import lock before a fork. Unlike a module lock
@@ -83,10 +92,10 @@ def _load():
             return
         # A signal could have interrupted the preceding attempt just
         # after the finder was installed. Reuse its module too.
-        for finder in sys.meta_path:
-            if type(finder) is _Reuse and finder.spec.origin == spec.origin:
-                _core = finder.module
-                return
+        previous = _previous(spec)
+        if previous is not None:
+            _core = previous
+            return
         module = None
         try:
             module = util.module_from_spec(spec)

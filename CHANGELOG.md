@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On CPython, shepherd's matching decoder can use the compiled PyMatching graph before importing its Python package. A broken Python dependency can still prevent `import pymatching` or access to `decoder._matching` while decoding with the compiled graph works.
 - The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
 - The first shot without noise of a circuit that was read from a Stim text runs in one call of the C++ extension. Reading a d = 11 surface code and `Program.sample_measurements(1)` take 0.8 ms together instead of 3.7. The rows stay the same.
 - `python -m sdim sample` for one shot of a Stim text without noise takes about 20 ms instead of 115, because it no longer imports NumPy.

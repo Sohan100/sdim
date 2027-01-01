@@ -573,7 +573,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         state = self.__dict__.copy()
         fixed = state.get("_fixed_edges")
         if fixed is not None:
-            state.update(edge_u=fixed[0], edge_v=fixed[1], edge_weight=fixed[2], dimension=fixed[3])
+            # copy.copy passes this state straight to the other decoder.
+            # Its public arrays must not give out our private snapshots.
+            state.update(edge_u=fixed[0].copy(), edge_v=fixed[1].copy(), edge_weight=fixed[2].copy(), dimension=fixed[3])
         if type(self) is CompiledMatchingDecoder and "_coef_u" in state and not self._batch:
             # Once a lift has read caller-owned arrays it uses its own
             # residues. Preserve the original spelling unless the caller
@@ -582,7 +584,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 raw = np.asarray(state[name], dtype=np.int64)
                 values = state[lifted]
                 if raw.size != values.size or not np.array_equal(raw.reshape(values.shape) % state["dimension"], values):
-                    state[name] = values
+                    state[name] = values.copy()
         for k in _DERIVED:
             state.pop(k, None)
         if type(self) is CompiledMatchingDecoder:

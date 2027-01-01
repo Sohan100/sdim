@@ -481,3 +481,31 @@ if stage != "publish":
 import pymatching
 assert first is pymatching._cpp_pymatching is sys.modules["pymatching._cpp_pymatching"]
 """)
+
+
+@pytest.mark.parametrize("q", [3, 2147483647])
+def test_copy_has_no_access_to_private_edge_arrays(q):
+    _run(f"q = {q}\n" + """
+import copy
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
+
+u = np.arange(6, dtype=np.int64)
+v = u - 1
+d = CompiledMatchingDecoder(
+    dimension=q, num_detectors=6, num_observables=1, edge_u=u, edge_v=v,
+    edge_cu=np.ones_like(u), edge_cv=np.where(v < 0, 0, q - 1),
+    edge_obs=np.eye(6, 1, dtype=np.int64), edge_weight=np.ones(6))
+shot = np.eye(1, 6, 3, dtype=np.int64)
+assert d.decode_shots(shot).item() == 1
+for name in ("edge_cu", "edge_cv", "edge_obs"):
+    getattr(d, name)[:] = 0
+other = copy.copy(d)
+assert other.decode_shots(shot).item() == 1
+for name in ("edge_cu", "edge_cv", "edge_obs"):
+    getattr(other, name)[:] = 0
+if "_fixed_edges" in vars(d):
+    for name in ("edge_u", "edge_v", "edge_weight"):
+        getattr(other, name)[:] = 0
+assert d.decode_shots(shot).item() == 1
+assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 1
+""")
