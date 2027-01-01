@@ -235,3 +235,22 @@ def test_reading_sparse_flags_keeps_the_original_batch(action, monkeypatch):
             assert decoder.last_sparse_fill == (0, 0) and decoder.last_dense_fallbacks == 0
             return
     assert flags is decoder.last_sparse_rows and decoder.last_dense_fallbacks > 0
+
+
+@pytest.mark.parametrize("q", [3, 6, 2147483646, 2147483647])
+def test_unread_bound_excludes_a_cycle_with_inconsistent_gains(q):
+    # The triangle identifies a charge with its negative. Only detector 3
+    # is both unobserved and safe to leave out. Its matrix has two cells.
+    dec = union_find.CompiledUnionFind(
+        dimension=q, num_detectors=5, num_observables=1,
+        edge_dets=[(0, 1), (1, 2), (2, 0), (0,), (3,), (4,)],
+        edge_coefs=[(1, q - 1), (1, q - 1), (1, 1), (1,), (1,), (1,)],
+        edge_obs=np.array([[0], [0], [0], [0], [0], [1]]), edge_prob=np.full(6, 0.01))
+    dec.max_cluster_cells = 4
+    if (growth := dec._native_growth()) is not None:
+        assert growth.unread_cells == 2
+    rows = np.array([[0, 0, 0, 1, q - 1], [0, 0, 0, q - 1, 0]], dtype=np.int64)
+    for result in _calls(dec, rows):
+        np.testing.assert_array_equal(result[:, 0], rows[:, 4])
+        assert not dec.last_sparse_rows.any()
+        assert dec.last_sparse_fill == (0, 0) and dec.last_dense_fallbacks == 0
