@@ -131,7 +131,7 @@ def table(path: str) -> str:
             "says that sdim's d is not above the other's by more than 3 % of the other's total.", ""]
     head += [f"- {name}: {only} of {all_} cells not won come only from what is loaded" for name, (only, all_)
              in sorted(count.items())]
-    if any(key[1] == "measure_sample" for key in cells):
+    if any(key[1] in ("measure_first", "measure_sample") for key in cells):
         head += ["", RESET_NOTE]
     head += ["", "| cell | against | sdim total | other total | sdim d | other d | only loading |",
              "|---|---|---:|---:|---:|---:|---|"]

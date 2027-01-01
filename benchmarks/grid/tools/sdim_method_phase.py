@@ -27,6 +27,9 @@ class Runner:
             raise NotSupported("the phase-space options are for odd q")
         self.base = base.Runner(ir, spec, args)
 
+    def measure_first(self, batch, output):
+        return self.base.measure_first(batch, output, method="phase_space")
+
     def measure_sample(self, batch, output):
         packed, dtype = self.base._packed(output), self.base._dtype(output)
         program = self.base._program()

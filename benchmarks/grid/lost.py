@@ -39,7 +39,7 @@ GROUPS = {
     "W13": "peak memory that is only loaded",
     "W15": "rows without a time for one tool",
 }
-BY_STEP = {"frame_setup": "W1", "measure_sample": "W2", "dem_setup": "W3", "build": "W4", "dem_sample": "W5",
+BY_STEP = {"frame_setup": "W1", "measure_first": "W2", "measure_sample": "W2", "dem_setup": "W3", "build": "W4", "dem_sample": "W5",
            "decode": "W6", "decoder_setup": "W6", "script": "W6", "loop_dem": "W7", "read": "W7",
            "one_shot": "W8", "one_shot_again": "W8"}
 

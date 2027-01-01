@@ -53,6 +53,12 @@ class Runner:
         sample = self._sampler()
         return Case(lambda: self._detectors(sample(batch)))
 
+    def measure_first(self, batch, output):
+        if output != "default":
+            raise NotSupported("QuickQudits has no bit-packed output")
+        # _sampler prepares the circuit and seed. Calling it constructs a fresh tableau.
+        return Case(lambda sample: sample(batch), self._sampler)
+
     def measure_sample(self, batch, output):
         if output != "default":
             raise NotSupported("QuickQudits has no bit-packed output")

@@ -47,7 +47,7 @@ class Runner:
     def __init__(self, ir, spec, args):
         _import(args)
         import numpy as np
-        from adapters.sdim_adapter import _without_fresh_resets, to_sdim
+        from adapters.sdim_circuit import _without_fresh_resets, to_sdim
         self.ir, self.spec, self.args = ir, spec, args
         self.to_sdim, self.without_resets = to_sdim, _without_fresh_resets
         random.seed(args.seed)
@@ -126,6 +126,12 @@ class Runner:
         packed, dtype = self._packed(output), self._dtype(output)
         program = self._program()
         return Case(lambda: program.sample_detectors(batch, dtype=dtype, bit_packed=packed))
+
+    def measure_first(self, batch, output, **options):
+        from sdim import Program
+        packed, dtype = self._packed(output), self._dtype(output)
+        return Case(lambda c: Program(c).sample_measurements(batch, dtype=dtype, bit_packed=packed, **options),
+                    lambda: self.to_sdim(self.ir))
 
     def measure_sample(self, batch, output):
         packed, dtype = self._packed(output), self._dtype(output)

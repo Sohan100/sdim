@@ -537,3 +537,98 @@ def test_every_lost_row_gets_a_group_or_the_list_fails(tmp_path, capsys):
     path = _results(tmp_path / "other.jsonl", _both("sdim", "dem", [2.0]) + _both("stim", "dem", [1.0]))
     assert lost.main([str(path), "--stages"]) == 1
     assert "no group: warm" in capsys.readouterr().err
+
+
+def test_existing_sampler_comparisons_have_their_own_totals(tmp_path):
+    import results
+    import wins
+    rows = []
+    for step in ("measure_first", "frame_first", "measure_sample", "frame_sample"):
+        cost = 0.5 if step.endswith("_first") else 2.0
+        rows += _both("sdim", step, [cost], batch=64, output="packed")
+        rows += _both("stim", step, [1.0], batch=64, output="packed")
+    path = tmp_path / "records.jsonl"
+    _results(path, rows)
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    for r in records:
+        if r["event"] == "cell":
+            r.update(mode="first", peaks=r["values"], added=[0])
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    data = results.load(str(path))
+    text = wins.report(data, every_row=True)
+    assert len(wins.table(data)) == 8
+    first, prepared = text.split("## First call of an existing sampler")
+    prepared, peaks = prepared.split("## Peak memory\n")
+    peaks, held = peaks.split("## Peak memory of existing samplers")
+    for group in (first, peaks):
+        assert "| all | | | 2 | 0 | 0 | 0 | 0 |" in group
+        assert "measure_first" in group and "measure_sample" not in group
+    for group in (prepared, held):
+        assert "| all | | | 0 | 0 | 2 | 0 | 0 |" in group
+        assert "frame_sample" in group and "frame_first" not in group
+
+
+def test_first_measurement_covers_every_existing_measurement():
+    names = cells.circuits_of("full")
+    job = cells.cells(names, outputs=("packed", "default", "int64"))
+    first = [(name, batch, output) for name, step, batch, output in job if step == "measure_first"]
+    sample = [(name, batch, output) for name, step, batch, output in job if step == "measure_sample"]
+    assert first == sample and first
+
+
+def test_first_measurement_builds_the_sampler_on_the_clock(monkeypatch):
+    from types import SimpleNamespace
+    from api import Args
+    from circuits import build
+    from worker import load_tool
+
+    events = []
+
+    class Circuit:
+        def __init__(self, text):
+            assert isinstance(text, str)
+            events.append("circuit")
+
+        def compile_sampler(self, *, seed):
+            events.append(("compile", seed))
+            return self
+
+        def sample(self, shots, *, bit_packed):
+            events.append(("sample", shots, bit_packed))
+
+    monkeypatch.setitem(sys.modules, "stim", SimpleNamespace(Circuit=Circuit))
+    tool = load_tool(GRID / "tools" / "stim.py")
+    spec = Spec.from_dict(cells.CIRCUITS["quick-rot-d3"]["spec"])
+    case = tool.Runner(build(spec), spec, Args(repo=str(GRID.parents[1]), seed=5)).measure_first(64, "packed")
+    assert not events
+    for _ in range(2):
+        events.clear()
+        circuit = case.prepare()
+        assert events == ["circuit"]
+        case.run(circuit)
+        assert events == ["circuit", ("compile", 5), ("sample", 64, True)]
+
+
+def test_version_query_does_not_import_the_tool_in_the_timed_worker(tmp_path):
+    import run
+    adapter = tmp_path / "probe.py"
+    adapter.write_text("""
+import sys
+from api import Case
+NAME = "probe"
+queried = False
+
+def versions(args):
+    global queried
+    queried = True
+    return {"probe": "1"}
+
+class Runner:
+    def __init__(self, ir, spec, args):
+        assert not queried and "numpy" in sys.modules
+    def build(self, batch, output):
+        return Case(lambda: None)
+""")
+    records, hello = run.run_worker(sys.executable, adapter, _job([("build", None, None)], mode="first"), 60)
+    assert hello["versions"] == {"probe": "1"}
+    assert [r["status"] for r in records] == ["ok"]

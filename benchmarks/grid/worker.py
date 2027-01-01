@@ -1,7 +1,11 @@
 """
 Runs the cells of one tool and one circuit, in the tool's own Python environment.
 
-    python worker.py TOOL_FILE      (the job is JSON on stdin)
+    python worker.py TOOL_FILE               (the job is JSON on stdin)
+    python worker.py TOOL_FILE --versions    (just the greeting, no cells)
+
+The grid asks for versions in a separate interpreter and sends the greeting in version_event.
+A standalone job without version_event still probes in this process.
 
 It writes one JSON object per line: "hello", then "start" and "result" for each cell, then
 "done". A shot step at one shot is timed call by call instead, because a sampler that draws ahead
@@ -71,7 +75,7 @@ def output_bytes(step: str, batch: int, output, ir) -> float:
     The bytes a call hands back (decoding: the detectors it is handed), by which a cell is left
     out for every tool alike when it does not fit in the memory limit.
     """
-    width = ir.num_records if step == "measure_sample" else ir.num_detectors + ir.num_observables
+    width = ir.num_records if step in ("measure_first", "measure_sample") else ir.num_detectors + ir.num_observables
     return batch * width * {"packed": 1 / 8, "int64": 8}.get(output, 1)
 
 
@@ -188,17 +192,25 @@ def main() -> None:
         os.sched_setaffinity(0, cpus[-job["threads"]:])
     tool = load_tool(sys.argv[1])
     args = Args(repo=job["repo"], seed=job["seed"], threads=job["threads"])
-    try:
-        versions = tool.versions(args)
-    except Exception as e:
-        emit({"event": "hello", "versions": {}, "error": f"{type(e).__name__}: {e}"})
+    # The grid sends the result of a separate version probe. Direct callers
+    # using the original single-process interface still get the same greeting.
+    hello = job.get("version_event")
+    if hello is None:
+        try:
+            hello = {"event": "hello", "versions": tool.versions(args), "python": platform.python_version()}
+        except Exception as exc:
+            hello = {"event": "hello", "versions": {}, "error": f"{type(exc).__name__}: {exc}"}
+    emit(hello)
+    if sys.argv[2:] == ["--versions"]:
+        return
+    if "error" in hello:
         for step, batch, output in job["cells"]:
             emit({"event": "result", "step": step, "batch": batch, "output": output, "status": "error",
-                  "reason": f"{type(e).__name__}: {e}"[:500]})
+                  "reason": hello["error"][:500]})
         emit({"event": "done"})
         return
-    emit({"event": "hello", "versions": versions, "python": platform.python_version()})
 
+    import numpy  # noqa: F401
     from circuits import Spec, build
     spec = Spec.from_dict(job["spec"])
     ir = build(spec)

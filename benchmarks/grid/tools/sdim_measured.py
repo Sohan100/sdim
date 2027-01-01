@@ -35,6 +35,9 @@ class Runner:
             raise NotSupported("this commit of sdim cannot leave out the columns of the RESETs")
         self.options = {name: False}
 
+    def measure_first(self, batch, output):
+        return self.base.measure_first(batch, output, **self.options)
+
     def measure_sample(self, batch, output):
         packed, dtype = self.base._packed(output), self.base._dtype(output)
         program, options = self.base._program(), self.options

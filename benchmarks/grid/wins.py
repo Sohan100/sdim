@@ -268,12 +268,51 @@ HEADER = ("| circuit | step | batch | output | mode | threads | against | sdim, 
 
 
 # The steps whose output sdim writes wider than the other tools do.
-RESET_STEPS = ("measure_sample", "one_shot", "one_shot_again")
-RESET_NOTE = ("In the measure_sample and one_shot rows the outputs are not equal. sdim returns a column for every "
+RESET_STEPS = ("measure_first", "measure_sample", "one_shot", "one_shot_again")
+RESET_NOTE = ("In the measurement and one-shot rows the output widths can differ. sdim returns a column for every "
               "RESET as well as for every M, where Stim returns one for every M only (rot-d21: 19,362 columns "
-              "against 9,681 from measure_sample). QuickQudits also returns one per M, on the circuit checked "
+              "against 9,681 measurements). QuickQudits also returns one per M, on the circuit checked "
               "(fresh-rot-d5). xtim has no rows for these steps. Time and memory of these rows compare unequal "
               "outputs. `wins.py --reference sdim_measured` compares equal columns.")
+
+
+def _comparison_groups(rows):
+    """Keep warm calls, existing samplers and peak memory out of the first-call score."""
+    for mode, title in (("warm", "Warm calls"), ("first", "First calls"), ("memory", "Peak memory")):
+        selected = [row for row in rows if row["mode"] == mode]
+        if mode == "warm":
+            if selected:
+                yield title, selected
+            continue
+        existing = ("frame_sample", "measure_sample")
+        fresh = [row for row in selected if row["step"] not in existing]
+        prepared = [row for row in selected if row["step"] in existing]
+        if fresh:
+            yield title, fresh
+        if prepared:
+            yield ("First call of an existing sampler" if mode == "first" else "Peak memory of existing samplers"), prepared
+
+
+def _comparison_table(rows, reference, every_row):
+    lines = ["| against | step | mode | " + " | ".join(VERDICTS) + " |",
+             "|---|---|---|" + "---:|" * len(VERDICTS)]
+    counts: dict = {}
+    for r in rows:
+        counts.setdefault((r["tool"], r["step"], r["mode"]), Counter())[r["verdict"]] += 1
+    total = Counter()
+    for key in sorted(counts):
+        total += counts[key]
+        lines.append(f"| {' | '.join(key)} | " + " | ".join(str(counts[key][v]) for v in VERDICTS) + " |")
+    lines.append("| all | | | " + " | ".join(str(total[v]) for v in VERDICTS) + " |")
+    lost = [r for r in rows if r["verdict"] != "win"]
+    lines += ["", f"### Rows that are not won ({len(lost)} of {len(rows)})", ""]
+    if lost:
+        lines += [HEADER.replace("sdim", reference)] + [_line(r) for r in lost]
+    else:
+        lines.append("None.")
+    if every_row:
+        lines += ["", "### Every row", "", HEADER.replace("sdim", reference)] + [_line(r) for r in rows]
+    return lines
 
 
 def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:
@@ -285,24 +324,13 @@ def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:
         m = header["machine"]
         lines.append(f"- run of {header['time']} on {m['cpu']}, {m['cores']} cores"
                      + (f", with {m['simd']}" if m.get("simd") else ""))
-    lines += ["", "## Counts", "", "| against | step | mode | " + " | ".join(VERDICTS) + " |",
-              "|---|---|---|" + "---:|" * len(VERDICTS)]
-    counts: dict = {}
-    for r in rows:
-        counts.setdefault((r["tool"], r["step"], r["mode"]), Counter())[r["verdict"]] += 1
-    total = Counter()
-    for key in sorted(counts):
-        total += counts[key]
-        lines.append(f"| {' | '.join(key)} | " + " | ".join(str(counts[key][v]) for v in VERDICTS) + " |")
-    lines.append("| all | | | " + " | ".join(str(total[v]) for v in VERDICTS) + " |")
     if reference == REFERENCE and any(r["step"] in RESET_STEPS for r in rows):
         lines += ["", RESET_NOTE]
-    lost = [r for r in rows if r["verdict"] != "win"]
-    lines += ["", f"## Rows that are not won ({len(lost)} of {len(rows)})", ""]
-    if lost:
-        lines += [HEADER.replace("sdim", reference)] + [_line(r) for r in lost]
-    else:
-        lines.append("None.")
+    if any(r["step"] in ("frame_sample", "measure_sample") and r["mode"] == "first" for r in rows):
+        lines += ["", "Stim and xtim can prepare their samplers before timing. An SDIM Program can still "
+                  "build a plan on its first draw. The existing-sampler results are listed separately."]
+    for title, group in _comparison_groups(rows):
+        lines += ["", "## " + title, ""] + _comparison_table(group, reference, every_row)
     missing = not_compared(data, reference)
     if missing:
         lines += ["", f"## sdim cells without a time and without a competitor ({len(missing)})", ""]
@@ -319,8 +347,6 @@ def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:
                   for c, s, b, o, m, t, n, x in faster]
     else:
         lines += ["", "Thread scaling: not measured. It needs a run with --threads 1,N."]
-    if every_row:
-        lines += ["", "## Every row", "", HEADER.replace("sdim", reference)] + [_line(r) for r in rows]
     return "\n".join(lines) + "\n"
 
 

@@ -76,6 +76,12 @@ class Runner:
         packed = output == "packed"
         return Case(lambda: sampler.sample(batch, separate_observables=True, bit_packed=packed))
 
+    def measure_first(self, batch, output):
+        import stim
+        text, seed, packed = self._text(), self.args.seed, output == "packed"
+        return Case(lambda circuit: circuit.compile_sampler(seed=seed).sample(batch, bit_packed=packed),
+                    lambda: stim.Circuit(text))
+
     def measure_sample(self, batch, output):
         sampler = self._circuit().compile_sampler(seed=self.args.seed)
         packed = output == "packed"
@@ -100,7 +106,7 @@ class Runner:
 
     def _noiseless(self):
         import stim
-        from adapters.sdim_adapter import _without_fresh_resets
+        from adapters.sdim_circuit import _without_fresh_resets
         from circuits import build, to_stim_text
         return stim.Circuit(to_stim_text(_without_fresh_resets(build(self.spec.replace(noise="none")))))
 

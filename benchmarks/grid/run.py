@@ -9,7 +9,7 @@ Each tool runs in its own Python, given by its environment variable or by --pyth
 tool without one gets "unavailable" records. For every circuit and every run order one process
 per tool runs that tool's cells (mode "warm"), in the order sdim first, then the others, and in
 the second order the reverse. Mode "first" starts a new process for every call, so each time is
-the first one of its process.
+the first one of its process. A separate process reads the versions before timing each tool.
 """
 
 from __future__ import annotations
@@ -94,7 +94,26 @@ def drop_page_cache(control: str = "/proc/sys/vm/drop_caches") -> str:
     return "dropped"
 
 
-def run_worker(python: str, tool_path: Path, job: dict, timeout: float):
+def version_probe(python: str, tool_path: Path, job: dict, timeout: float, env: dict) -> dict:
+    """Get metadata in the tool environment before starting any timed workers."""
+    request = {key: job[key] for key in ("repo", "threads", "seed")}
+    try:
+        probe = subprocess.run([python, str(HERE / "worker.py"), str(tool_path), "--versions"],
+                               input=json.dumps(request), text=True, env=env, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"event": "hello", "versions": {}, "error": f"version query exceeded {timeout:g} s"}
+    if probe.returncode:
+        return {"event": "hello", "versions": {}, "error": f"version query exited {probe.returncode}"}
+    result = json.loads(probe.stdout)
+    if not isinstance(result, dict) or result.get("event") != "hello" or not isinstance(result.get("versions"), dict):
+        raise ValueError("unexpected version response")
+    detail = result.get("error") if "error" in result else result.get("python")
+    if not isinstance(detail, str) or not detail.strip():
+        raise ValueError("unexpected version response")
+    return result
+
+
+def run_worker(python: str, tool_path: Path, job: dict, timeout: float, *, metadata=None):
     """
     The records of one worker, one per cell of the job, and its hello. A cell that runs past
     `timeout` seconds gets "over the limit", with the last time it gave, a process that dies gets "crashed", and the cells after
@@ -104,6 +123,12 @@ def run_worker(python: str, tool_path: Path, job: dict, timeout: float):
     for name in THREAD_ENV:
         env[name] = str(job["threads"])
     env.pop("PYTHONPATH", None)
+    if metadata is None:
+        metadata = {}
+    key = python, tool_path, job["repo"], job["threads"], job["seed"]
+    if key not in metadata:
+        metadata[key] = version_probe(python, tool_path, job, timeout, env)
+    job = {**job, "version_event": metadata[key]}
     todo = [tuple(c) for c in job["cells"]]
     hello, records = None, []
     while todo:
@@ -191,6 +216,7 @@ def main(argv=None) -> None:
     given = dict(item.split("=", 1) for item in args.python)
     repo = str(Path(args.sdim_repo).resolve())
     hellos: dict = {}
+    metadata: dict = {}
 
     out = open(args.out, "a")
 
@@ -208,7 +234,8 @@ def main(argv=None) -> None:
             if python_of(module, given):
                 run_worker(python_of(module, given), path,
                            {"spec": CIRCUITS[names[0]]["spec"], "mode": "warm", "repeats": 1, "seed": args.seed,
-                            "threads": 1, "max_gb": args.max_gb, "repo": repo, "cells": []}, args.timeout)
+                            "threads": 1, "max_gb": args.max_gb, "repo": repo, "cells": []}, args.timeout,
+                           metadata=metadata)
     write(header)
 
     def store(tool, circuit, order, threads, records, hello):
@@ -245,7 +272,7 @@ def main(argv=None) -> None:
                     for name in run_order(available, order):
                         path, module = found[name]
                         records, hello = run_worker(python_of(module, given), path, {**job, "cells": mine[name]},
-                                                    args.timeout)
+                                                    args.timeout, metadata=metadata)
                         store(name, circuit, order, threads, records, hello)
                     continue
                 for cell in todo:
@@ -257,7 +284,8 @@ def main(argv=None) -> None:
                                 continue
                             path, module = found[name]
                             records, hello = run_worker(python_of(module, given), path,
-                                                        {**job, "cells": [cell]}, args.timeout)
+                                                        {**job, "cells": [cell]}, args.timeout,
+                                                        metadata=metadata)
                             last[name] = records[0]
                             for field, found_so_far in values[name].items():
                                 found_so_far += records[0].get(field, [])

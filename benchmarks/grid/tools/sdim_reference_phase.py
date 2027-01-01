@@ -34,6 +34,9 @@ class Runner(method.Runner):
         program = self.base._program()
         return Case(lambda: program.sample_detectors(batch, dtype=dtype, bit_packed=packed, reference="phase_space"))
 
+    def measure_first(self, batch, output):
+        return self.base.measure_first(batch, output, reference="phase_space")
+
     def measure_sample(self, batch, output):
         method.OPTIONS.clear()
         method.OPTIONS["reference"] = "phase_space"
