@@ -21,7 +21,7 @@ from typing import NamedTuple
 import numpy as np
 
 from sdim._arrays import same_array
-from shepherd.decoder import _reduce_uint64, checked_sparse_rows
+from shepherd.decoder import _aligned_contiguous, _reduce_uint64, checked_sparse_rows
 from shepherd.decoders import _clock, _threads, union_find
 from shepherd.decoders._certify import _INF, integer_weights
 from shepherd.decoders._jit import sdim_native
@@ -593,7 +593,7 @@ class _Folded:
         detections = _reduce_uint64(detections, self.dimension)
         if detections.dtype.kind not in "biu" or not detections.dtype.isnative:
             detections = detections.astype(np.int64)
-        return sdim_native().fired_detectors(np.ascontiguousarray(detections), self.dimension)
+        return sdim_native().fired_detectors(_aligned_contiguous(detections), self.dimension)
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """`decode_shots` of the whole model's decoder, as the class says."""

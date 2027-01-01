@@ -182,16 +182,18 @@ def test_first_match_from_a_circuit(q, monkeypatch, tmp_path):
         patch.setattr(made, "_lines", False)
         separate = pickle.loads(pickle.dumps(made))
     monkeypatch.setattr(_folded, "_LIFT_VALUES", 4 * flat.num_detectors)
-    mapped = np.memmap(tmp_path / "rows", mode="w+", dtype=rows.dtype, shape=rows.shape)
+    mapped = np.memmap(tmp_path / "rows", mode="w+", dtype=rows.dtype, offset=1, shape=rows.shape)
     mapped[:] = rows
-    fired = made._fired
+    assert mapped.flags.c_contiguous and not mapped.flags.aligned
+    fired = sdim_native().fired_detectors
 
-    def bounded(batch):
+    def bounded(batch, dimension):
+        assert batch.flags.aligned and batch.flags.c_contiguous
         assert batch.size <= _folded._LIFT_VALUES
-        return fired(batch)
+        return fired(batch, dimension)
 
     with monkeypatch.context() as patch:
-        patch.setattr(made, "_fired", bounded)
+        patch.setattr(sdim_native(), "fired_detectors", bounded)
         np.testing.assert_array_equal(made.decode_shots(mapped), want)
     for short in (made, reloaded, separate, decoder_for_folded(decoder, _folded_model(circuit))):
         np.testing.assert_array_equal(short.decode_shots(rows[:1]), want[:1])
