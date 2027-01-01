@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 04:57 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 05:16 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -16,7 +16,7 @@ Effort, model and review. The owner's rules of Dec 30, the same for the planner,
 - Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged.
 - Archive sessions that are done or out of date, after their work is on a branch.
 
-154 planned tasks, 82 finished, 35 built with a check, review or merge open, 19 in work, 15 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 637af054, since 22:16 UTC on Dec 31. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
+154 planned tasks, 82 finished, 35 built with a check, review or merge open, 20 in work, 14 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 637af054, since 22:16 UTC on Dec 31. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
 
 ## Who does what now
 
@@ -37,9 +37,9 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Piece two of the large branch, extended error models on the CPU, done | `extended-model-upgrades` |
 | Planner | Studies of repeated rounds, READY on e369a843, in the merge that runs | `decoders-keep-loops` |
 | Planner | Loss 11, first measurements with one column for each measurement, and of small circuits in a running process, after the merge | `measurement-columns-first-shot` |
-| Codex | `skip-unread-parts`, then `label-times-charge`, `grid-first-measurements` and `read-wide-circuit-rounds` | part 0 |
-| Codex | Repeated rounds with matching at q > 2, part 5b, in work since 04:30 UTC, then the first decode there | `qudit-matching-in-loops` |
-| Codex | Finding equal rows in wide batches, `_decode_batch_counted` in shepherd. At d = 5 with 2,048 rounds and q = 2147483647 the sort takes 5.8 of the 6.4 s to the first 1,000 shots | new branch `equal-rows-in-wide-batches` |
+| Codex | `skip-unread-parts` and `label-times-charge`, READY. Later `grid-first-measurements` and `read-wide-circuit-rounds` | part 0 |
+| Codex | Repeated rounds with matching at q > 2, part 5b, pushed, long runs and suites still going, then the first decode there | `qudit-matching-in-loops` c8387d41 |
+| Codex | Finding equal rows in wide batches, `_decode_batch_counted` in shepherd. At d = 5 with 2,048 rounds and q = 2147483647 the sort takes 5.8 of the 6.4 s to the first 1,000 shots | `equal-rows-in-wide-batches`, in work |
 | Codex | The GPU files, piece three of the large branch, READY | `gpu-sampling-upgrades` 8657cb24 |
 
 Every line above is taken now but the ones marked free.
@@ -52,8 +52,9 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 |---|---|---|
 | `restore-gc-after-read` 6460f48d | Garbage collector can stay off after Ctrl+C | archive only, `collector-after-interrupts` does it for all 45 places |
 | `one-gpu-event-key` 73037a5e | GPU draws without a seed used two different keys | needed, READY, in the merge that runs |
-| `skip-unread-parts` 8ba35cba | Decoders leave out detectors no observable can see | structural, on 637af054 now, no conflict with the open branches. All 80 cells within the limits, matching at d = 11 with set-up and the first 1,001 shots 2.31 ms before and .82 now at q = 6. Review runs |
-| `label-times-charge` 01a15296 | Shortcut in union-find, after the one above | speed, review runs |
+| `skip-unread-parts` 8ba35cba | Decoders leave out detectors no observable can see | structural, on 637af054 now, no conflict with the open branches. All 80 cells within the limits, matching at d = 11 with set-up and the first 1,001 shots 2.31 ms before and .82 now at q = 6. READY on 8ba35cba, goes into the next merge |
+| `label-times-charge` 01a15296 | Shortcut in union-find, after the one above | speed, READY on 01a15296, goes into the next merge |
+| `qudit-matching-in-loops` c8387d41 | Studies of repeated rounds with matching keep the loop at q > 2 | structural, over `decoders-keep-loops` and the two above. Repetition code d = 9 with 2,048 rounds, p = .00001, first 1,000 shots 1,141 ms before and 111 now at q = 3, 1,180 and 117 at q = 2147483647. Same predictions on 1.56 million shots. Long runs, suites and review still to come |
 | `read-wide-circuit-rounds` 63de9dc2 | First shot of long circuits at d = 21 | speed, an experiment on the old large branch, has to be cut out of it |
 | `grid-first-measurements` 1d031c92 | Fair timing step for first measurements | final table, only files of the benchmarks. Found loss 11 |
 
