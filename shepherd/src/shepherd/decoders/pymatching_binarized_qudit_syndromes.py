@@ -544,6 +544,33 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self.edge_line = line
         self.__dict__.pop("_lines_model", None)
 
+    def _matching_draws(self, detections: np.ndarray) -> tuple[np.ndarray, np.ndarray | None] | None:
+        """Rows to match and an optional map back to shot order. None leaves batching to the worker."""
+        shots, width = detections.shape
+        if (not 256 <= shots <= _MORE_SHOTS or width < 256 or detections.size > _MORE_ENTRIES
+                or detections.dtype.kind not in "iu" or not detections.flags.c_contiguous or _sdim_native() is None):
+            return None
+        # Sample across the batch so a varied prefix cannot hide a long run of repetitions.
+        # Use full rows as opaque bytes. Only equality is needed, even for wide residues.
+        row_bytes = width * detections.itemsize
+        keys = detections.view(np.dtype((np.void, row_bytes))).reshape(-1)
+        if len(set(keys[::shots // 32][:32].tolist())) >= 16:
+            return detections, None
+
+        # On repeated rows, sorting can cost more than matching. The dictionary checks the
+        # complete bytes of each key and keeps first-occurrence order. Bound the temporary
+        # list of strings even for wide rows. The result has the original dtype and width.
+        seen = {}
+        inverse = np.empty(shots, dtype=np.intp)
+        block = max(1, (1 << 20) // row_bytes)
+        for start in range(0, shots, block):
+            chunk = keys[start:start + block].tolist()
+            inverse[start:start + block] = [seen.setdefault(key, len(seen)) for key in chunk]
+        if len(seen) == shots:
+            return detections, None
+        rows = np.frombuffer(bytearray().join(seen), dtype=detections.dtype).reshape(-1, width)
+        return rows, inverse
+
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
         Matches and lifts every shot, up to `matching_passes` times (see the module docstring).
@@ -653,7 +680,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
                       else local())
             most = ()
             if tables is not None and tables.weights <= 2 and (_is_loaded() or not self._is_small()):
-                most = (int(_DENSEST_TIED * self._num_nodes),)
+                limit = int(_DENSEST_TIED * self._num_nodes)
+                # In a narrow strip with uniform weights the exact local solver often finishes every shot.
+                # Even a single row sent away can cost the construction of the entire graph. Keep the old
+                # limit on deep graphs and bound the extra work on long strips. Ties still go to PyMatching.
+                if tables.weights == 1 and tables.depth <= 8:
+                    limit = max(limit, min(64, int(_DENSEST_FIRST * self._num_nodes)))
+                most = (limit,)
             self._packed = _few_rows(self, tables, *most), tables is not None
         packed, local = self._packed
         if packed is None:

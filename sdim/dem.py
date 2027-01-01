@@ -8078,9 +8078,11 @@ def _folds(store, d: int) -> bool:
         return False
     for p in store.params:
         if type(p) is dict:
-            # Reading a row can expose a dict without changing the version. Editing that
-            # dict changes the written-out rows but can leave the loop body unchanged.
-            return False
+            # A dict handed out by a read can change one written-out row but leave the loop body unchanged.
+            # For intact loops with only scalar parameters _fresh_loop_core reads the current values instead.
+            if short is not None or not store.folded or not keys.issubset(("noise_channel", "prob", "expr")):
+                return False
+            p = p.get("expr")
         for value in p if type(p) is tuple else (p,):
             if type(value) is str:
                 if ("*" in value or "(" in value or value[-1:] != "]") and _odd_text(value, d):
@@ -8177,6 +8179,39 @@ def _kept_model(circuit: Circuit, store, merge: bool, unread) -> DetectorErrorMo
     return _model_of_lines(*lines)
 
 
+def _fresh_loop_core(circuit, store, n, d):
+    """Read intact rounds with shared scalar dictionaries. Neither the core nor the lines can be reused on a later call."""
+    before = store.version, len(store.rows)
+    if store.short is not None or not store.folded or store.open_loops or store.pending:
+        return None
+    snapshot = store.folded_store()
+    params = list(snapshot.params)
+    copies = {}
+    for i, p in enumerate(params):
+        if type(p) is not dict:
+            continue
+        # The same dictionary can appear in more than one row. Use one value throughout the walk.
+        key = id(p)
+        if key not in copies:
+            saved = p.copy()
+            for name, value in saved.items():
+                if type(name) is not str or name not in ("noise_channel", "prob", "expr"):
+                    return None
+                if type(value) is not int and type(value) is not float and type(value) is not str:
+                    return None
+            copies[key] = p, saved
+        params[i] = copies[key][1]
+    snapshot.params = params
+    made = _core_of_store(snapshot, n, d)
+    if (made is None or made[1] or store.short is not None or not store.folded or store.open_loops or store.pending
+            or before != (store.version, len(store.rows)) or _program_module._open_store(circuit) is not store):
+        return None
+    for original, saved in copies.values():
+        if len(original) != len(saved) or any(original.get(k) is not v for k, v in saved.items()):
+            return None
+    return made
+
+
 def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel | None:
     """Walk alike rounds once and keep them for the first reader of the lines, or leave the circuit to _compile."""
     n, d = circuit.num_qudits, circuit.dimension
@@ -8190,6 +8225,12 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
         core, objects, known = unread[1]
         if core.num_qudits != n or core.dimension != d:
             return None
+    elif type(store := _operations_of(circuit)) is _OperationStore and any(type(p) is dict for p in store.params):
+        # A change to a dictionary need not change the store version that held_core saw.
+        made = _fresh_loop_core(circuit, store, n, d)
+        if made is None:
+            return None
+        core, objects, known = *made, {}
     else:
         held = _held_core(circuit)
         if held is None:
