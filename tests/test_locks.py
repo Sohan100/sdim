@@ -1662,3 +1662,220 @@ def test_a_fork_and_a_load_wait_for_each_other_and_not_forever(monkeypatch):
     assert not sdim._locks.LOADING
     sdim._locks.load_first(before_a_fork)       # a fork doesn't wait for its own load
     assert not sdim._locks.LOADING and not sdim._locks.FORKING
+
+
+_PLAIN_THEN_LOOPS = r"""
+import random
+import sys
+import threading
+
+import numpy as np
+
+from sdim import Circuit, Program, _locks
+from sdim.circuit import operations_of
+
+q, shots, packed, decline = map(int, sys.argv[1:])
+c = Circuit(2, q)
+c.add_gate("N1", 0, prob=.01, noise_channel="d")
+c.add_gate("M", 0)
+c.add_gate("DETECTOR", expr="rec[-1]")
+p = Program(c)
+seen, workers = [], []
+
+class Look:
+    def find_spec(self, name, path=None, target=None):
+        if name in ("sdim._circuit_core", "sdim._tasks", "sdim._workers"):
+            assert not p._lock._is_owned()
+            assert threading.get_ident() in _locks.LOADING
+            frame = sys._getframe()
+            while frame:
+                assert frame.f_code.co_name not in ("under_lock", "alone_under_lock", "held")
+                frame = frame.f_back
+            (seen if name == "sdim._circuit_core" else workers).append(name)
+
+def run(program, **kwargs):
+    random.seed(831)
+    np.random.seed(82)
+    result = program.sample_detectors(shots, dtype="auto", bit_packed=bool(packed), **kwargs)
+    return result, (random.random(), np.random.bytes(31))
+
+sys.meta_path.insert(0, Look())
+if q == 3 and shots == 5000 and not decline:
+    random.seed(831)
+    np.random.seed(82)
+    before = random.getstate()
+    numbers = np.random.get_state()
+    try:
+        p.sample_detectors(shots, dtype="auto", bit_packed=True)
+    except ValueError as exc:
+        assert "bit_packed=True needs qubits (dimension 2)" in str(exc)
+    else:
+        raise AssertionError("only binary detectors can be packed")
+    assert random.getstate() == before
+    np.testing.assert_equal(np.random.get_state(), numbers)
+    assert not seen and p._pending_reference is None
+if shots == 8192:
+    from sdim import _frame_forward, _lazy_jit
+    _frame_forward._THREAD_NS = 1
+    _lazy_jit.thread_count = lambda: 2
+    splits = []
+    def watch(frame, event, arg):
+        if event == "call" and frame.f_code.co_name == "_run_tasks" and frame.f_globals.get("__name__") == "sdim._tasks":
+            splits.append((frame.f_locals["n_tasks"], frame.f_locals["n_threads"]))
+    sys.setprofile(watch)
+if decline:
+    original = Program._forward_sampler
+    refused = []
+    def decline_once(program, *args, **kwargs):
+        if not refused:
+            assert not seen
+            refused.append(True)
+            return None
+        return original(program, *args, **kwargs)
+    Program._forward_sampler = decline_once
+
+arrays, after = run(p)
+if decline:
+    assert refused and seen == ["sdim._circuit_core"]
+elif q == 2 and shots == 1 and not hasattr(np.random, "get_bit_generator"):
+    # NumPy before 1.24 needs the general sampler for the first short call.
+    assert seen == ["sdim._circuit_core"]
+else:
+    assert "sdim._circuit_core" not in sys.modules and not seen
+assert p._pending_reference is not None
+if shots == 8192:
+    sys.setprofile(None)
+    assert "sdim._tasks" in workers and "sdim._workers" in workers
+    assert splits and all(tasks >= threads == 2 for tasks, threads in splits)
+if q in (4, 6, 2147483646):
+    assert p.measurement_results[0] and p.stabilizer_tableau.dimension == q
+    assert not seen
+if packed or q in (4, 6, 2147483646):
+    other = c * 8
+    assert operations_of(other).folded
+else:
+    from sdim.stim_io import from_stim
+    other = from_stim("H 0\nM 0\nDETECTOR rec[-1]\n" * 100, dimension=q)
+    assert operations_of(other).unread is not None
+assert Program(other).sample_detectors(shots)[0].shape[0] == shots
+assert seen == ["sdim._circuit_core"]
+other_program = Program(c)
+reference, later = run(other_program, chunk_size=1024)
+if q in (4, 6, 2147483646):
+    assert p.measurement_results == other_program.measurement_results
+    for name in ("phase_vector", "x_block", "z_block"):
+        np.testing.assert_array_equal(getattr(p.stabilizer_tableau, name), getattr(other_program.stabilizer_tableau, name))
+assert after == later
+for expected, actual in zip(reference, arrays):
+    assert expected.dtype == actual.dtype
+    np.testing.assert_array_equal(expected, actual)
+"""
+
+
+@pytest.mark.skipif(sdim._backend._native() is None, reason="requires native detector sampling")
+@pytest.mark.parametrize("q,shots,packed,decline", [
+    (2, 1, 1, 0), (2, 1024, 1, 0), (3, 5000, 0, 0), (3, 5000, 0, 1), (257, 1024, 0, 0),
+    (3, 8192, 0, 0), (6, 1, 0, 0), (4, 1024, 0, 0), (6, 4096, 0, 0),
+    (65537, 4096, 0, 0), (2147483646, 1024, 0, 0), (2147483647, 1000, 0, 0),
+])
+def test_plain_detectors_before_a_loop_or_text(q, shots, packed, decline):
+    subprocess.run([sys.executable, "-P", "-c", _PLAIN_THEN_LOOPS, str(q), str(shots), str(packed), str(decline)],
+                   check=True, timeout=120)
+
+
+@pytest.mark.skipif(sdim._backend._native() is None, reason="requires native detector sampling")
+@pytest.mark.parametrize("limit", [7, 8])
+def test_bulk_gate_can_exceed_the_plain_detector_limit(limit):
+    code = """
+import random
+import sys
+import numpy as np
+from sdim import Circuit, Program, _circuit_object
+c = Circuit(6, 3)
+c.add_gates("H", list(range(6)))
+c.add_gate("M", 0)
+c.add_gate("DETECTOR", expr="rec[-1]")
+limit = _circuit_object._MOST_WRITTEN = int(sys.argv[1])
+
+def sample(**kwargs):
+    np.random.seed(720)
+    random.seed(17)
+    arrays = Program(c).sample_detectors(1000, **kwargs)
+    return arrays, (np.random.bytes(16), random.random())
+
+assert "sdim._circuit_core" not in sys.modules
+out, after = sample()
+assert out[0].shape == (1000, 1)
+assert ("sdim._circuit_core" in sys.modules) == (limit < 8)
+reference, later = sample(chunk_size=1024)
+assert after == later
+for actual, expected in zip(out, reference, strict=True):
+    np.testing.assert_array_equal(actual, expected)
+"""
+    subprocess.run([sys.executable, "-P", "-c", code, str(limit)], check=True, timeout=120)
+
+
+
+
+_PLAIN_LIMITS = r"""
+import random
+import sys
+
+import numpy as np
+from sdim import Circuit, Program, _frame_forward
+
+q = int(sys.argv[1])
+packed = q == 2
+native = _frame_forward._small_calls()
+seen = []
+
+class Calls:
+    def __getattr__(self, name):
+        return getattr(native, name)
+
+    def again(self, plan, shots, *args):
+        seen.append(shots)
+        return native.again(plan, shots, *args)
+
+if native is not None:  # NumPy before 1.24 has no global bit generator accessor
+    calls = Calls()
+    _frame_forward._small_calls = lambda: calls
+
+def draw(circuit, shots, chunk=None):
+    random.seed(7329)
+    np.random.seed(947)
+    p = Program(circuit)
+    rows = [p.sample_detectors(shots, dtype="auto", bit_packed=packed, chunk_size=chunk) for _ in range(2)]
+    return rows, (random.random(), np.random.bytes(31))
+
+# One logical observable has its own partial byte when packed.
+limit = 2040 if packed else 256 // np.min_scalar_type(q - 1).itemsize - 1
+checks = []
+for n, shots in [(limit, 4096), (limit + 1, 4096), (9, 512), (9, 513), (9, 4097)]:
+    c = Circuit(1, q)
+    c.add_gate("N1", 0, prob=.03, noise_channel="f")
+    c.add_gate("M", 0)
+    for _ in range(n):
+        c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    seen.clear()
+    rows, after = draw(c, shots)
+    if native is not None and shots > 512:
+        assert seen == ([shots, shots] if n <= limit and shots <= 4096 else []), (q, n, shots, seen)
+    checks.append((c, shots, rows, after))
+
+for c, shots, rows, after in checks:
+    reference, later = draw(c, shots, 1024)
+    assert after == later
+    for actual, expected in zip(rows, reference, strict=True):
+        for a, b in zip(actual, expected, strict=True):
+            assert a.dtype == b.dtype
+            np.testing.assert_array_equal(a, b)
+"""
+
+
+@pytest.mark.skipif(sdim._backend._native() is None, reason="requires native detector sampling")
+@pytest.mark.parametrize("q", [2, 3, 127, 257, 65537, 2147483646, 2147483647])
+def test_plain_detector_limits(q):
+    """First and cached draws agree with the general sampler across the shot and output limits."""
+    subprocess.run([sys.executable, "-P", "-c", _PLAIN_LIMITS, str(q)], check=True, timeout=120)

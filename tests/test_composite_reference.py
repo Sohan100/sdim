@@ -304,7 +304,7 @@ def test_the_event_sampler_has_the_reference_of_the_tableau(q, native, monkeypat
         pytest.skip("needs the extension")
     monkeypatch.setattr(_streams, "EVENTS", True)
     if not native:
-        monkeypatch.setattr("sdim._circuit_core.composite_reference", lambda circuit: None)
+        monkeypatch.setattr("sdim._circuit_object.fixed_reference", lambda core, q: None)
     rng = random.Random(q)
     for k in range(8):
         c = random_circuit(q, 1 + k % 5, 30, rng, detectors=True)

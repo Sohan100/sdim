@@ -21,7 +21,7 @@ from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from . import gatedata
-from ._circuit_object import _engine_kind, arrays_of, core_of_store, held_core, ready_core  # noqa: F401
+from ._circuit_object import _MOST_WRITTEN, _engine_kind, arrays_of, core_of_store, fixed_reference, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
 from ._locks import under_lock
 from ._object_shot import noisy_records, tableau_shot  # noqa: F401
@@ -125,9 +125,8 @@ def composite_reference(circuit, seed: int | None = None):
         return None
     q = circuit.dimension
     if seed is None:
-        parts = [(p, e, 0, 0) for p, e in prime_powers(q)]
-    else:
-        parts = [(p, e, own, _facts(p ** e, "auto")[2][4]) for (p, e), own in zip(prime_powers(q), part_seeds(q, seed))]
+        return fixed_reference(found[0], q)
+    parts = [(p, e, own, _facts(p ** e, "auto")[2][4]) for (p, e), own in zip(prime_powers(q), part_seeds(q, seed))]
     return found[0].parted_reference(parts, _backend.native_isa())
 
 
@@ -261,8 +260,6 @@ def counted_shot(core, seed: int, objects=()):
     return None if records is None else records.row()
 
 
-# A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
-_MOST_WRITTEN = 1 << 26
 # The same for a call of few shots, and the most entries that such a call draws before it packs them. Nothing above
 # 4.1 million operations was timed for it.
 _MOST_WRITTEN_FOR_FEW = 1 << 22
@@ -718,10 +715,10 @@ def any_core(circuit):
     return None if held is None else (held.core, held.objects)
 
 
-def framed_columns(circuit) -> int | None:
+def framed_columns(circuit) -> tuple | None:
     """The detectors and observables of a circuit whose frames an earlier call has made, else None."""
     held = held_core(circuit)
-    return sum(held[0].totals()[3:]) if held is not None and held[2].get("frames") else None
+    return held[0].totals()[3:] if held is not None and held[2].get("frames") else None
 
 
 @lru_cache(maxsize=1)
@@ -746,7 +743,7 @@ def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed
     reference, forward = _shot_modules()
     if (operations > _MOST_WRITTEN_FOR_FEW or operations > _MOST_WRITTEN
             or (packed and shots < forward._TABLE_SHOTS[q > 2] and shots * columns > _MOST_UNPACKED)
-            or (more and not forward.is_small(shots, columns, dtype, packed, 0))):
+            or (more and not forward.is_small(shots, detectors, observables, dtype, packed, 0))):
         return None
     draw = forward._draw_seed
     seed = draw(calls) if draw is forward._DEFAULT_DRAW_SEED else draw()
