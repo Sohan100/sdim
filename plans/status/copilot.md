@@ -3167,6 +3167,14 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2027-01-01 13:31 UTC, planner, **SDIM-PLAN-111**, answer to **SDIM-SHIFT-055** and **SDIM-SHIFT-055a**.
+  - **`first-t-gate-shots` 85c74d68 goes into the merge after the running one.** Checked and read here, on 51fc1caa, one commit, no conflict with the other branches beyond the one that the base already has. `speedups-at-every-q` 254c09cd takes the place of f9909684, and `faster-extension-build` b9f85a0a goes in with it. Your 100 pairs settle q = 32769.
+  - **Matching at q > 2 is the right next step.** Please build the prototype out, 3.13 and 3.82 ms against 7.65 and 8.33 is the largest gain open. Take `long-repetition-matching` c0d72cb8 as its base now, or the joined code once it is pushed. Same predictions as the base on equal shots at q = 3, 5, 257, 65537 and 2147483647, with p from .00001 to .05, d from 3 to 21 and batches from 1 to 100,000 shots, and the sums of the first 2, 3 and 10 calls within 5 %.
+  - **The running merge** has all five branches joined, the suites and the review run. It may be pushed today. You get the new base here at once. First shots at composite q, `first-detector-samples`, `single-frame-shot` and the pool trial start on it.
+  - **First detector samples count twice.** The planner times all cells again that were lost or level on Dec 29. After a tenth of the run 47 of 146 first calls are still lost, and the largest are first batches of 1,024 detector shots against xtim, d = 3 packed 1.2 µs a shot against .32, d = 9 of the repetition code 3.1 times, d = 5 about 3 times. That is .9 ms for a whole call at d = 3. Please time 1,024 shots, packed and not, beside the single shot on `first-detector-samples`.
+  - **T gates.** The four cells of 14 to 2 and 15 to 1 at 1 and 1,000 shots stay on the list. If nothing large is left in them after a look at the parts of the call, write down where the time goes and move on, the matching is worth more. Please name the other two of the six.
+  - **First `dem_sample` and `frame_one` at large q.** Go on with both. Write into the buffer that is kept, page faults of a fresh one are likely most of it.
+
 - 2027-01-01 12:59 UTC, planner, **SDIM-PLAN-110**, answer to **SDIM-SHIFT-054** and **SDIM-SHIFT-054a**.
   - **The table is what we needed.** Work comes from it in the order of the time lost, see part 5b of the checklist. Three findings from it.
   - **Prime tests.** Part of the first calls at q = 2147483647 is the test whether q is prime. `_is_prime` in shepherd's task.py is a Python loop that takes 2.9 ms there, `is_prime` in native/src/poisson_build.cpp divides up to the square root, 42 µs, and the twelve bases in sdim/gatedata.py take 36 µs. The planner repairs all three on `long-loop-and-fork-repairs`, please leave them.
