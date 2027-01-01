@@ -517,6 +517,17 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self.edge_line = line
         self.__dict__.pop("_lines_model", None)
 
+    def _prefer_all_draws(self, detections: np.ndarray) -> bool:
+        """Whether decoding a batch as drawn is cheaper than sorting all its syndromes first."""
+        shots, width = detections.shape
+        if (not 256 <= shots <= _MORE_SHOTS or width < 256 or detections.size > _MORE_ENTRIES
+                or not detections.flags.c_contiguous or _sdim_native() is None):
+            return False
+        # Most rows of a memory experiment with many rounds can be different even at low noise. Compare
+        # only a few. Here only equality matters, so wide values need no conversion to sorting order.
+        sample = detections[:32].view(np.dtype((np.void, width * detections.itemsize)))
+        return len(np.unique(sample)) >= 16
+
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
         Matches and lifts every shot, up to `matching_passes` times (see the module docstring).
@@ -619,7 +630,13 @@ class CompiledMatchingDecoder(CompiledDecoder):
             tables = self._few_local()
             most = ()
             if tables is not None and tables.weights <= 2 and (_is_loaded() or not self._is_small()):
-                most = (int(_DENSEST_TIED * self._num_nodes),)
+                limit = int(_DENSEST_TIED * self._num_nodes)
+                # In a narrow strip with uniform weights the exact local solver often finishes every shot.
+                # Even a single row sent away can cost the construction of the entire graph. Keep the old
+                # limit on deep graphs and bound the extra work on long strips. Ties still go to PyMatching.
+                if tables.weights == 1 and tables.depth <= 8:
+                    limit = max(limit, min(64, int(_DENSEST_FIRST * self._num_nodes)))
+                most = (limit,)
             self._packed = _few_rows(self, tables, *most), tables is not None
         packed, local = self._packed
         if packed is None:

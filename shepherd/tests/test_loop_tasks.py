@@ -266,6 +266,72 @@ def test_shots_split_over_calls_and_threads(always):
 # -- the batches --------------------------------------------------------------------------------------------------------
 
 
+@native
+@pytest.mark.parametrize("q", (2, 3, 65537, 2**31 - 1))
+def test_written_model_from_intact_rounds(q):
+    """The ordinary task model can be made without writing out the circuit first."""
+    from sdim.circuit import _open_store
+
+    from shepherd.benchmarking.ler import z_memory_circuit
+    from shepherd.codes.css import repetition_code
+
+    def build():
+        return z_memory_circuit(repetition_code(9, q), rounds=100, p=0.005)
+
+    task = Task(build(), "pymatching")
+    store = _open_store(task.circuit)
+    want = Task(build(), "pymatching")
+    assert task.strong_id() == id_before(want)
+    assert type(task._model()) is DetectorErrorModel and task.dem() is task._model()
+    assert store.folded and store.short is None
+    assert str(task.dem()) == str(want.dem())
+
+
+@native
+@pytest.mark.parametrize("q", (2, 3, 65537, 2**31 - 1))
+def test_worker_decodes_wide_draws_in_order_or_once_per_syndrome(monkeypatch, q):
+    """Compare every answer on the same rows, with a few duplicate shots and again with only two distinct shots."""
+    from dataclasses import replace
+
+    from shepherd import worker
+    from shepherd.benchmarking.ler import z_memory_circuit
+    from shepherd.codes.css import repetition_code
+
+    task = Task(z_memory_circuit(repetition_code(9, q), rounds=100, p=0.005), "pymatching")
+    sample = task.dem().compile_sampler(seed=6872, dtype="auto")
+    rows, obs, dropped = sample.sample(512, postselect=())
+    assert not dropped
+    rows[-12:] = rows[:12]
+    compiled = _get_compiled("it", state_of(task))
+    decoder = compiled.decoder
+    expected = worker.decode_batch(decoder, rows, obs.shape[1])
+    seen = []
+
+    class Draw:
+        def sample(self, shots, postselect):
+            assert shots == len(rows)
+            return rows, obs, 0
+
+    def check(syndromes):
+        answers = decode(syndromes)
+        seen.append((syndromes, answers))
+        return answers
+
+    decode = decoder.decode_shots
+    monkeypatch.setattr(decoder, "decode_shots", check)
+    compiled = replace(compiled, sampler=Draw())
+    counts = worker._counted_apart(compiled, len(rows))
+    assert len(seen) == 1 and seen[0][0] is rows
+    assert np.array_equal(seen[0][1], expected)
+    assert counts.errors == worker._wrong(expected, obs, q).sum() and counts.sparse_path_shots == 0
+
+    rows[2:] = rows[:2].repeat(255, axis=0)
+    assert not decoder._prefer_all_draws(rows)
+    counts = worker._counted_apart(compiled, len(rows))
+    assert len(seen) == 2 and len(seen[-1][0]) == 2
+    assert counts.errors == worker._wrong(decode(rows), obs, q).sum()
+
+
 def state_of(task: Task, **decoders) -> WorkerState:
     return WorkerState({"it": _worker_task("it", task, decoders)}, decoders)
 

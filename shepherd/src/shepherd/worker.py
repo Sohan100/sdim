@@ -613,7 +613,15 @@ def _counted_apart(compiled: _Compiled, shots: int) -> AnonTaskStats:
     else:
         detections, observables, discards = compiled.sampler.sample(
             shots, postselect=compiled.postselection)
-        predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
-                                                               observables.shape[1], compiled.corrector)
+        # Only a decoder that opts in itself can skip sorting its sampled rows. A subclass may decode
+        # differently, and an exact correction can make solving the same syndrome twice expensive.
+        prefer_all = type(compiled.decoder).__dict__.get("_prefer_all_draws")
+        if compiled.corrector is None and prefer_all is not None and prefer_all(compiled.decoder, detections):
+            predictions = compiled.decoder.decode_shots(detections)
+            _check_shape(predictions, len(detections), observables.shape[1])
+            sparse_path_shots = 0
+        else:
+            predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
+                                                                   observables.shape[1], compiled.corrector)
     wrong = _wrong(predictions, observables, compiled.dimension)
     return AnonTaskStats(shots=shots, errors=int(wrong.sum()), discards=discards, sparse_path_shots=sparse_path_shots)
