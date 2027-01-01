@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2027-01-01, 22:53 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2027-01-01, 23:29 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -33,14 +33,14 @@ The owner's rule of Jan 1, on top of the review agents above. Nobody does the ot
 
 | Finished or nearly finished work | Built by | Own review | Reviewed by | State, Jan 1 |
 |---|---|---|---|---|
-| `light-matching-load` a34ec346 on 6a054541 | Codex | open again | Planner | HOLD, three of five points repaired in a34ec346, one slower case at q = 2 and the fork case in work |
-| `long-loop-and-fork-repairs` 48ccaca7 on 51fc1caa | Planner | last tests and third round open | Codex | repairs of all five points pushed at 21:53 UTC, only 7bd9ba2b..48ccaca7, after READY. Both fork tests pass on Perlmutter without the extension |
+| `light-matching-load` 95d625fc on 6a054541 | Codex | READY | Planner | in review since 23:26 UTC, only 389dcc7d..95d625fc |
+| `long-loop-and-fork-repairs` 48ccaca7 on 51fc1caa | Planner | last tests and third round open | Codex | repairs of all five points pushed at 21:53 UTC, only 7bd9ba2b..48ccaca7, after READY. Both fork tests pass on Perlmutter with and without the extension |
 | `measurement-columns-first-shot` 363dc22b on 51fc1caa | Planner | waits for the repairs | Codex | HOLD since 22:37 UTC, no wrong row, two slower cases, chain codes made gate by gate and very wide sparse texts, repairs in work |
-| `folded-unread-parts` dbbdb17a on 6df49fd9 | Planner | two slower cases found, in work | Codex | after READY, a new commit comes |
+| `folded-unread-parts` 27d9d9d6 on 6df49fd9 | Planner | two slower cases repaired, second round open | Codex | after READY |
 | The eight branches in the running merge | Codex | READY | Planner | in the review of the merge |
 | The running merge, its joins and its own repair | Planner | in work | Codex | after the push |
 | `distillation-compile` | Codex | open | Planner | waits for the commit |
-| `random-t-state-sampling` | Codex | open | Planner | in work on 6df49fd9 |
+| `random-t-state-sampling` 031a77c1 on 6df49fd9 | Codex | open | Planner | in work, after READY |
 | `shared-dimension-check` | Codex | open | Planner | after the merge that holds the new prime tests |
 
 | Side | Files it edits until the next merge is pushed |
@@ -170,7 +170,7 @@ The large branch goes in as three pieces, so that the five branches on top of it
 - [~] Split `native/src/frame_forward.cpp` by number type on `faster-extension-build`, taken by Codex, on top of `long-frame-rounds`, pushed as b9f85a0a, READY, the first large batch at q = 32769 was noise, .9 % over 100 pairs. Trial with 4 jobs and GCC 13, a clean build in 296 seconds where it took 749, 97 with the unchanged files cached, largest memory of one compiler 1,118 MiB where it took 1,814
 - [ ] Folded sampling with the error rates in C++
 - [x] Decoders leave out detectors no observable can see (part 0, Codex), merged as 51fc1caa
-- [~] The same for the folded decoders of repeated rounds, `folded-unread-parts`, planner, pushed as dbbdb17a on Jan 1, in review. In a trial half of the detectors went, decoding took a half to a third of the time and the predictions were equal
+- [~] The same for the folded decoders of repeated rounds, `folded-unread-parts`, planner, pushed as 27d9d9d6 on Jan 1, in review. In a trial half of the detectors went, decoding took a half to a third of the time and the predictions were equal
 - [ ] Review of `gpu-decoding` bb114e25, then sampling and decoding in one call on the GPU
 
 ## 5b. Every speedup at every q (Jan 5 to 16)
@@ -179,7 +179,7 @@ The owner asked for it on Dec 31. Several of the newest speedups were built agai
 
 - [x] A table of every fast way at q = 2, 3, 5, 101, 65537, 2147483647 and at 4, 6, 36 and 2147483646, first and later calls. Posted by Codex in `plans/status/q-first-and-later.md`. 27 cells take another way than q = 2, 59 more the same way but over 5 % slower, 60 of 410 are not built for composite q. The next four lines come from it
 - [~] Matching at q > 2 for batches of about 1,000 shots, Codex, on `matching-above-two` 6a054541, READY on 6df49fd9, checked on a second machine, in the merge that runs, for batches of up to 100,000 shots. 1,000 later shots at d = 9 with 100 rounds and p = .005, q = 3 to 2147483647, from 7.8 to 8.4 ms with `long-repetition-matching` down to 2.7 to 3.2, at p = .0001 from .89 to .99 ms down to .05 to .11. Later calls 7.6 to 8.2 ms where q = 2 takes .73, later calls of a study 8.3 to 13.0 where q = 2 takes 2.5. The largest gap in the table
-- [~] First decode with matching that meets a tie, at every q, Codex, on `light-matching-load` on top of `matching-above-two`, READY as 389dcc7d on Jan 1, for the merge after the one that runs. Later calls are level at every q. 600 forks during a first tie and five tests with signals passed on the last commit, PyMatching 2.1 to 2.4 tried. At q = 2, surface d = 3, the first 1,000 shots go from 2,787 ms to 4.2 on Codex's machine. On the planner's machine the first decode takes 200 to 220 ms without it, since `import pymatching` loads matplotlib, networkx and scipy. In a trial with only PyMatching's own C++ module, 1.1 ms, the first 1,000 shots at d = 9 with 100 rounds go from 222 to 4.7 ms at q = 3 and to 5.6 ms at q = 2147483647 with equal predictions, and peak memory from 92.5 to 56.4 MiB. On Codex's machine 2,407 to 11.6 ms at q = 3 and 2,403 to 11.7 at q = 2147483647
+- [~] First decode with matching that meets a tie, at every q, Codex, on `light-matching-load` on top of `matching-above-two`, READY as 95d625fc on Jan 1 after repairs, in the second cross-review, for the merge after the one that runs. Later calls are level at every q. 600 forks during a first tie and five tests with signals passed on the last commit, PyMatching 2.1 to 2.4 tried. At q = 2, surface d = 3, the first 1,000 shots go from 2,787 ms to 4.2 on Codex's machine. On the planner's machine the first decode takes 200 to 220 ms without it, since `import pymatching` loads matplotlib, networkx and scipy. In a trial with only PyMatching's own C++ module, 1.1 ms, the first 1,000 shots at d = 9 with 100 rounds go from 222 to 4.7 ms at q = 3 and to 5.6 ms at q = 2147483647 with equal predictions, and peak memory from 92.5 to 56.4 MiB. On Codex's machine 2,407 to 11.6 ms at q = 3 and 2,403 to 11.7 at q = 2147483647
 - [~] First samples of an error model at the largest q, Codex, on `first-wide-residues` 56301d2c, READY on 6df49fd9, in the merge that runs. 168 and 172 µs at the two largest q down to 81 and 76
 - [ ] Later batches of measurements at q > 2, planner, after loss 11. 1,000 shots as 64 bit integers take 51 µs at q = 2, 168 at q = 3 and 224 at 2147483647, in the smallest type 33, 68 and 127
 - [~] Tests whether q is prime, done on `long-loop-and-fork-repairs`, in review. One function for all of the extension, native/src/primes.hpp, the first `Task` of shepherd .04 ms. Before, at q = 2147483647, shepherd's took 2.9 ms in each new task, the one of the error model sampler 42 µs, the one of the circuit 36 µs
