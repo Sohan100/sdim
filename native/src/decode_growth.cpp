@@ -1480,71 +1480,82 @@ struct Sparse {
     std::vector<int64_t> ptr, det, val;
 };
 
+// `scan` for the rows from s on while they are dense. Returns the first row that it has not read.
+// out.ptr has its full length already.
+template <class V>
+[[gnu::noinline]] int64_t scan_dense(const V* rows, int64_t s, int64_t shots, int64_t nd, int64_t q, Sparse& out, bool boolean) {
+    const auto many = (nd + 3) / 4;
+    for (int64_t found = many; s < shots && found >= many; ++s) {
+        const V* row = rows + s * nd;
+        // A dense row is cheaper to compact into a full row of slots.
+        // Each iteration consumes at most one slot, even if the caller
+        // changes the next row after the previous density was measured.
+        const auto first = out.det.size();
+        const auto past = first + static_cast<std::size_t>(nd);
+        out.det.resize(past);
+        out.val.resize(past);
+        auto at = first;
+        for (int64_t t = 0; t < nd; ++t) {
+            const int64_t v = boolean ? row[t] != 0 : sdim_native::residue(row[t], q);
+            out.det[at] = t;
+            out.val[at] = v;
+            at += v != 0;
+        }
+        out.det.resize(at);
+        out.val.resize(at);
+        out.ptr[static_cast<std::size_t>(s) + 1] = static_cast<int64_t>(at);
+        found = static_cast<int64_t>(at - first);
+    }
+    return s;
+}
+
 template <class V>
 void scan(const V* rows, int64_t shots, int64_t nd, int64_t q, Sparse& out, bool boolean = false) {
-    constexpr int64_t kChunk = 64 / static_cast<int64_t>(sizeof(V));
-    out.ptr.push_back(0);
-    bool dense = false;
-    for (int64_t s = 0; s < shots; ++s) {
+    constexpr int64_t kChunk = 64 / static_cast<int64_t>(sizeof(V)), kWord = kChunk / 8;
+    // Decide from actual emitted residues and bound speculative space
+    // to one 32 KiB row per vector. Never size a buffer from an estimate.
+    const int64_t many = nd >= 16 && nd <= 4096 ? (nd + 3) / 4 : nd + 1;
+    out.ptr.assign(static_cast<std::size_t>(shots) + 1, 0);
+    int64_t* const ptr = out.ptr.data();
+    // Most rows are short and empty, so the loop leaves the vectors alone until a value comes.
+    int64_t total = 0;
+    for (int64_t s = 0; s < shots;) {
         const V* row = rows + s * nd;
-        const auto first = out.det.size();
-        if (dense) {
-            // A dense row is cheaper to compact into a full row of slots.
-            // Each iteration consumes at most one slot, even if the caller
-            // changes the next row after the previous density was measured.
-            const auto past = first + static_cast<std::size_t>(nd);
-            out.det.resize(past);
-            out.val.resize(past);
-            auto at = first;
-            for (int64_t t = 0; t < nd; ++t) {
-                const int64_t v = boolean ? row[t] != 0 : sdim_native::residue(row[t], q);
-                out.det[at] = t;
-                out.val[at] = v;
-                at += v != 0;
+        const int64_t first = total;
+        auto take = [&](int64_t t) {
+            if (row[t] == 0) return;
+            const int64_t v = boolean ? 1 : sdim_native::residue(row[t], q);
+            if (v == 0) return;
+            out.det.push_back(t);
+            out.val.push_back(v);
+            ++total;
+        };
+        int64_t t = 0;
+        for (; t + kChunk <= nd; t += kChunk) {
+            uint64_t any = 0;
+            for (int64_t k = 0; k < kChunk; k += kWord) {
+                uint64_t word;
+                std::memcpy(&word, row + t + k, 8);
+                any |= word;
             }
-            out.det.resize(at);
-            out.val.resize(at);
-        } else if constexpr (sizeof(V) > 1) {
-            // Reuse the few-shot reader for wide entries. It scans whole
-            // 64-byte groups and handles the tail in 64-bit words.
-            sdim_native::nonzero_residues(row, false, nd, q, [&](int64_t t, int64_t value) {
-                out.det.push_back(t);
-                out.val.push_back(value);
-            });
-        } else {
-            for (int64_t start = 0; start < nd; start += kChunk) {
-                int64_t count = std::min(kChunk, nd - start);
-                uint64_t mask = 0;
-                static constexpr uint8_t zero[64]{};
-                if (count == kChunk) {
-                    if (std::memcmp(row + start, zero, sizeof(zero)) == 0) continue;
-                    mask = sdim_native::nonzero_mask(row + start);
-                    if (mask == ~uint64_t{0}) mask = 0;
-                } else if (std::memcmp(row + start, zero, static_cast<std::size_t>(count)) == 0) {
-                    continue;
-                }
-                // One emission loop for full and partial blocks. A sparse byte
-                // mask jumps directly to each nonzero entry, in ascending order.
-                for (int64_t k = 0; k < count; ++k) {
-                    if (mask) {
-                        k = std::countr_zero(mask);
-                        mask &= mask - 1;
-                        if (!mask) count = k + 1;
-                    }
-                    const int64_t t = start + k;
-                    if (!row[t]) continue;
-                    const int64_t v = boolean ? 1 : sdim_native::residue(row[t], q);
-                    if (v) {
-                        out.det.push_back(t);
-                        out.val.push_back(v);
-                    }
-                }
+            if (any == 0) continue;
+            // A mask jumps directly to each nonzero entry, in ascending order.
+            for (uint64_t mask = sdim_native::nonzero_mask(row + t); mask != 0; mask &= mask - 1) take(t + std::countr_zero(mask));
+        }
+        if constexpr (sizeof(V) == 1 && std::endian::native == std::endian::little) {
+            for (; t + 8 <= nd; t += 8) {
+                uint64_t word;
+                std::memcpy(&word, row + t, 8);
+                if (word == 0) continue;
+                for (word = sdim_native::nonzero_bytes(word); word != 0; word &= word - 1) take(t + (std::countr_zero(word) >> 3));
             }
         }
-        // Decide from actual emitted residues and bound speculative space
-        // to one 32 KiB row per vector. Never size a buffer from an estimate.
-        dense = nd >= 16 && nd <= 4096 && out.det.size() - first >= static_cast<std::size_t>((nd + 3) / 4);
-        out.ptr.push_back(static_cast<int64_t>(out.det.size()));
+        for (; t < nd; ++t) take(t);
+        ptr[++s] = total;
+        if (total - first >= many) {
+            s = scan_dense(rows, s, shots, nd, q, out, boolean);
+            total = ptr[s];
+        }
     }
 }
 
