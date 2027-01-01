@@ -503,9 +503,121 @@ other = copy.copy(d)
 assert other.decode_shots(shot).item() == 1
 for name in ("edge_cu", "edge_cv", "edge_obs"):
     getattr(other, name)[:] = 0
-if "_fixed_edges" in vars(d):
-    for name in ("edge_u", "edge_v", "edge_weight"):
-        getattr(other, name)[:] = 0
+for name in ("edge_u", "edge_v", "edge_weight"):
+    getattr(other, name)[:] = 0
 assert d.decode_shots(shot).item() == 1
 assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 1
+# A warm solver may use the raw endpoints directly, without a snapshot.
+again = pickle.loads(pickle.dumps(d))
+assert again.decode_shots(shot).item() == 1
+other = copy.copy(again)
+for name in ("edge_u", "edge_v", "edge_weight", "edge_cu", "edge_cv", "edge_obs"):
+    assert not np.shares_memory(getattr(again, name), getattr(other, name))
+other.edge_u[[0, 1]] = other.edge_u[[1, 0]]
+assert again.decode_shots(shot).item() == 1
+again.edge_u[:] = 0
+again.edge_v[:] = -1
+again.edge_weight[:] = 9
+again._forget_graphs()
+assert again.decode_shots(shot).item() == 1
+assert pickle.loads(pickle.dumps(again)).decode_shots(shot).item() == 1
+# Copying a decoder built from a model also fills its line numbers and powers.
+source = compiled(model(q))
+other = copy.copy(source)
+for name in ("edge_line", "edge_line_scale"):
+    assert np.array_equal(getattr(source, name), getattr(other, name))
+    assert not np.shares_memory(getattr(source, name), getattr(other, name))
+""")
+
+
+@native
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython extension loader")
+@pytest.mark.parametrize("q", [2, 3, 2147483647])
+def test_later_graphs_use_the_columns_when_available(q):
+    _run(f"q = {q}\n" + """
+from shepherd.decoders import _matching_core as loader
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+tie = np.eye(1, 11, 5, dtype=np.int64)
+compiled(model(3, (0.01,), 11)).decode_shots(tie)
+assert loader._core is not None and "pymatching" not in sys.modules
+dem = model(q, (0.01,), 81)
+rows = np.random.default_rng(938).integers(0, q, size=(20, 81))
+rows[0] = 0
+rows[0, 40] = 1
+# Without SciPy even a second graph can be built one edge at a time.
+sys.modules["scipy.sparse"] = None
+fallback = compiled(dem)
+expected = fallback.decode_shots(rows)
+del sys.modules["scipy.sparse"]
+assert "pymatching" not in sys.modules
+d = compiled(dem)
+graph = vars(d)["_matching"]._matching_graph
+assert matching._CSC_MATRIX is not None
+np.testing.assert_array_equal(d.decode_shots(rows), expected)
+assert "pymatching" not in sys.modules
+import pymatching
+assert type(d._matching) is pymatching.Matching
+assert d._matching._matching_graph is graph
+np.testing.assert_array_equal(compiled(dem).decode_shots(rows), expected)
+""")
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython import lock")
+def test_loader_leaves_the_callers_import_lock_alone():
+    _run("""
+import _imp
+from shepherd.decoders import _matching_core as loader
+_imp.acquire_lock()
+try:
+    assert loader.graph_module() is None
+    assert _imp.lock_held()
+finally:
+    _imp.release_lock()
+assert not _imp.lock_held()
+assert loader.graph_module() is not None
+""")
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython import lock")
+@pytest.mark.parametrize("stage", ["find", "create"])
+def test_two_first_loads_share_the_private_graph(stage):
+    # Both getting the package spec and creating the extension can take
+    # longer than the fork handler's wait, e.g. on a shared filesystem.
+    _run(f"stage = {stage!r}\n" + """
+import _imp, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from shepherd.decoders import _matching_core as loader
+
+inside, second_started = threading.Event(), threading.Event()
+original = loader._package_spec if stage == "find" else _imp.create_dynamic
+
+def delayed(*args, **kwargs):
+    if stage == "find" or args[0].name == loader._NAME:
+        inside.set()
+        assert second_started.wait(10)
+        time.sleep(1.1)
+    return original(*args, **kwargs)
+
+def other():
+    assert inside.wait(10)
+    second_started.set()
+    return loader.graph_module()
+
+if stage == "find":
+    loader._package_spec = delayed
+else:
+    _imp.create_dynamic = delayed
+with ThreadPoolExecutor(max_workers=1) as pool:
+    pending = pool.submit(other)
+    first = loader.graph_module()
+    second = pending.result()
+assert first is not None and first is second
+assert not _imp.lock_held() and loader._owner is None and "pymatching" not in sys.modules
+if stage == "find":
+    loader._package_spec = original
+else:
+    _imp.create_dynamic = original
+import pymatching
+assert first is pymatching._cpp_pymatching
 """)

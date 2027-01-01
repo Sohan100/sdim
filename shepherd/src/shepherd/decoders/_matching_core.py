@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.machinery as machinery
 import importlib.util as util
 import sys
+from _thread import get_ident
+from time import monotonic, sleep
 
 from sdim._locks import load_first
 from sdim._signals import raised_by_signal_handler
@@ -11,6 +13,7 @@ from sdim._signals import raised_by_signal_handler
 _PACKAGE = "pymatching"
 _NAME = "pymatching._cpp_pymatching"
 _core = None
+_owner = None
 
 
 class _Reuse:
@@ -60,8 +63,40 @@ def _previous(spec):
     return None
 
 
+def _can_lock(imp, me):
+    # A second decoder must wait for the first, even on a slow filesystem.
+    # A public import in parallel can leave a module lock held after fork.
+    # Give an unmarked holder a moment to finish or publish its identity.
+    # It could also be our caller, so never release an unmarked lock.
+    if not imp.lock_held():
+        return True
+    until = monotonic() + 0.01
+    while imp.lock_held():
+        owner = _owner
+        if owner is not None:
+            return owner != me
+        if monotonic() >= until:
+            return False
+        sleep(0.0002)
+    return True
+
+
+def _package_spec():
+    # The caller already holds the import lock. util.find_spec takes it
+    # again in a context manager which can leak a level on interruption.
+    # Ask the same finders in order, leaving legacy hooks to importlib.
+    for finder in sys.meta_path:
+        find = getattr(finder, "find_spec", None)
+        if find is None:
+            return None
+        spec = find(_PACKAGE, None, None)
+        if spec is not None:
+            return spec
+    return None
+
+
 def _load():
-    global _core
+    global _core, _owner
     # CPython takes the import lock before a fork. Unlike a module lock
     # it won't be orphaned in the child if the fork interrupts this load.
     bootstrap = sys.modules.get("_frozen_importlib")
@@ -69,20 +104,26 @@ def _load():
     locks = getattr(bootstrap, "_module_locks", None)
     if imp is None or locks is None or sys.implementation.name != "cpython":
         return
-    package = util.find_spec(_PACKAGE)
-    if (package is None or type(package.loader) is not machinery.SourceFileLoader
-            or not package.submodule_search_locations or machinery.PathFinder not in sys.meta_path):
-        return
-    spec = machinery.PathFinder.find_spec(_NAME, package.submodule_search_locations)
-    if spec is None or type(spec.loader) is not machinery.ExtensionFileLoader:
-        return
     # As in sdim._locks.under_lock, include acquisition in the try.
     # A signal can raise just after acquire_lock, even inside __enter__.
     # Never risk releasing an import lock taken by our caller.
-    if imp.lock_held():
+    me = get_ident()
+    if not _can_lock(imp, me):
         return
     try:
         imp.acquire_lock()
+        _owner = me
+        # Look up both specs after marking the owner. Finding the package
+        # also takes the import lock and can block in a filesystem lookup.
+        if _core is not None or _PACKAGE in sys.modules or _NAME in sys.modules:
+            return
+        package = _package_spec()
+        if (package is None or type(package.loader) is not machinery.SourceFileLoader
+                or not package.submodule_search_locations or machinery.PathFinder not in sys.meta_path):
+            return
+        spec = machinery.PathFinder.find_spec(_NAME, package.submodule_search_locations)
+        if spec is None or type(spec.loader) is not machinery.ExtensionFileLoader:
+            return
         # An import that already found the package can still publish
         # it while we hold the global lock. If a module lock for either
         # name exists, leave that import to finish on the regular path.
@@ -116,6 +157,8 @@ def _load():
                 del sys.modules[_NAME]
             raise
     finally:
+        if _owner == me:
+            _owner = None
         try:
             imp.release_lock()
         except RuntimeError as error:  # interrupted before acquire_lock
