@@ -12,6 +12,8 @@ from functools import lru_cache
 # A tile has at most this many shots, and its packed rows at most this many bytes.
 MAX_TILE_SHOTS = 1 << 10
 MAX_TILE_BYTES = 1 << 19
+# The kernels take tiles up to this size, which has the bits below COEFFICIENT_BIT. Only sdim._loop_model asks for them.
+MOST_TILE_SHOTS = 1 << 12
 # A block has at most MAX_BLOCK_WORK / (shots of a tile) sources, and more than one source only while they have at most
 # MAX_BLOCK_EVENTS events in a tile on average, each counted with the largest rate of its class.
 MAX_BLOCK_WORK = 1 << 20

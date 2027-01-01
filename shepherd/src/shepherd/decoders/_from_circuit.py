@@ -88,6 +88,12 @@ def _takes(decoder, q: int) -> bool:
     return type(decoder) is matching.MatchingDecoder and q == 2
 
 
+def longest_block(folded) -> int | None:
+    """The block of a `FoldedErrorModel` with the most detectors, the one that is folded. The others are written out."""
+    blocks = folded.blocks
+    return max(range(len(blocks)), key=lambda b: blocks[b][0] * blocks[b][1]) if blocks else None
+
+
 def decoder_for_folded(decoder, folded):
     """`decoder_for_circuit` for the `FoldedErrorModel` of a circuit. ValueError where only `from_circuit` can write it out."""
     compiled = _on_a_short_graph(decoder, folded)
@@ -98,12 +104,10 @@ def _on_a_short_graph(decoder, folded):
     """The decoder of a `FoldedErrorModel` on a short graph, or None where the whole model has to be written out."""
     if not _takes(decoder, folded.dimension):
         return None
-    blocks = folded.blocks
-    if not blocks:
+    block = longest_block(folded)
+    if block is None:
         return None
-    # Of several loops the longest one is folded and the others are written out.
-    block = max(range(len(blocks)), key=lambda b: blocks[b][0] * blocks[b][1])
-    passes, detectors, *_ = blocks[block]
+    passes, detectors, *_ = folded.blocks[block]
     short = short_passes(folded.spans[block])
     name = "pymatching" if type(decoder) is matching.MatchingDecoder else "union_find"
     folded_decoder = {"union_find": _folded.FoldedUnionFind, "pymatching": _folded.FoldedMatching}[name]

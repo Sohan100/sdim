@@ -377,6 +377,9 @@ class _Folded:
     deduplicate_syndromes = True
     _passes_per_share = _PASSES_PER_SHARE
 
+    # Whether many events make it decode on the whole graph (`_wants_whole`). Then it counts its events and shots.
+    _goes_over = False
+
     def __init__(self, compile_passes, passes: int, short: int, length: int | None = None,
                  margin: int | None = None, always: bool = False, as_whole: bool = False,
                  fewest: tuple | None = None, most_memory: float | None = None, flat=None):
@@ -432,6 +435,7 @@ class _Folded:
         length = min(max(short, length or short), passes)
         self._whole = None                      # the decoder of the whole graph, when a shot needs it
         self._whole_fails = False               # whether there was no memory for it where it only saves time
+        self._seen = self._shots = 0            # events and shots so far, counted where the whole graph can save time
         self._levels = [self._level(compiled if length == short else self._compiled(length), length)]
         repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
         self.margin = min(max(repeated // 5, 0), 2) if margin is None else margin
@@ -601,9 +605,27 @@ class _Folded:
         self.last_counts = tuple(counts.tolist())
         return out
 
-    def _whole_pays(self, events: int) -> bool:
-        """Whether a call with so many events is for the whole graph, where that gives the same predictions sooner."""
+    def _whole_pays(self, events: int, to_come: float = 0) -> bool:
+        """
+        Whether a call with so many events is for the whole graph, where that gives the same predictions sooner. `to_come` are the
+        events that are expected after it.
+        """
         return False
+
+    def _wants_whole(self, to_come: int = 0) -> bool:
+        """
+        Whether the next shots are for the whole graph, and there is memory for it as far as is known. `to_come` is how many shots
+        are left. They are expected to have as many events as those before, and if that is enough for the whole graph there is no
+        reason to wait.
+        """
+        done = self._shots
+        return not self._whole_fails and self._whole_pays(0, self._seen / done * max(0, to_come) if done else 0)
+
+    def _decode_piece(self, ptr, det, val) -> np.ndarray:
+        """The predictions of rows of sdim's own sampler, on the calling thread and on the short graph."""
+        out = self._decode(ptr, det, val)[0]
+        self._whole_pays(int(ptr[-1]))          # counts the events, after `_decode` counted the shots
+        return out
 
     def _parts(self, ptr, det, val, every: bool) -> tuple:
         """
@@ -721,7 +743,7 @@ class _Folded:
     def __getstate__(self) -> dict:
         self._find_lines()
         state = dict(self.__dict__)
-        for name in ("_whole", "_names", "_tables", "_twins"):
+        for name in ("_whole", "_names", "_tables", "_twins", "_tie_ways"):
             state.pop(name, None)
         state["_flat"] = None
         state["_levels"] = self._levels[:1]
@@ -824,6 +846,7 @@ class FoldedMatching(_Folded):
 
     _kernel = "decode_match_folded"
     _shortest = 80
+    _goes_over = True
 
     _edges_of = staticmethod(matching_edges)
 
@@ -854,12 +877,12 @@ class FoldedMatching(_Folded):
                 raise NotFolded("PyMatching's choice in a tie at q > 2 depends on the graph")
             self._passes_per_share = _PASSES_PER_SHARE * 0.4
 
-    def _whole_pays(self, events: int) -> bool:
+    def _whole_pays(self, events: int, to_come: float = 0) -> bool:
         if not self._as_whole:
             return False
         self._seen += events
         edges = self.passes * self.period.edges
-        return (self._seen > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
+        return (self._seen + to_come > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
                 or self._whole is not None and 2 * self._ties > self._shots)
 
     def _leaps(self, levels: list) -> bool:
@@ -908,6 +931,7 @@ class FoldedMatching(_Folded):
 
     def _ready(self) -> None:
         self._tables = {}                       # sdim's tables, by the number of graphs
+        self._tie_ways = {}                     # what the search around a tie needs, by graph
         self._exact = self.__dict__.get("_exact", self._edges)
         self._twins = {}                        # this decoder with rounded weights, by the largest one
         try:
@@ -977,15 +1001,44 @@ class FoldedMatching(_Folded):
         least = max(0, _clock.least_past(self.num_detectors))
         if least >= _LEAST_PAST:
             return least
+        return np.iinfo(np.int64).max if self._is_near() else least
+
+    def _is_near(self) -> bool:
         near = self.__dict__.get("_near")
         if near is None:
             near = self._near = self._stays_near()
-        return np.iinfo(np.int64).max if near else least
+        return near and "_farthest" in self.__dict__        # not in a pickle of an older version
 
     def _stays_near(self) -> bool:
         """
         Whether every detector of the whole graph is so near to the boundary that no shot can pass PyMatching's
         limit there. Then the whole graph has no guard (`_clock.guard`) and never rounds.
+        """
+        if self._levels[0].passes == self.passes:
+            return False                        # its own guard decides
+        most = self._to_boundary(self._levels[0])[1]
+        if most > _clock.LIMIT:
+            return False
+        self._farthest = int(most)
+        return True
+
+    def _ways(self, k: int) -> tuple:
+        """The edges of graph k by detector with their lengths, and `_to_boundary` in whole numbers, for `tie_events`."""
+        found = self._tie_ways.get(k)
+        if found is None:
+            level = self._levels[k]
+            compiled = level.compiled
+            near = self._to_boundary(level)[0]
+            near = np.where(np.isfinite(near), near, -1).astype(np.int64)
+            length = np.abs(integer_weights(compiled.edge_weight)[0])[compiled._adj_edge]
+            found = self._tie_ways.setdefault(k, (compiled._adj_start, compiled._adj_other, length, near, self._farthest))
+        return found
+
+    def _to_boundary(self, level: _Level) -> tuple:
+        """
+        ((3, detectors) distances, most): bounds of how far the detectors of `level` are from the boundary in the whole
+        graph, where `level` stands for its beginning, for passes between and for its end, and the largest that a detector
+        of the whole graph has. They are in PyMatching's integer weights, and infinite without a path.
 
         Take a pass in the middle of the short graph. A path to the boundary that stays inside [lo, hi) is there
         for this pass at every place that the graph is moved to. The detectors before it need a path that stays
@@ -993,22 +1046,21 @@ class FoldedMatching(_Folded):
         """
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import dijkstra
-        compiled, passes, lo, hi = self._levels[0]
+        compiled, _, lo, hi = level
         n, s = compiled.num_detectors, self.period.detectors
-        if passes == self.passes:
-            return False                        # its own guard decides
         u, v = compiled.edge_u, np.where(compiled.edge_v < 0, n, compiled.edge_v)
         # An explicit zero is no edge for scipy, so every length is one unit longer.
         size = np.abs(integer_weights(compiled.edge_weight)[0]) + 1.0
         used = np.zeros(n + 1, dtype=bool)
         used[u] = used[v] = True
         middle = lo + (hi - lo) // s // 2 * s
-        for first, end, a, b in ((0, hi, 0, middle), (lo, hi, middle, middle + s), (lo, n, middle, n)):
+        found, most = np.full((3, n), np.inf), 0.0
+        for k, (first, end, a, b) in enumerate(((0, hi, 0, middle), (lo, hi, middle, middle + s), (lo, n, middle, n))):
             keep = (u >= first) & (u < end) & ((v == n) | (v >= first) & (v < end))
             graph = csr_matrix((size[keep], (u[keep], v[keep])), shape=(n + 1, n + 1))
-            if not (dijkstra(graph, directed=False, indices=n)[a:b][used[a:b]] <= _clock.LIMIT).all():
-                return False
-        return True
+            found[k] = dijkstra(graph, directed=False, indices=n)[:n]
+            most = max(most, float(found[k, a:b][used[a:b]].max(initial=0.0)))
+        return found, most
 
     def _call(self, levels, part, every, found, status) -> tuple:
         ptr, det, val = part
@@ -1046,6 +1098,7 @@ class FoldedMatching(_Folded):
         out, whole, far, parts, counts = self._parts(ptr, det, val, False)
         if self._as_whole and parts:           # a tie or a heavy part: today's answer is that of the whole graph
             ties = np.setdiff1d(np.concatenate([shot for _, _, shot, *_ in parts]), whole)
+            ties = self._decode_ties(ties, parts, ptr, det, val, out)
             whole, far = np.concatenate([whole, ties]), np.concatenate([far, np.zeros(ties.size, dtype=bool)])
             parts = []
         for compiled, _, shot, _, *rows in parts:
@@ -1056,6 +1109,76 @@ class FoldedMatching(_Folded):
         if whole.size:
             out[whole] = self._decode_refused(whole, far, ptr, det, val, None)
         return out, counts
+
+    def _decode_ties(self, ties, parts, ptr, det, val, out) -> np.ndarray:
+        """
+        Adds what PyMatching chooses for the clusters `parts` of the shots `ties` to `out`, which has what the kernel found for
+        the others, and gives the shots back that need the whole graph for it.
+
+        PyMatching's choice depends on the events whose regions can come to the same detector as those of the tie, or to the two
+        ends of one edge, and on the events that have as much to do with these. sdim finds them
+        (tie_events.cpp), and PyMatching decodes them on the shortest graph that has everything within their reach. Where
+        there are more of them than the cluster has, the kernel decodes the rest of the shot once more.
+        """
+        native = getattr(sdim_native(), "tie_events", None)
+        if native is None or not self._is_near():
+            return ties
+        s, size = self.period.detectors, self.num_detectors
+        wanted = np.zeros(ptr.size - 1, dtype=bool)
+        wanted[ties] = True
+        shot, tie_ptr, tie_det = [], [np.zeros(1, dtype=np.int64)], []
+        for _, _, row, offset, at, left, _ in parts:
+            use = np.flatnonzero(wanted[row])
+            sizes = np.diff(at)
+            shot.append(row[use])
+            tie_ptr.append(sizes[use])
+            tie_det.append((left + np.repeat(offset * s, sizes))[np.repeat(wanted[row], sizes)])
+        shot, tie_det = np.concatenate(shot), np.concatenate(tie_det)
+        tie_ptr = np.cumsum(np.concatenate(tie_ptr))
+        found, k = [], 0                        # (shots, passes to move, compiled, ptr, detectors) of each graph
+        while shot.size:
+            levels = self._levels
+            if k == len(levels) and (self._leaps(levels) or not self._longer(levels)):
+                break
+            level = self._levels[k]
+            if level.passes == self.passes:
+                break
+            moved, at, near = native(*self._ways(k), np.array([s, self.passes - level.passes, level.lo, level.hi]), ptr, det, shot,
+                                     tie_ptr, tie_det)
+            done = np.flatnonzero(moved >= 0)
+            found.append((shot[done], moved[done], level.compiled, *union_find._take_shots(done, at, near, near)[:2]))
+            rest = np.flatnonzero(moved < 0)
+            shot = shot[rest]
+            tie_ptr, tie_det, _ = union_find._take_shots(rest, tie_ptr, tie_det, tie_det)
+            k += 1
+        wanted[shot] = False                    # these have a tie that needs the whole graph
+        chosen, events = [], np.zeros(0, dtype=np.int64)
+        for row, moved, compiled, at, near in found:
+            sizes = np.diff(at)
+            key = np.repeat(row * size + moved * s, sizes) + near
+            use = np.flatnonzero(wanted[row] & ~np.isin(key[at[:-1]], events))
+            # Two ties with a common event have all of them in common.
+            use = use[np.unique(key[at[use]], return_index=True)[1]]
+            at, near, key = union_find._take_shots(use, at, near, key)
+            chosen.append((row[use], compiled.decode_shots_sparse(at, near, np.ones_like(near))))
+            events = np.concatenate([events, key])
+        # Of the shots with further events around a tie, `out` still misses the clusters of the others.
+        count = np.bincount(events // size, minlength=wanted.size)
+        for _, _, row, _, at, *_ in parts:
+            count -= np.bincount(row, np.diff(at), wanted.size).astype(np.int64)
+        more = np.flatnonzero(wanted & (count != 0))
+        if more.size:
+            at, left, one = union_find._take_shots(more, ptr, det, val)
+            key = np.repeat(more * size, np.diff(at)) + left
+            keep = ~np.isin(key, events)
+            at = np.concatenate([[0], np.cumsum(keep)])[at]
+            found, whole, _, tied, _ = self._parts(at, left[keep], one[keep], False)
+            again = np.unique(np.concatenate([whole, *(row for _, _, row, *_ in tied)]))
+            wanted[more[again]] = False
+            out[more] = found
+        for row, prediction in chosen:
+            np.add.at(out, row, prediction)
+        return ties[~wanted[ties]]
 
     def _decode_refused(self, whole, far, ptr, det, val, record: list | None) -> np.ndarray:
         """

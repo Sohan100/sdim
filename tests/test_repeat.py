@@ -12,7 +12,8 @@ import pytest
 from sdim import Circuit, Program
 from sdim._backend import _native
 from sdim import _repeat as repeat_module
-from sdim._repeat import CircuitRepeatBlock, append, append_repeat, walk
+from sdim._repeat import CircuitRepeatBlock, append, append_repeat, of_lists, walk
+from sdim import circuit as sdim_circuit
 from sdim.circuit import CircuitInstruction, operations_of
 from sdim.stim_io import from_stim, to_stim
 
@@ -894,3 +895,64 @@ def test_the_items_of_a_walk_keep_the_index_of_their_observable(q, how):
             seen.append(Program(source).sample_detectors(20)[1])
         assert seen[0].shape == (20, 3) and (seen[0] == seen[1]).all()
     assert indices(in_store) == indices(in_list) == [0, 1] * 40 + [0, 1, 2]
+
+
+def _shared(ops):
+    seen = {}
+    return [seen.setdefault(id(op.params), len(seen)) for op in ops]
+
+
+@pytest.mark.parametrize("q", (2, 3, 4))
+def test_a_circuit_made_of_lists(q):
+    """What shares its params inside a round does so in every round, also with other instructions in between."""
+    def body(p):
+        c = Circuit(3, q)
+        c.add_gates("H", [0, 1, 2])
+        c.add_gates("N1", [0, 1, 2], prob=p)
+        c.add_gate("N1", 1, prob=p, noise_channel="f")
+        c.add_gates("N1", [0, 2], pauli_probs={(1, 0): p})
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        c.add_gate("TICK")
+        ops = c.operations
+        return [ops[k] for k in (0, 3, 1, 4, 2, 5, 6, 8, 7, *range(9, len(ops)))]
+
+    made = of_lists(3, q, [(1, body(0.1)), (3, [(1, body(0.2)), (4, body(0.3)), (0, body(0.4))]), (2, []), (1, body(0.5))])
+    want = [body(0.1)] + [part for _ in range(3) for part in (body(0.2), *(body(0.3) for _ in range(4)))] + [body(0.5)]
+    want = [op for part in want for op in part]
+    assert sdim_circuit._has_loops(made)
+    copies = [pickle.loads(pickle.dumps(made)), copy.deepcopy(made), made]
+    for c in copies:
+        ops = c.operations
+        assert [(o.name, o.qudit_index, o.target_index, o.params) for o in ops] == [
+            (o.name, o.qudit_index, o.target_index, o.params) for o in want]
+        assert _shared(ops) == _shared(want)
+    ops[-20].params["seen"] = 1
+    assert sum("seen" in op.params for op in ops) == sum(op.params is ops[-20].params for op in ops) < 8
+
+
+def test_a_circuit_made_of_lists_has_an_error_model():
+    from sdim.dem import DetectorErrorModel
+    c = Circuit(2, 3)
+    c.add_gates("I", [0, 1])
+    c.add_gates("N1", [0, 1], prob=0.1)
+    c.add_gates("CNOT", [0], [1])
+    c.add_gate("M", 1)
+    c.add_gate("RESET", 1)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    made = of_lists(2, 3, [(500, c.operations)])
+    if _native() is not None:
+        from sdim._circuit_object import held_core
+        assert held_core(made)[0].totals()[3] == 500
+    assert sdim_circuit._has_loops(made)
+    flat = Circuit(2, 3)
+    for _ in range(500):
+        flat = flat + c
+    assert str(DetectorErrorModel.from_circuit(made)) == str(DetectorErrorModel.from_circuit(flat))
+
+
+def test_lists_in_the_params_are_not_repeated():
+    c = Circuit(1, 2)
+    c.add_gate("H", 0)
+    c.operations[0].params["prob_dist"] = [0.9, 0.1]
+    assert of_lists(1, 2, [(3, c.operations)]) is None and of_lists(1, 2, [(1, c.operations)]) is not None

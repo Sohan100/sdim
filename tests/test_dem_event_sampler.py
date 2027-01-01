@@ -813,7 +813,7 @@ def test_the_native_call_checks_its_arguments():
     assert call(*good) is not None
     assert call(*[(1, 2), *good[1:]]) is None               # not the columns of a store
     assert call(*[*good[:2], 3, *good[3:]]) is None         # a target outside the model
-    for at, value in ((3, 1000), (3, 0), (3, 2048), (4, 0), (6, -1), (6, 129), (7, 0), (8, 0), (11, 0), (11, 1 << 53)):
+    for at, value in ((3, 1000), (3, 0), (3, 8192), (4, 0), (6, -1), (6, 129), (7, 0), (8, 0), (11, 0), (11, 1 << 53)):
         with pytest.raises(ValueError):
             call(*good[:at], value, *good[at + 1:])
 

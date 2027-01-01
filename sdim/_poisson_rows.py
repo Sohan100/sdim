@@ -46,21 +46,23 @@ def _plan_rules(q: int, shots: int) -> tuple:
 
 
 @functools.lru_cache(maxsize=64)
-def _row_rules(q: int, width: int) -> tuple | None:
-    """What the native EventRows of a model needs besides its mechanisms and its seed, or None for a size without one."""
+def _row_rules(q: int, width: int, shots: int = 0) -> tuple | None:
+    """What the native EventRows of a model needs besides its mechanisms and its seed, or None for a size without one. `shots` are those
+    of a tile, by default as `tile_shots` says."""
     if not 0 < width <= 1 << 32 or not 1 < q < 1 << 31:
         return None
-    shots = rules.tile_shots(width, q)
+    shots = shots or rules.tile_shots(width, q)
     return shots, _plan_rules(q, shots), rules.row_bytes(width, q), -pow(q, -1, 1 << 32) % (1 << 32) if q % 2 else 0
 
 
-def native_rows(dem, start: int, gamma: int, stream: int, held=None):
+def native_rows(dem, start: int, gamma: int, stream: int, held=None, tile: int = 0):
     """
     (q, width, shots, rows, copy): `rows` is the native EventRows of `build_plan(dem, False)`, made without the arrays of
     an EventPlan. For a model that holds a list, `copy` is what `unpacked_columns` of sdim._native makes the columns of
     a ModelStore from. It is None for one that holds a ModelStore. None for a model that `build_plan` refuses, and for a
     list with a table or with anything else than plain floats and ints. `held` is what the model holds, for a caller that has
-    read it.
+    read it. `tile` is the shots of a tile, a power of two up to rules.MOST_TILE_SHOTS, for a caller that has a law to keep and
+    no rows. By default it is that of `build_plan`.
     """
     if held is None:
         held = dem.__dict__.get("mechanisms")
@@ -69,7 +71,7 @@ def native_rows(dem, start: int, gamma: int, stream: int, held=None):
         return None
     q = dem.dimension
     width = dem.num_detectors + dem.num_observables
-    made = _row_rules(q, width)
+    made = _row_rules(q, width, tile)
     if made is None:
         return None
     shots, limits, stride, nprime = made

@@ -13,14 +13,14 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
 
-from shepherd import decoder_cache
+from shepherd import _loop_task, decoder_cache
 from shepherd.decoder import _loop_table_builder
 from shepherd.stats import AnonTaskStats
 from shepherd.task import compile_task_sampler, decoder_model, is_magic_model
@@ -44,7 +44,7 @@ class WorkerTask:
 
     strong_id: str
     dimension: int
-    dem: Any        # DetectorErrorModel, or the MagicDetectorErrorModel of a circuit with T gates
+    dem: Any        # DetectorErrorModel, the MagicDetectorErrorModel of a circuit with T gates, or a LoopModel
     decoder: str
     postselection: tuple[int, ...]
     # What the decoder is compiled from (`shepherd.task.decoder_model`), built by the collecting
@@ -55,6 +55,8 @@ class WorkerTask:
     correction: str = "first_order"
     # The `sdim.magic.MagicOperatorModel` of a task with correction "r2b" or "optimal", else None.
     operator_model: Any = None
+    # The most shots that a worker will be asked for in all, or 0 if that is not known. Only the way depends on it, not the law.
+    expected_shots: int = 0
 
 
 @dataclass
@@ -65,6 +67,8 @@ class _Compiled:
     dimension: int
     # The sdim.magic.ExactCorrector of a task with correction="exact", else None.
     corrector: Any = None
+    # Whether the sampler and the decoder are those of a `LoopModel`.
+    by_passes: bool = False
     # The sdim.magic.MagicLoop of a task with correction "r2b" or "optimal", which is then also the sampler.
     loop: Any = None
     rng: Any = None
@@ -124,13 +128,23 @@ def sampler_dtype(compiled_decoder: Any) -> Any:
     return np.dtype(np.int64)
 
 
-def _get_compiled(strong_id: str, state: WorkerState | None = None) -> _Compiled:
+def _get_compiled(strong_id: str, state: WorkerState | None = None, by_passes: bool = True) -> _Compiled:
+    """The compiled task, which is kept. Without `by_passes` it is made anew, from the written-out model."""
     state = _state if state is None else state
-    if strong_id in state.compiled:
+    if by_passes and strong_id in state.compiled:
         state.compiled.move_to_end(strong_id)
         return state.compiled[strong_id]
     task = state.tasks[strong_id]
     decoder = _resolve_decoder(task.decoder, state)
+    if isinstance(task.dem, _loop_task.LoopModel):
+        # Neither of the two writes the passes out. The model is written out where one of them does not take it.
+        compiled_decoder = task.dem.decoder(decoder) if by_passes else None
+        sampler = None if compiled_decoder is None else task.dem.sampler()
+        if sampler is not None:
+            compiled = _Compiled(sampler, compiled_decoder, np.zeros(0, dtype=np.int64), task.dimension, by_passes=True)
+            _keep_compiled(state, strong_id, compiled)
+            return compiled
+        task = replace(task, dem=task.dem.written())
     # A Clifford task's DEM is its own decoder model; a task with T gates gives first-order lines.
     model = task.decoder_model if task.decoder_model is not None else decoder_model(task.dem, decoder)
     if state.cache_dir is not None and decoder_cache.is_cacheable(decoder):
@@ -464,6 +478,9 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]], state: 
     if is_magic_model(state.tasks[strong_id].dem):
         raise ValueError("sampling='fault_count' is not supported for a circuit with T gates: its "
                          "task is sampled by sdim.magic, which draws no shots of a fixed fault count")
+    if isinstance(state.tasks[strong_id].dem, _loop_task.LoopModel):    # its sampler draws no shots of a fixed fault count
+        state.tasks[strong_id] = replace(state.tasks[strong_id], dem=state.tasks[strong_id].dem.written())
+        state.compiled.pop(strong_id, None)
     compiled = _get_compiled(strong_id, state)
     start = time.perf_counter()
     chunk = fault_count_chunk_shots(compiled.sampler)
@@ -539,6 +556,20 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
         return strong_id, AnonTaskStats(shots=shots, errors=errors, discards=discards,
                                         seconds=time.perf_counter() - start)
     totals = AnonTaskStats()
+    while compiled.by_passes:
+        done, errors = _loop_task.count_errors(compiled.sampler, compiled.decoder, shots - totals.shots,
+                                               state.tasks[strong_id].expected_shots)
+        totals = totals + AnonTaskStats(shots=done, errors=errors)
+        if totals.shots >= shots:
+            totals.seconds = time.perf_counter() - start
+            return strong_id, totals
+        # So many events are for the whole graph. From here on it goes as for a circuit without loops.
+        paused = time.perf_counter()
+        try:
+            compiled = _get_compiled(strong_id, state, by_passes=False)
+        except MemoryError:
+            compiled.decoder._whole_fails = True        # it only saves time
+        start += time.perf_counter() - paused
     while True:
         left = shots - totals.shots
         part = _counted_in_one_loop(compiled, left)

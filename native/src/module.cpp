@@ -1497,6 +1497,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_match(m);
     sdim_native::bind_decode_match_folded(m);
     sdim_native::bind_match_reach(m);
+    sdim_native::bind_tie_events(m);
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
@@ -1513,6 +1514,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_state_values(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
+    sdim_native::bind_loop_text(m);
     sdim_native::bind_stim_write(m);
     sdim_native::bind_periods(m);
     sdim_native::bind_text_read(m);
@@ -1548,6 +1550,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_gpu_out(m);
     sdim_native::bind_sample_decode(m);
     sdim_native::bind_poisson_marks(m);
+    sdim_native::bind_loop_rows(m);
     sdim_native::bind_poisson_fired(m);
 
     bind_dense_rows<uint8_t>(m);

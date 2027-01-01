@@ -180,13 +180,12 @@ class FoldedErrorModel:
         DetectorErrorModel with the detector numbers of the whole model, or None where that is too large. A LineBlock stands for its lines `count` times, the detectors of pass p moved by p * shift.
         Together they are the lines of `unroll()`, in another order.
         """
-        out = self._walk.sections(_CLASS_NAME_LIST)
-        if out is None:
+        found = self._sections()
+        if found is None:
             return None
-        detectors, observables, written, blocks, sections, any_table = out
+        detectors, observables, written, blocks, sections = found
         models = []
-        for shift, columns in sections:
-            model = self._model(columns, any_table, True, written, observables, [], [])
+        for shift, model in sections:
 
             def moved(t):
                 return t + shift if t < written else t - written + detectors
@@ -208,6 +207,19 @@ class FoldedErrorModel:
             out.append(LineBlock(count, models[2 * b + 1], shift))
             out.append(models[2 * b + 2])
         return tuple(out)
+
+    def _sections(self) -> tuple | None:
+        """
+        (detectors, observables, written, ((passes, detectors in a pass) of each block), ((shift, lines) of each section)) or
+        None, for `line_sections`. Here the detectors of the lines are below `written`, the observables follow them, and
+        `shift` is still to be added to the detectors.
+        """
+        out = self._walk.sections(_CLASS_NAME_LIST)
+        if out is None:
+            return None
+        detectors, observables, written, blocks, sections, any_table = out
+        return detectors, observables, written, blocks, [
+            (shift, self._model(columns, any_table, True, written, observables, [], [])) for shift, columns in sections]
 
     def _written(self, merge: bool, block: int = -1, passes: int = 0) -> DetectorErrorModel | None:
         out = self._walk.columns(self._objects, _CLASS_NAME_LIST, merge, block, passes)

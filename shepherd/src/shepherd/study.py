@@ -40,7 +40,7 @@ from shepherd.collect import collect
 from shepherd.experiment import Experiment
 from shepherd.noise_model import NoiseModel
 from shepherd.stats import TaskStats, read_stats_file
-from shepherd.task import Task, circuit_model
+from shepherd.task import Task, share_model
 
 
 def clean_p(p: float) -> float:
@@ -117,12 +117,11 @@ class Study:
                 if noiseless is None:
                     noiseless = exp.build(code)
                 circuit = model.apply(noiseless)
-                # The MagicDetectorErrorModel for a circuit with T gates (see Task.dem).
-                dem = circuit_model(circuit)
-                for dec in decoders:
+                tasks = [Task(circuit, dec, json_metadata=dict(meta)) for dec in decoders]
+                share_model(tasks)
+                for task in tasks:
                     out.append(Point(
-                        task=Task(circuit, dec, json_metadata=dict(meta), detector_error_model=dem),
-                        code=code, p=p,
+                        task=task, code=code, p=p,
                         max_shots=_budget(self.max_shots, code, p),
                         max_errors=_budget(self.max_errors, code, p)))
         return out
@@ -210,7 +209,7 @@ def plan(study: Study, *, results_dir: str | Path, where=None, ps=None,
         me = max_errors if max_errors is not None else pt.max_errors
         finished = s is not None and (s.shots >= ms or (me is not None and s.errors >= me))
         rows.append({**pt.metadata, "decoder": pt.task.decoder,
-                     "detectors": pt.task.dem().num_detectors,
+                     "detectors": pt.task._model().num_detectors,
                      "max_shots": ms, "max_errors": me,
                      "shots": s.shots if s else 0, "errors": s.errors if s else 0,
                      "done": finished})

@@ -455,6 +455,143 @@ def test_matching_goes_over_to_the_whole_graph(always, monkeypatch, edges_per_ev
     assert made._whole_pays(1) == (edges_per_event == 0 or 2 * made._ties > made._shots)
 
 
+def clumps(rng, detectors: int, step: int, shots: int) -> tuple:
+    """Rows of events in a few places, often at the first or the last detectors, as a tie is there more often than in a sample."""
+    out = []
+    for _ in range(shots):
+        events = []
+        for _ in range(rng.integers(1, 5)):
+            wide = int(rng.integers(1, 8)) * step
+            at = int(rng.choice([0, detectors - wide, rng.integers(0, detectors - wide)]))
+            events.append(at + rng.integers(0, wide, int(rng.integers(1, 9))))
+        out.append(np.unique(np.concatenate(events)))
+    ptr = np.concatenate([[0], np.cumsum([o.size for o in out])]).astype(np.int64)
+    det = np.concatenate(out).astype(np.int64)
+    return ptr, det, np.ones_like(det)
+
+
+def uneven_code(data: tuple, measured: tuple, passes: int) -> Circuit:
+    """A repetition code with a rate for each data qudit and each check, so that edges have few but different weights."""
+    n, m = len(data), len(measured)
+    head, body, tail = (Circuit(n + m, 2) for _ in range(3))
+
+    def checks(circuit, noisy):
+        for i, p in enumerate(data):
+            circuit.add_gate("N1", i, prob=p, noise_channel="f")
+        for i, p in enumerate(measured):
+            circuit.add_gate("CNOT", i, n + i)
+            circuit.add_gate("CNOT", i + 1, n + i)
+            if noisy:
+                circuit.add_gate("N1", n + i, prob=p, noise_channel="f")
+            circuit.add_gate("M", n + i)
+            circuit.add_gate("RESET", n + i)
+
+    head.add_gate("RESET", list(range(n + m)))
+    checks(head, True)
+    for i in range(m):
+        head.add_gate("DETECTOR", expr=f"rec[-{m - i}]")
+    checks(body, True)
+    checks(tail, False)
+    for circuit in (body, tail):
+        for i in range(m):
+            circuit.add_gate("DETECTOR", expr=f"rec[-{m - i}] + rec[-{2 * m - i}]")
+    tail.add_gate("M", list(range(n)))
+    for i in range(m):
+        tail.add_gate("DETECTOR", expr=f"rec[-{n - i}] + rec[-{n - i - 1}] + rec[-{n + m - i}]")
+    tail.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-{n}]")
+    return head + body * passes + tail
+
+
+@native
+@pytest.mark.skipif(not hasattr(sdim_native(), "tie_events"), reason="sdim._native without tie_events")
+def test_ties_without_the_whole_graph(always, monkeypatch):
+    """PyMatching decodes only what is around a tie, on the short graph, and gives the answer of the whole graph."""
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 1e9)
+    seen = {"ties": 0, "whole": 0, "alone": 0}
+    ties = _folded.FoldedMatching._decode_ties
+
+    def counted(self, shots, *rest):
+        left = ties(self, shots, *rest)
+        seen["ties"] += shots.size
+        seen["whole"] += left.size
+        return left
+
+    monkeypatch.setattr(_folded.FoldedMatching, "_decode_ties", counted)
+    rng = np.random.default_rng(8)
+    decoder = Decoder.lookup("pymatching")()
+    for seed in range(36):
+        if seed % 3:                            # regions that never meet, but come to the two ends of one long edge
+            n = int(rng.integers(3, 6))
+            rates = [[0.002, 0.08], [0.001, 0.01, 0.1], [0.02, 0.05]][seed % 4 % 3]
+            circuit = uneven_code(tuple(rng.choice(rates, n).tolist()), tuple(rng.choice(rates, n - 1).tolist()), 400 + 10 * seed)
+        else:
+            circuit = random_circuit(seed, 2, 400 + 10 * seed, equal=True)
+        made = decoder_for_circuit(decoder, circuit)
+        if not isinstance(made, _Folded):
+            continue
+        rows = clumps(rng, made.num_detectors, made.period.detectors, 400)
+        flat = decoder.compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
+        want = flat.decode_shots_sparse(*rows)
+        np.testing.assert_array_equal(made.decode_shots_sparse(*rows), want)
+        seen["alone"] += made._whole is None and made._ties == 0
+        np.testing.assert_array_equal(pickle.loads(pickle.dumps(made)).decode_shots_sparse(*rows), want)
+    assert seen["ties"] > 100 and 2 * seen["whole"] < seen["ties"] and seen["alone"] > 4, seen
+
+
+@native
+def test_a_tie_with_an_event_across_an_edge(always):
+    """The regions of the first event and of the others never meet, but an edge joins them, and the answer depends on it."""
+    circuit = uneven_code((0.002, 0.08, 0.002, 0.08), (0.001,) * 3, 1000)
+    decoder = Decoder.lookup("pymatching")()
+    made, flat = decoder_for_circuit(decoder, circuit), decoder.compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
+    assert isinstance(made, _Folded)
+    events = np.array([590, 591, 593, 601], dtype=np.int64)
+    for moved in range(-590, 2300, 3):
+        rows = np.array([0, 4], dtype=np.int64), events + moved, np.ones(4, dtype=np.int64)
+        np.testing.assert_array_equal(made.decode_shots_sparse(*rows), flat.decode_shots_sparse(*rows), err_msg=str(moved))
+
+
+@native
+def test_the_events_around_a_tie():
+    """`tie_events` against the steps written out: an event reaches the detectors within its distance to the boundary, and two
+    events belong together if a detector is in both reaches or an edge goes from one to the other."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components, dijkstra
+    native_ties = getattr(sdim_native(), "tie_events", None)
+    if native_ties is None:
+        pytest.skip("sdim._native without tie_events")
+    rng = np.random.default_rng(3)
+    for _ in range(40):
+        n = int(rng.integers(5, 60))
+        u, v = np.triu_indices(n, 1)
+        use = rng.random(u.size) < 3 / n
+        u, v, w = u[use], v[use], rng.integers(1, 9, int(use.sum()))
+        ends = np.concatenate([u, v])
+        order = np.argsort(ends, kind="stable")
+        start = np.concatenate([[0], np.cumsum(np.bincount(ends, minlength=n))]).astype(np.int64)
+        other = np.concatenate([v, u])[order].astype(np.int64)
+        length = np.concatenate([w, w])[order].astype(np.int64)
+        near = rng.integers(0, 12, n).astype(np.int64)
+        distance = dijkstra(csr_matrix((w, (u, v)), shape=(n, n)), directed=False)
+        # A way to the boundary is never longer than one by another detector.
+        near = np.min(distance + near, axis=1).astype(np.int64)
+        events = np.flatnonzero(rng.random(n) < 0.4).astype(np.int64)
+        if not events.size:
+            continue
+        inside = (distance[events] <= near[events][:, None]).astype(np.int64)
+        edge = np.eye(n, dtype=np.int64)
+        edge[u, v] = edge[v, u] = 1
+        meet = inside @ edge @ inside.T > 0
+        name = connected_components(csr_matrix(meet), directed=False)[1]
+        ptr = np.array([0, events.size], dtype=np.int64)
+        for k, event in enumerate(events):
+            moved, at, found = native_ties(start, other, length, np.stack([near] * 3), int(near.max()),
+                                           np.array([1, 0, 0, n], dtype=np.int64), ptr, events, np.zeros(1, dtype=np.int64),
+                                           np.array([0, 1], dtype=np.int64), np.array([event], dtype=np.int64))
+            assert moved.tolist() == [0]
+            assert found.tolist() == events[name == name[k]].tolist()
+
+
 def test_a_short_loop_is_written_out():
     """The border as it is set. Below it the model is that of `from_circuit`, from the walk where there is one."""
     for name in DECODERS:

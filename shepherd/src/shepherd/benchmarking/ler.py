@@ -133,6 +133,7 @@ from typing import Iterable, NamedTuple
 import numpy as np
 from sdim import Circuit
 
+from shepherd._loops import join, keeps_loops
 from shepherd.codes.css import CSSCode
 from shepherd.experiment import Experiment
 from shepherd.noise_model import Channel, GateNoise, NoiseModel, _while_paused
@@ -409,7 +410,11 @@ class LogicalErrorRate(Experiment, name="ler"):
         rounds = self.rounds_for(code)
         data = list(range(n))
         anc = list(range(n, n + m))
-        c = Circuit(n + (m if rounds else 0), q)
+        width = n + (m if rounds else 0)
+        # From the second round on every round is the same text, as a detector counts its records from the end.
+        kept = rounds - 1 if keeps_loops(rounds - 1) else 0
+        parts = []
+        c = Circuit(width, q)
         ops = c.operations
         num_meas = 0
         prev: list[int] | None = None       # absolute index of each check's last ancilla outcome
@@ -420,7 +425,10 @@ class LogicalErrorRate(Experiment, name="ler"):
         if x_basis:
             c.add_gates("H", data)          # |0> -> |+> on every data qudit
 
-        for _ in range(rounds):
+        for _ in range(2 if kept else rounds):
+            if kept and prev is not None:
+                parts, c = [(1, ops)], Circuit(width, q)
+                ops = c.operations
             c.add_gates("I", data)
             c.add_gate("TICK")
             if x_basis and m:
@@ -443,6 +451,8 @@ class LogicalErrorRate(Experiment, name="ler"):
                 c.add_gate("DETECTOR", expr=_expr(terms, q, num_meas))
             c.add_gate("TICK")
             prev = cur
+        if kept:
+            parts, c = [*parts, (kept, ops)], Circuit(width, q)
 
         if rounds == 0:
             c.add_gates("I", data)
@@ -460,7 +470,7 @@ class LogicalErrorRate(Experiment, name="ler"):
         for row in lz:
             terms = [(int(row[j]), first + int(j)) for j in np.nonzero(row)[0]]
             c.add_gate("LOGICAL_OBSERVABLE", expr=_expr(terms, q, num_meas))
-        return c
+        return join(width, q, [*parts, (1, c.operations)]) if kept else c
 
     def noise_model(self, model: NoiseModel) -> NoiseModel:
         """

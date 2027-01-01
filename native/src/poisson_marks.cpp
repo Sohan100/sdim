@@ -51,40 +51,8 @@ SDIM_PR_INLINE uint64_t high_product(uint64_t x, uint64_t y) {
     return ((x >> 32) * y + ((x & 0xFFFFFFFFu) * y >> 32)) >> 32;
 }
 
-// The records of the shots of a tile, all zero between tiles. T is the type of a residue. At q = 2 there are none.
-template <class T>
-struct Marks {
-    size_t words = 0, summaries = 0, stride = 0;  // of one shot, in words of 64 bits
-    size_t width = 0;
-    std::vector<uint64_t> bits;                   // words, then summaries, for each shot
-    std::vector<T> residue;                       // `width` for each shot at q > 2
-    bool clean = true;                            // false while events are in the records
-    bool touched = false;                         // whether an event came since the last read_marks
-
-    void shape(size_t shots, size_t columns, bool residues) {
-        words = (columns + 63) / 64;
-        summaries = (words + 63) / 64;
-        stride = words + summaries;
-        width = columns;
-        if (!clean) {
-            bits.clear();
-            residue.clear();
-        }
-        // Zeros stay zeros, so a record of another size needs no new ones.
-        bits.resize(std::max(bits.size(), shots * stride + 1), 0);
-        if (residues) {
-            residue.resize(std::max(residue.size(), shots * columns + 1), 0);
-        }
-        clean = false;
-        touched = false;
-    }
-
-    size_t bytes() const { return 8 * bits.size() + sizeof(T) * residue.size(); }
-};
-
 // The records of a thread, kept from call to call: new pages for them would cost more than a small call. Records
 // above kKeptBytes are freed again.
-constexpr size_t kKeptBytes = size_t{1} << 23;
 
 template <class T>
 Marks<T>& thread_marks() {
@@ -100,29 +68,75 @@ void release(Marks<T>& marks) {
     }
 }
 
+// Where the events of a shot go. SamePlace: to the record of the shot, with the columns as they are.
+struct Spot {
+    uint64_t record;
+    int64_t shift = 0;      // of the detectors
+    bool drawn = true;      // false for an event of a shot that nobody asked for
+};
+struct SamePlace {
+    SDIM_PR_INLINE Spot spot(uint64_t shot) const { return {shot}; }
+    SDIM_PR_INLINE uint64_t column(uint64_t t, const Spot&) const { return t; }
+    void next_tile() {}
+};
+// PassPlace: to the record of the shot of the model, with the detectors of its pass.
+struct PassPlace {
+    uint64_t shots, passes;
+    int64_t shift, step;
+    uint64_t detectors;     // of the section
+    int64_t observables;    // from its first observable to that of the model
+    uint64_t tile_shots;
+    uint64_t shot, pass;    // of the first shot of the tile
+
+    PassPlace(const Passes& s, const PassRows& rows, int64_t from, int64_t size)
+        : shots(static_cast<uint64_t>(rows.shots)), passes(static_cast<uint64_t>(s.passes)), shift(s.shift), step(s.step),
+          detectors(static_cast<uint64_t>(s.detectors)), observables(rows.detectors - s.detectors),
+          tile_shots(static_cast<uint64_t>(size)), shot(static_cast<uint64_t>(from * size) % shots),
+          pass(static_cast<uint64_t>(from * size) / shots) {}
+
+    SDIM_PR_INLINE Spot spot(uint64_t at) const {
+        const uint64_t all = shot + at, more = all < shots ? 0 : all / shots, p = pass + more;
+        return {all - more * shots, shift + static_cast<int64_t>(p) * step, p < passes};
+    }
+    SDIM_PR_INLINE uint64_t column(uint64_t t, const Spot& to) const {
+        return t + static_cast<uint64_t>(t < detectors ? to.shift : observables);
+    }
+    void next_tile() {
+        shot += tile_shots;
+        pass += shot / shots;
+        shot %= shots;
+    }
+};
+
 // q = 2: a flip of column t. `one` is 0 for an entry that the event does not take.
 SDIM_PR_INLINE void flip_bit(uint64_t* record, size_t words, uint64_t t, uint64_t one) {
     record[t >> 6] ^= one << (t & 63);
     record[words + (t >> 12)] |= uint64_t{1} << ((t >> 6) & 63);
 }
 
-template <class Entry>
+template <class Entry, class Place>
 struct Flip {
     const EventPlan2<Entry>& p;
     Marks<uint8_t>& marks;
+    const Place& place;
 
     SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
                                    const int* which, Seen& seen, uint8_t*) const {
         marks.touched = marks.touched || n > 0;
+        const Place here = place;       // a copy, since the marks could be its numbers for all that the compiler knows
         const int64_t width = f[kWidth];
         if (width) {
             const Entry* entry = p.entry + f[kEntry];
             for (int i = 0; i < n; ++i) {
                 const Entry* e = entry + static_cast<size_t>(at.source[i]) * static_cast<size_t>(width);
-                uint64_t* record = marks.bits.data() + at.base[i] * marks.stride;
+                const Spot to = here.spot(at.base[i]);
+                if (!to.drawn) {
+                    continue;
+                }
+                uint64_t* record = marks.bits.data() + to.record * marks.stride;
                 const unsigned pick = at.pick[i];
                 for (int64_t k = 0; k < width; ++k) {
-                    flip_bit(record, marks.words, static_cast<uint64_t>(e[k]) >> kMaskBits,
+                    flip_bit(record, marks.words, here.column(static_cast<uint64_t>(e[k]) >> kMaskBits, to),
                              (0x6996u >> (e[k] & pick)) & 1u);
                 }
             }
@@ -142,12 +156,16 @@ struct Flip {
                     continue;
                 }
             }
-            uint64_t* record = marks.bits.data() + at.base[j] * marks.stride;
+            const Spot to = here.spot(at.base[j]);
+            if (!to.drawn) {
+                continue;
+            }
+            uint64_t* record = marks.bits.data() + to.record * marks.stride;
             for (int64_t r = 0; r < rank; ++r) {
                 const bool take = once ? factor[r] != 0 : (value[8 * (r >> 5)] >> (63 - (r & 31))) & 1;
                 if (take) {
                     for (int64_t e = row[r]; e < row[r + 1]; ++e) {
-                        flip_bit(record, marks.words, static_cast<uint64_t>(p.entry[e]) >> kMaskBits, 1);
+                        flip_bit(record, marks.words, here.column(static_cast<uint64_t>(p.entry[e]) >> kMaskBits, to), 1);
                     }
                 }
             }
@@ -155,17 +173,18 @@ struct Flip {
     }
 };
 
-template <class T, class Mod>
+template <class T, class Mod, class Place>
 struct AddResidues {
     const EventPlanQ& p;
     Marks<T>& marks;
     Mod mod;
+    const Place& place;
 
-    SDIM_PR_INLINE void add(uint64_t shot, const uint64_t* e, int64_t n, uint64_t a) const {
-        uint64_t* record = marks.bits.data() + shot * marks.stride;
-        T* row = marks.residue.data() + shot * marks.width;
+    SDIM_PR_INLINE void add(const Place& here, const Spot& to, const uint64_t* e, int64_t n, uint64_t a) const {
+        uint64_t* record = marks.bits.data() + to.record * marks.stride;
+        T* row = marks.residue.data() + to.record * marks.width;
         for (int64_t k = 0; k < n; ++k) {
-            const uint64_t t = e[k] & 0xFFFFFFFFu;
+            const uint64_t t = here.column(e[k] & 0xFFFFFFFFu, to);
             const uint64_t sum = uint64_t{row[t]} + mod.times(a, e[k] >> 32);
             row[t] = static_cast<T>(sum >= mod.q ? sum - mod.q : sum);
             record[t >> 6] |= uint64_t{1} << (t & 63);
@@ -176,20 +195,24 @@ struct AddResidues {
     SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
                                    const int* which, Seen& seen, uint8_t*) const {
         marks.touched = marks.touched || n > 0;
+        const Place here = place;       // a copy, since the marks could be its numbers for all that the compiler knows
         const int64_t width = f[kKind] == kLine ? f[kWidth] : 0;
         const int64_t rank = f[kRank];
         for (int j = 0; j < n; ++j) {
             const int i = which ? which[j] : j;
             const auto source = static_cast<int64_t>(at.source[j]);
             const uint64_t* value = w.values(words, i);
-            const uint64_t shot = at.base[j];
+            const Spot to = here.spot(at.base[j]);
+            if (!to.drawn) {
+                continue;
+            }
             if (width) {
-                add(shot, p.entry + f[kEntry] + source * width, width, 1 + high_product(value[0], mod.q - 1));
+                add(here, to, p.entry + f[kEntry] + source * width, width, 1 + high_product(value[0], mod.q - 1));
                 continue;
             }
             const int64_t* row = p.entries + f[kRow] + source * rank;
             if (f[kKind] == kLine) {
-                add(shot, p.entry + row[0], row[1] - row[0], 1 + high_product(value[0], mod.q - 1));
+                add(here, to, p.entry + row[0], row[1] - row[0], 1 + high_product(value[0], mod.q - 1));
                 continue;
             }
             const uint64_t* factor = nullptr;
@@ -212,7 +235,7 @@ struct AddResidues {
                     x *= mod.q;
                 }
                 if (a) {
-                    add(shot, p.entry + row[r], row[r + 1] - row[r], a);
+                    add(here, to, p.entry + row[r], row[r + 1] - row[r], a);
                 }
             }
         }
@@ -296,13 +319,18 @@ void read_marks(Marks<T>& marks, size_t shots, size_t lo, size_t hi, size_t dete
     }
 }
 
+// At q = 2 an event of a small span with a pick of 0 flips nothing. The other blocks get only the events that stay.
+struct FlipsOf {
+    bool residues;
+    SDIM_PR_INLINE bool operator()(const int64_t* f) const { return !residues && f[kWidth] != 0; }
+};
+
 // Draws tiles first .. first + n - 1 and appends the shots from .. to - 1, counted from the first shot of the first
 // tile. With `few` (one tile) only those shots are drawn, without count tables, and false says that they need them.
 template <class V, class T, class Plan, class Add>
 SDIM_PR_INLINE bool sparse_tiles(const Plan& p, int64_t first, int64_t n, int64_t from, int64_t to, Marks<T>& marks,
                                  size_t detectors, bool residues, Few* few, SparseOut& out, Add add) {
-    // At q = 2 an event of a small span with a pick of 0 flips nothing. The other blocks get only the events that stay.
-    const auto flips = [residues](const int64_t* f) { return !residues && f[kWidth] != 0; };
+    const FlipsOf flips{residues};
     // There are no rows, and at.base is the shot.
     if (few) {
         if (!draw_tiles<V>(p, first, 1, nullptr, few, flips, add, [](int64_t) {})) {
@@ -321,19 +349,31 @@ SDIM_PR_INLINE bool sparse_tiles(const Plan& p, int64_t first, int64_t n, int64_
     });
 }
 
+// Draws tiles for the passes of a section, whose events stay in the records.
+template <class V, class Plan, class Add>
+SDIM_PR_INLINE bool pass_tiles(const Plan& p, int64_t first, int64_t n, bool residues, PassPlace& place, Add add) {
+    return draw_tiles<V>(p, first, n, nullptr, nullptr, FlipsOf{residues}, add, [&](int64_t) { place.next_tile(); });
+}
+
+// What to draw: the shots of tiles as rows, or with `place` the events of `n` tiles into `passes`.
 struct Call {
     int64_t first, n, from, to;
     size_t columns, detectors;
     uint64_t q, nprime;
     int64_t per_word;
+    PassPlace* place = nullptr;
+    PassRows* passes = nullptr;
 };
 
 template <class V, class Entry>
 SDIM_PR_INLINE bool draw_bits(const EventPlan2<Entry>& p, const Call& c, Few* few, SparseOut& out) {
+    if (c.place) {
+        return pass_tiles<V>(p, c.first, c.n, false, *c.place, Flip<Entry, PassPlace>{p, c.passes->bytes, *c.place});
+    }
     Marks<uint8_t>& marks = thread_marks<uint8_t>();
     marks.shape(static_cast<size_t>(few ? few->n : p.shots), c.columns, false);
     const bool drawn = sparse_tiles<V>(p, c.first, c.n, c.from, c.to, marks, c.detectors, false, few, out,
-                                       Flip<Entry>{p, marks});
+                                       Flip<Entry, SamePlace>{p, marks, SamePlace{}});
     // Without the count tables the events of some blocks can be in the records.
     if (drawn) {
         release(marks);
@@ -341,12 +381,27 @@ SDIM_PR_INLINE bool draw_bits(const EventPlan2<Entry>& p, const Call& c, Few* fe
     return drawn;
 }
 
+template <class T>
+Marks<T>& marks_of(PassRows& rows) {
+    if constexpr (sizeof(T) == 1) {
+        return rows.bytes;
+    } else if constexpr (sizeof(T) == 2) {
+        return rows.pairs;
+    } else {
+        return rows.words;
+    }
+}
+
 template <class V, class T, class Mod>
 SDIM_PR_INLINE bool draw_typed(const EventPlanQ& p, const Call& c, Few* few, SparseOut& out) {
+    if (c.place) {
+        return pass_tiles<V>(p, c.first, c.n, true, *c.place,
+                             AddResidues<T, Mod, PassPlace>{p, marks_of<T>(*c.passes), {p.q, p.nprime}, *c.place});
+    }
     Marks<T>& marks = thread_marks<T>();
     marks.shape(static_cast<size_t>(few ? few->n : p.shots), c.columns, true);
     const bool drawn = sparse_tiles<V>(p, c.first, c.n, c.from, c.to, marks, c.detectors, true, few, out,
-                                       AddResidues<T, Mod>{p, marks, {p.q, p.nprime}});
+                                       AddResidues<T, Mod, SamePlace>{p, marks, {p.q, p.nprime}, SamePlace{}});
     if (drawn) {
         release(marks);
     }
@@ -517,6 +572,61 @@ bool event_rows(const EventPlanQ& plan, const SparseTiles& which, SparseOut& out
     EventPlanQ own = plan;
     own.stride = 1;
     return residues_with(own, call_of(plan, which, plan.q, plan.nprime, plan.per_word), which.n ? &few : nullptr, out, isa);
+}
+
+namespace {
+
+// `use` with the records for residues below q.
+template <class Use>
+void with_marks(PassRows& rows, uint64_t q, Use use) {
+    if (q <= 1 << 8) {
+        use(rows.bytes);
+    } else if (q <= 1 << 16) {
+        use(rows.pairs);
+    } else {
+        use(rows.words);
+    }
+}
+
+Call pass_call(const Passes& s, int64_t from, int64_t tiles, PassPlace& place, PassRows& rows, uint64_t q, uint64_t nprime,
+               int64_t per_word) {
+    return {s.first + from, tiles, 0, 0, 0, 0, q, nprime, per_word, &place, &rows};
+}
+
+}  // namespace
+
+void begin_pass_rows(PassRows& rows, uint64_t q, int64_t shots, int64_t detectors, int64_t observables) {
+    rows.shots = shots, rows.detectors = detectors, rows.observables = observables;
+    with_marks(rows, q, [&](auto& marks) {
+        marks.shape(static_cast<size_t>(shots), static_cast<size_t>(detectors + observables), q != 2);
+    });
+}
+
+void read_pass_rows(PassRows& rows, uint64_t q, SparseOut& out) {
+    with_marks(rows, q, [&](auto& marks) {
+        const auto shots = static_cast<size_t>(rows.shots);
+        read_marks(marks, shots, 0, shots, static_cast<size_t>(rows.detectors), q != 2, out);
+        marks.clean = true;
+    });
+}
+
+template <class Entry>
+bool pass_events(const EventPlan2<Entry>& plan, const Passes& section, int64_t from, int64_t tiles, PassRows& rows, Isa isa) {
+    EventPlan2<Entry> own = plan;
+    own.stride = 1;
+    PassPlace place(section, rows, from, plan.shots);
+    SparseOut none;
+    return bits_with(own, pass_call(section, from, tiles, place, rows, 2, 0, 1), nullptr, none, isa);
+}
+template bool pass_events(const EventPlan2<uint32_t>&, const Passes&, int64_t, int64_t, PassRows&, Isa);
+template bool pass_events(const EventPlan2<uint64_t>&, const Passes&, int64_t, int64_t, PassRows&, Isa);
+
+bool pass_events(const EventPlanQ& plan, const Passes& section, int64_t from, int64_t tiles, PassRows& rows, Isa isa) {
+    EventPlanQ own = plan;
+    own.stride = 1;
+    PassPlace place(section, rows, from, plan.shots);
+    SparseOut none;
+    return residues_with(own, pass_call(section, from, tiles, place, rows, plan.q, plan.nprime, plan.per_word), nullptr, none, isa);
 }
 
 void bind_poisson_marks(nb::module_& m) {
