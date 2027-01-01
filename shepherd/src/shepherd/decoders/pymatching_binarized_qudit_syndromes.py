@@ -218,6 +218,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
     edge_line = None
     edge_line_scale = None
     _lines_model = None
+    # A reference to _near and the tables of _loop_tables made from it.
+    _shots_tables = None
 
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_u: np.ndarray, edge_cu: np.ndarray, edge_v: np.ndarray, edge_cv: np.ndarray,
@@ -248,6 +250,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # `_clock.guard` of the graph: None until a shot goes to PyMatching, False when no shot can
         # pass the limit of PyMatching's times.
         self._clock = None
+        self.__dict__.pop("_batch_obs", None)
         if not self._build_native(columns):
             self._batch = _batch_applies(self)
             self._matching = _matching_graph(self)
@@ -259,6 +262,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             has_edge[self.edge_u] = True
             has_edge[self.edge_v[self.edge_v >= 0]] = True
             self._matchable = has_edge[:self._num_nodes]
+        if self._batch and "_matching" in self.__dict__:
+            self._observables()    # the graph has already read its fault ids
         # The graph with the observables as its only fault ids and `certify`'s tables, made on
         # the first block that `_decode_certified` may decode once they pay (`_worth_building`):
         # None until then, False when it may not.
@@ -298,8 +303,19 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if "_adj_start" in state:
                 for name in _LIFT:
                     state.pop(name, None)
-        # `_near` and the tables of `_loop_tables` made from it.
-        self._shots_tables = None
+        state.pop("_shots_tables", None)
+
+    def _observables(self):
+        """Keep the labels the first binary solver read, even when a later
+        call decides by the clock to make new tables or discard the lift.
+        """
+        state = self.__dict__
+        if not state.get("_batch") or type(self) is not CompiledMatchingDecoder:
+            return self.edge_obs
+        obs = state.get("_batch_obs")
+        if obs is None:
+            obs = state.setdefault("_batch_obs", np.array(self.edge_obs, copy=True))
+        return obs
 
     def _build_native(self, found=None) -> bool:
         """
@@ -322,7 +338,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         module, edges of other types than `_build_native` names, or edges that call refuses.
         """
         u, cu, v, cv, w, obs = (self.edge_u, self.edge_cu, self.edge_v, self.edge_cv, self.edge_weight,
-                                self.edge_obs)
+                                self.__dict__.get("_batch_obs", self.edge_obs))
         nd, no = self.num_detectors, self.num_observables
         if not (type(u) is type(cu) is type(v) is type(cv) is type(w) is type(obs) is np.ndarray
                 and u.dtype == cu.dtype == v.dtype == cv.dtype == obs.dtype == np.int64
@@ -405,6 +421,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         The PyMatching graph of a decoder that `_load_native` left without one. Threads that need
         it at the same time may each make one, and all of them use the one that is kept.
         """
+        if self._batch:
+            self._observables()    # also for the public check-matrix loader
         edges = self
         fixed = self.__dict__.get("_fixed_edges")
         if fixed is not None:
@@ -474,7 +492,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if len(below):
             out[below] = graph.decode_batch(fired[below])[:, :no]
         for row, edges in past.items():
-            out[row] = np.asarray(self.edge_obs)[edges].reshape(len(edges), no).sum(axis=0) % 2
+            out[row] = np.asarray(self._observables())[edges].reshape(len(edges), no).sum(axis=0) % 2
         return out
 
     def __getattr__(self, name: str):
@@ -523,7 +541,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order],
                     coef_u, coef_v, _inverses_of(coef_u, d), _inverses_of(coef_v, d),
                     np.ascontiguousarray(
-                        np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d))
+                        np.asarray(self._observables(), dtype=np.int64).reshape(len(edge_u), self.num_observables) % d))
         # Every array is finished before any is published, and all are published by one
         # dict update, so a thread that reads them sees none of them or all of them, complete.
         adj_start, adj_other, adj_edge, coef_u, coef_v, inv_u, inv_v, obs = lift
@@ -553,7 +571,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         native = _native_lift()
         nd, no = self.num_detectors, self.num_observables
-        cu, cv, obs = self.edge_cu, self.edge_cv, self.edge_obs
+        cu, cv, obs = self.edge_cu, self.edge_cv, self._observables()
         m = len(edge_u)
         if (native is None or type(d) is not int or not 0 < d < 1 << 63 or type(nd) is not int
                 or not 0 <= nd < 1 << 62 or type(no) is not int or not 0 <= no < 1 << 62
@@ -593,6 +611,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # The pickle carries the edges' lines, not the model they are read from.
         self._find_edge_lines()
         state = self.__dict__.copy()
+        if "_batch_obs" in state:
+            state["edge_obs"] = state.pop("_batch_obs").copy()
         fixed = state.get("_fixed_edges")
         if fixed is not None:
             # copy.copy passes this state straight to the other decoder.
@@ -636,7 +656,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             cu_rows, cv_rows, obs_rows = self._coef_u, self._coef_v, self._obs
         else:
             cu_rows, cv_rows = self.edge_cu, self.edge_cv
-            obs_rows = np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables)
+            obs = self.__dict__.get("_batch_obs", self.edge_obs)
+            obs_rows = np.asarray(obs, dtype=np.int64).reshape(len(edge_u), self.num_observables)
         keys = [tuple(sorted([(u, cu)] + ([(v, cv)] if v >= 0 else [])
                              + [(nd + o, c) for o, c in enumerate(obs) if c]))
                 for u, cu, v, cv, obs in zip(*(np.asarray(a, dtype=np.int64).tolist() for a in (
@@ -804,11 +825,18 @@ class CompiledMatchingDecoder(CompiledDecoder):
         costs = self._costs
         if (self._certified is None and (shots > _FEW_SHOTS or costs[5] >= self._few_due) and np.little_endian
                 and not packed.leaves):      # better tables would leave such shots too
-            if self._certifies(shots, True, few=True):
-                return self._decode_few(detections)
-            # The calls before this one must pay for them, as the shots of one call are too few.
-            cost = self._build_cost(costs[6] is not False)
-            self._few_due = _FEW_AMORTIZE * cost if local else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
+            if (local and shots <= _FEW_SHOTS and costs[1] is None and costs[5] == 0
+                    and _BUILD_SCALE and "_build_cost" not in self.__dict__):
+                # There is no timing yet, so _worth_building would refuse.
+                # Wait at least for the cheapest per-edge work before
+                # checking the full cost of the installed kernels.
+                self._few_due = _FEW_AMORTIZE * _BUILD_SCALE * len(self.edge_u) * _NATIVE_BUILD_SECONDS_PER_EDGE[True]
+            else:
+                if self._certifies(shots, True, few=True):
+                    return self._decode_few(detections)
+                # The calls before this one must pay for them, as the shots of one call are too few.
+                cost = self._build_cost(costs[6] is not False)
+                self._few_due = _FEW_AMORTIZE * cost if local else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
         began = time.perf_counter()
         predictions = packed(detections, self)
         if predictions is not None:
@@ -1358,11 +1386,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if not check_parts:
                 make = getattr(native, "_match_tables_first", make)
             made = None
-            edges = self.edge_u, self.edge_v, self.edge_weight, self.edge_obs
+            edges = self.edge_u, self.edge_v, self.edge_weight, self._observables()
             if (make is not None and 0 < self.num_observables <= 64
                     and all(isinstance(a, np.ndarray) and a.flags.c_contiguous and a.flags.aligned and a.dtype == t
                             for a, t in zip(edges, (np.int64, np.int64, np.float64, np.int64)))
-                    and self.edge_obs.shape == (len(self.edge_u), self.num_observables)):
+                    and edges[3].shape == (len(self.edge_u), self.num_observables)):
                 made = make(self._num_nodes, *edges)
                 if check_parts or self._num_nodes > _MANY_NODES:
                     made = self._without_guard(made)
@@ -1594,7 +1622,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return False
         if costs[6] is None:
             self._build_lift()
-            costs[6] = coboundary(self._num_nodes, self._edge_u, self._edge_v, self.edge_obs,
+            costs[6] = coboundary(self._num_nodes, self._edge_u, self._edge_v, self._observables(),
                                   self.num_observables, self._adj_start, self._adj_other, self._adj_edge)
         return pays(costs[6])
 
@@ -2098,7 +2126,7 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     if not bool(np.all(np.abs(decoder.edge_weight) <= _MAX_EDGE_WEIGHT)):
         return False
     found = tables(decoder._num_nodes, decoder._edge_u, decoder._edge_v, decoder.edge_weight,
-                   decoder.edge_obs, decoder.num_observables, decoder._adj_start, decoder._adj_other,
+                   decoder._observables(), decoder.num_observables, decoder._adj_start, decoder._adj_other,
                    decoder._adj_edge)
     if found is None:
         return False
@@ -2172,7 +2200,7 @@ def _first_matching(decoder, masks=False):
     matching = _FirstMatching(core)
     fault_ids = None
     if decoder._batch:
-        obs = np.asarray(decoder.edge_obs, dtype=np.int64).reshape(len(decoder.edge_u), -1)
+        obs = np.asarray(decoder._observables(), dtype=np.int64).reshape(len(decoder.edge_u), -1)
         fault_ids = np.nonzero(obs % 2)
     _add_edges(matching, decoder, fault_ids)
     if decoder._batch:
@@ -2257,7 +2285,7 @@ def _matching_graph(decoder: CompiledMatchingDecoder, masks: bool = False) -> py
         fault_ids = None
         if decoder._batch:
             m = len(decoder.edge_u)
-            fault_ids = np.nonzero(np.asarray(decoder.edge_obs, dtype=np.int64).reshape(m, -1) % 2)
+            fault_ids = np.nonzero(np.asarray(decoder._observables(), dtype=np.int64).reshape(m, -1) % 2)
         if len(decoder.edge_u) >= _CHECK_MATRIX_MIN_EDGES:
             matching = _graph_from_check_matrix(decoder, fault_ids)
     if matching is None:
@@ -2373,7 +2401,7 @@ def _graph_from_columns(decoder: CompiledMatchingDecoder, faulted: bool) -> pyma
     if not jit_enabled():
         return None
     u, v, w = decoder.edge_u, decoder.edge_v, decoder.edge_weight
-    obs = decoder.edge_obs if faulted else _NO_OBS
+    obs = decoder._observables() if faulted else _NO_OBS
     if not (type(u) is type(v) is type(w) is type(obs) is np.ndarray and u.ndim == v.ndim == w.ndim == 1
             and u.dtype == v.dtype == obs.dtype == np.int64 and w.dtype == np.float64):
         return None
@@ -2515,7 +2543,7 @@ def _match_tables(decoder: CompiledMatchingDecoder, found: tuple):
     n, _, _, wide, _, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, _ = found
     made = make(n, wide, ball_ptr, ball_node, ball_dist, radius, int(cycle), p, to_boundary,
                 integer_weights(decoder.edge_weight)[0],
-                _masks(decoder.edge_obs, len(decoder._edge_u), decoder.num_observables),
+                _masks(decoder._observables(), len(decoder._edge_u), decoder.num_observables),
                 decoder._adj_start, decoder._adj_other, decoder._adj_edge)
     return decoder._without_guard(made) if made.usable else None
 
@@ -2533,8 +2561,10 @@ def _few_rows(decoder: CompiledMatchingDecoder, tables=None, *most):
         return None
     if tables is not None and _native_match() is None:
         return None         # the tables are of no use without `decode_match`
-    return make(tables, decoder._matchable.astype(np.uint8), decoder.num_detectors, decoder.num_observables, *most,
-                graph="_matching" in decoder.__dict__)
+    # MatchRows copies the mask. Its bool entries are already bytes.
+    mask = decoder._matchable
+    raw = mask.view(np.uint8) if mask.dtype == np.bool_ and mask.flags.c_contiguous else mask.astype(np.uint8)
+    return make(tables, raw, decoder.num_detectors, decoder.num_observables, *most, graph="_matching" in decoder.__dict__)
 
 
 def _lift_rows(decoder: CompiledMatchingDecoder, *, direct=False):

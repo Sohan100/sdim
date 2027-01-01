@@ -621,3 +621,36 @@ else:
 import pymatching
 assert first is pymatching._cpp_pymatching
 """)
+
+
+@pytest.mark.parametrize("tick, public", [(0.0000001, False), (0.05, False), (0.05, True)])
+def test_binary_solvers_keep_the_same_observables(tick, public):
+    _run(f"tick, public = {tick!r}, {public!r}\n" + """
+import copy, itertools
+from types import SimpleNamespace
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+u = np.arange(6, dtype=np.int64)
+v = u - 1
+obs = np.eye(6, 1, dtype=np.int64)
+d = matching.CompiledMatchingDecoder(
+    dimension=2, num_detectors=6, num_observables=1, edge_u=u, edge_v=v,
+    edge_cu=np.ones_like(u), edge_cv=np.where(v < 0, 0, 1),
+    edge_obs=obs, edge_weight=np.ones(6))
+matching.time = SimpleNamespace(perf_counter=itertools.count(1., tick).__next__)
+shot = np.eye(1, 6, 3, dtype=np.int64)
+if public:
+    import pymatching
+    assert type(d._matching) is pymatching.Matching
+else:
+    assert d.decode_shots(shot).item() == 1
+obs[:] = 0
+assert [d.decode_shots(shot).item() for _ in range(6)] == [1] * 6
+other = copy.copy(d)
+assert other.decode_shots(shot).item() == 1
+other.edge_obs[:] = 0
+d._forget_graphs()
+assert sparse(d, shot).item() == 1
+assert d.decode_shots(np.repeat(shot, 128, axis=0)).all()
+assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 1
+""")
