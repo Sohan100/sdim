@@ -44,6 +44,52 @@ def test_sparse_predictions_on_sampler_rows(q):
         np.testing.assert_array_equal(decoder.decode_shots_sparse(*rows), decoder.decode_shots(dense))
 
 
+@pytest.mark.parametrize("q", [2, 3, 4, 5, 6, 65537, 2147483646, 2147483647])
+def test_sparse_lift_skips_empty_rows_in_each_block(monkeypatch, q):
+    u = np.array([0, 0, 1, 2, 3], np.int64)
+    v = np.array([-1, 1, 2, -1, -1], np.int64)
+    decoder = matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=4, num_observables=2, edge_u=u, edge_v=v,
+        edge_cu=np.ones_like(u), edge_cv=np.where(v < 0, 0, q - 1),
+        edge_obs=np.array([[1, q-1], [0, 0], [0, 0], [0, 0], [0, 0]], np.int64),
+        # The last edge also keeps qubits on the lift path.
+        edge_weight=np.array([1., 1., 1., 1., 0.]))
+    assert not decoder._batch
+    data = np.zeros((411, 4), np.int64)
+    data[[0, 7, 93, 200, 211, 405]] = [
+        [q, 0, 0, 0], [-1, 0, 0, 0], [2, 0, -2, 0],
+        [0, 0, 0, 1], [-(2**63), 0, 0, 1], [q-1, 0, 0, 0]]
+    expected = decoder.decode_shots(data)
+    raw = worker._sparse_rows(data)
+    rows = raw.offsets, raw.detector_index, raw.value
+    original = tuple(a.copy() for a in rows)
+    sizes = []
+    dense = SparseDetectors.to_dense
+
+    def measure(batch, width):
+        sizes.append(batch.num_shots)
+        return dense(batch, width)
+
+    monkeypatch.setattr(SparseDetectors, "to_dense", measure)
+    monkeypatch.setattr(matching, "_BLOCK_ENTRIES", 100 * 4)
+    np.testing.assert_array_equal(decoder.decode_shots_sparse(*rows), expected)
+    assert sizes == [3, 2, 11]  # last short block uses the ordinary few-shot reader
+    for got, want in zip(rows, original):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("method", ["decode_shots", "_decode_blocks"])
+def test_sparse_lift_respects_rebound_dense_method(monkeypatch, method):
+    decoder = hand_built("repetition", 3, 7)
+    other = hand_built("surface", 3, 7)
+    monkeypatch.setattr(decoder, method, getattr(other, method))
+    data = np.zeros((100, decoder.num_detectors), np.int64)
+    data[0, 0] = 1
+    raw = worker._sparse_rows(data)
+    with pytest.raises(ValueError, match="detections must have shape"):
+        decoder.decode_shots_sparse(raw.offsets, raw.detector_index, raw.value)
+
+
 def test_sparse_qubits_need_no_dense_rows(monkeypatch):
     decoder = hand_built("repetition", 2, 13)
     # Include a detector that has no edge, past the end of the matching graph.

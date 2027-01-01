@@ -30,7 +30,9 @@
 #include <nanobind/stl/unique_ptr.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -41,6 +43,7 @@
 #include "interrupt.hpp"
 #include "light_solution.hpp"
 #include "shot_decoder.hpp"
+#include "unread_parts.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -78,8 +81,11 @@ struct GrowthEdge {
     uint32_t back;       // its inverse
 };
 
+enum class Correction { solve, binary, charge };
+
 struct GrowthTables {
     uint32_t q = 2;
+    Correction correction = Correction::solve;
     int64_t detectors = 0;
     int64_t observables = 0;
     std::vector<int64_t> begin;     // by detector, into `incident`
@@ -88,11 +94,73 @@ struct GrowthTables {
     std::vector<GrowthEdge> edges;
     std::vector<uint32_t> moved;    // (edges, observables)
     std::vector<uint8_t> moves;     // whether an edge moves any observable
+    std::vector<uint8_t> unread;
+    std::vector<uint32_t> unread_factor;
+    int64_t unread_cells = 0;
     // Edge lengths and partners (shepherd/decoders/_union_find_weighted.py), empty without them.
     std::vector<int32_t> length;
     std::vector<int64_t> partner_begin;
     std::vector<int32_t> partner;
+    bool moves_inside = false;
+    bool signed_gains = true;
 };
+
+// In a component with inconsistent gains a grown cycle may send the shot
+// back to the other decoder. Retain that component even if it moves nothing.
+void unread_parts(GrowthTables& t) {
+    if (!t.length.empty() || t.edges.empty()) return;
+    sdim_native::UnreadPartsBuilder parts(t.detectors);
+    bool unit_gains = true;
+    for (std::size_t e = 0; e < t.edges.size(); ++e) {
+        const auto& edge = t.edges[e];
+        parts.add(edge.side[0].det, edge.side[1].det, t.moves[e] != 0);
+        unit_gains &= edge.side[1].det < 0 || edge.gain == 1;
+    }
+    auto result = parts.finish();
+    if (result.skip.empty()) return;
+    // Opposite coefficients admit the constant factor one in any dimension.
+    if (!unit_gains) {
+        bool pruned = false;
+        std::vector<uint32_t> y(t.detectors, 0);
+        std::vector<int32_t> group;
+        for (int32_t root = 0; root < t.detectors; ++root) {
+            if (!result.skip[root] || y[root]) continue;
+            y[root] = 1;
+            bool compatible = true;
+            group.clear();
+            group.push_back(root);
+            for (std::size_t j = 0; j < group.size(); ++j) {
+                const int32_t u = group[j];
+                for (int64_t i = t.begin[u]; i < t.begin[u + 1]; ++i) {
+                    const int32_t v = t.across[i];
+                    if (v == t.detectors) continue;
+                    const auto& edge = t.edges[t.incident[i]];
+                    const uint64_t gain = edge.side[0].det == u ? edge.gain : edge.back;
+                    const uint32_t want = static_cast<uint32_t>(gain * y[u] % t.q);
+                    if (!y[v]) {
+                        y[v] = want;
+                        group.push_back(v);
+                    } else if (y[v] != want) {
+                        compatible = false;
+                    }
+                }
+            }
+            if (!compatible) {
+                parts.keep(root);
+                pruned = true;
+            }
+        }
+        if (pruned) {
+            // The largest component may now have to stay. Bound the work of
+            // the omitted components alone when deciding whether to save rows.
+            result = parts.finish();
+            if (result.skip.empty()) return;
+        }
+        t.unread_factor = std::move(y);
+    }
+    t.unread = std::move(result.skip);
+    t.unread_cells = result.max_cells;
+}
 
 // The tables, or None for a model that this kernel does not take.
 std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 det_edge, I64In1 edge_ptr, I64In1 edge_det,
@@ -130,21 +198,36 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
             const int64_t c = edge_coef.data()[ep[e] + k];
             if (t < 0 || t >= nd || c <= 0 || c >= q) return nullptr;
             const uint32_t coef = static_cast<uint32_t>(c);
-            const uint32_t inverse = inverse_mod(coef, out->q);
-            if (static_cast<uint64_t>(inverse) * coef % out->q != 1) return nullptr;
+            // Both signs of one are their own inverses, including at composite q.
+            uint32_t inverse = coef;
+            if (coef != 1 && coef != out->q - 1) {
+                inverse = inverse_mod(coef, out->q);
+                if (static_cast<uint64_t>(inverse) * coef % out->q != 1) return nullptr;
+            }
             edge.side[k] = {static_cast<int32_t>(t), coef, inverse};
         }
         if (size == 2) {
             if (edge.side[0].det == edge.side[1].det) return nullptr;
-            const uint64_t p = out->q;
-            edge.gain = static_cast<uint32_t>((p - static_cast<uint64_t>(edge.side[0].coef) * edge.side[1].inverse % p) % p);
-            edge.back = static_cast<uint32_t>((p - static_cast<uint64_t>(edge.side[1].coef) * edge.side[0].inverse % p) % p);
+            const auto& a = edge.side[0];
+            const auto& b = edge.side[1];
+            if (a.coef + b.coef == out->q) {
+                edge.gain = edge.back = 1;
+            } else if (a.coef == b.coef) {
+                edge.gain = edge.back = out->q - 1;
+            } else {
+                // Products of units are nonzero, so the negation is already reduced.
+                const uint64_t p = out->q;
+                edge.gain = static_cast<uint32_t>(p - static_cast<uint64_t>(a.coef) * b.inverse % p);
+                edge.back = static_cast<uint32_t>(p - static_cast<uint64_t>(b.coef) * a.inverse % p);
+            }
+            out->signed_gains &= edge.gain == 1 || edge.gain + 1 == out->q;
         }
         for (int64_t o = 0; o < out->observables; ++o) {
             const int64_t v = edge_obs.data()[e * out->observables + o];
             if (v < 0 || v >= q) throw std::invalid_argument("growth_tables: an observable that is not reduced");
             out->moved[e * out->observables + o] = static_cast<uint32_t>(v);
             out->moves[e] |= v != 0;
+            if (v != 0 && size == 2) out->moves_inside = true;
         }
     }
     out->begin.assign(dp, dp + nd + 1);
@@ -180,18 +263,167 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
         out->partner_begin.assign(pp, pp + ne + 1);
         out->partner.assign(partner->data(), partner->data() + pairs);
     }
+    // If every edge moves the observable, every cluster spanning two
+    // detectors would decline the shortcut at its first internal edge.
+    if (out->observables == 1 && out->length.empty() &&
+        std::find(out->moves.begin(), out->moves.end(), 0) != out->moves.end())
+        out->correction = q == 2 ? Correction::binary : Correction::charge;
+    unread_parts(*out);
     return out;
 }
 
+// Counts cells in unread components. Their edge gains have a common set of
+// factors. Cluster validity therefore needs only a sum of charges and a
+// boundary bit (charge == q). There is no need to retain the edge order.
+class UnreadCounter {
+    struct Vertex {
+        int32_t parent;  // Minus the component size at a root.
+        int32_t edges, pending, before;
+        uint32_t charge;
+    };
+    enum : uint8_t { kAbsent, kNew, kFresh, kOnce, kDone };
+    std::vector<Vertex> det_;
+    std::vector<uint8_t> height_;
+    std::vector<int32_t> touched_, work_;
+
+    int32_t root(int32_t t) {
+        while (det_[t].parent >= 0) {
+            const int32_t p = det_[t].parent;
+            if (det_[p].parent >= 0) det_[t].parent = det_[p].parent;
+            t = p;
+        }
+        return t;
+    }
+
+    void add(int32_t t, uint32_t charge, uint8_t height) {
+        det_[t] = {-1, 0, 0, t, charge};
+        height_[t] = height;
+        touched_.push_back(t);
+    }
+
+    static int64_t cells(const Vertex& v) {
+        return -static_cast<int64_t>(v.parent) * (static_cast<int64_t>(v.edges) + 1);
+    }
+
+    // Every newly full edge can only increase the largest matrix encountered.
+    int64_t join(int32_t u, int32_t v, uint32_t q) {
+        int32_t a = root(u), b = root(v);
+        if (a != b) {
+            if (det_[a].parent > det_[b].parent) std::swap(a, b);
+            Vertex& big = det_[a];
+            Vertex& small = det_[b];
+            big.parent += small.parent;
+            small.parent = a;
+            big.edges += small.edges;
+            big.pending += small.pending;
+            if (big.charge == q || small.charge == q) {
+                big.charge = q;
+            } else {
+                big.charge += small.charge;
+                if (big.charge >= q) big.charge -= q;
+            }
+        }
+        ++det_[a].edges;
+        return cells(det_[a]);
+    }
+
+public:
+    bool large(const GrowthTables& t, const std::vector<std::pair<int32_t, uint32_t>>& fired, int64_t budget,
+               sdim_native::Interrupt* interrupt = nullptr) {
+        if (height_.empty()) {
+            det_.resize(static_cast<std::size_t>(t.detectors));
+            height_.resize(det_.size() + 1);
+        }
+        for (const int32_t u : touched_) height_[u] = kAbsent;
+        touched_.clear();
+        for (const auto& [u, value] : fired) {
+            const uint32_t charge = t.unread_factor.empty() ? value :
+                static_cast<uint32_t>(static_cast<uint64_t>(t.unread_factor[u]) * value % t.q);
+            add(u, charge, kOnce);
+            for (int64_t i = t.begin[u]; i < t.begin[u + 1]; ++i) {
+                const int32_t v = t.across[i];
+                if (height_[v] == kOnce && join(u, v, t.q) > budget) return true;
+            }
+        }
+
+        // Each detector grows at most twice. Freeze the roots at the start
+        // of a round, as all the invalid clusters grow simultaneously.
+        std::size_t done = 0, rounds = 0;
+        for (;;) {
+            if (interrupt && (rounds++ & 63) == 0) (*interrupt)(touched_.size());
+            work_.clear();
+            for (std::size_t i = done; i < touched_.size(); ++i) {
+                const int32_t u = touched_[i];
+                if (height_[u] == kDone) {
+                    // Keep these vertices for the next row's reset, but never
+                    // scan them again on this row. A long path grows one end at a time.
+                    std::swap(touched_[done++], touched_[i]);
+                    continue;
+                }
+                if (height_[u] == kFresh) height_[u] = kOnce;
+                const int32_t a = root(u);
+                Vertex& r = det_[a];
+                if (!r.charge || r.charge == t.q) continue;
+                if (r.pending) {
+                    r.edges += r.pending;
+                    r.pending = 0;
+                    if (cells(r) > budget) return true;
+                }
+                det_[u].before = a;
+                work_.push_back(u);
+            }
+            if (work_.empty()) return false;
+            for (const int32_t u : work_) {
+                if (height_[u] == kNew) {
+                    // First advance. Only an end with one advance can now
+                    // complete this edge. Two fresh ends of the same root
+                    // contributed just once, so their internal edge counts
+                    // only if that root grows again.
+                    height_[u] = kFresh;
+                    for (int64_t i = t.begin[u]; i < t.begin[u + 1]; ++i) {
+                        const int32_t v = t.across[i];
+                        const uint8_t h = height_[v];
+                        if (h != kOnce && h != kFresh) continue;
+                        if (h == kFresh && det_[u].before == det_[v].before)
+                            ++det_[root(u)].pending;
+                        else if (join(u, v, t.q) > budget)
+                            return true;
+                    }
+                } else {
+                    // Second advance. Complete all remaining incident edges.
+                    height_[u] = kDone;
+                    for (int64_t i = t.begin[u]; i < t.begin[u + 1]; ++i) {
+                        const int32_t v = t.across[i];
+                        if (height_[v] > kNew) continue;
+                        if (v == t.detectors) {
+                            Vertex& r = det_[root(u)];
+                            r.charge = t.q;
+                            ++r.edges;
+                            if (cells(r) > budget) return true;
+                        } else {
+                            if (height_[v] == kAbsent) add(v, 0, kNew);
+                            if (join(u, v, t.q) > budget) return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+};
+
 class Grower {
   public:
-    Grower(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap)
-        : T(tables), q_(tables.q), max_cells_(max_cells), limit_(limit), cap_(cap),
-          det_(static_cast<std::size_t>(tables.detectors)), edge_(static_cast<std::size_t>(tables.edges.size())),
-          active_(static_cast<std::size_t>(tables.detectors) + 1, 0) {}
+    Grower(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap, bool defer = false)
+        : T(tables), q_(tables.q), det_(static_cast<std::size_t>(tables.detectors)),
+          edge_(static_cast<std::size_t>(tables.edges.size())),
+          active_(static_cast<std::size_t>(tables.detectors) + 1, 0) {
+        set_limits(max_cells, limit, cap, defer);
+    }
 
     void begin() {
         large_ = false;
+        omitted_ = false;
+        if (!T.unread.empty()) fired_.clear();
         start_.clear();
         next_pass();
     }
@@ -212,7 +444,10 @@ class Grower {
     }
 
     // Other limits for the next shots.
-    void set_limits(int64_t max_cells, int64_t limit, int64_t cap) {
+    void set_limits(int64_t max_cells, int64_t limit, int64_t cap, bool defer = false) {
+        // All events of this call share the same mask and counting limits.
+        skip_unread_ = !T.unread.empty() && T.unread_cells <= std::max(max_cells, limit);
+        count_unread_ = !defer && T.unread_cells > max_cells;
         max_cells_ = max_cells;
         limit_ = limit;
         cap_ = cap;
@@ -220,14 +455,38 @@ class Grower {
 
     void fire(int32_t t, uint32_t value) { create(t, value); }
 
+    // The folded decoder uses fire directly. Its boundary changes with its window.
+    void event(int32_t t, uint32_t value) {
+        if (!skip_unread_ || !T.unread[t]) {
+            create(t, value);
+        } else {
+            omitted_ = true;
+            if (count_unread_) fired_.emplace_back(t, value);
+        }
+    }
+
     // Whether a cluster of the shot had more than `max_cells` cells.
     bool large() const { return large_; }
+    bool pending() const { return omitted_ && !large_ && T.unread_cells > max_cells_; }
 
     // Adds the prediction of the fired detectors to `out`, or returns false with `out` untouched.
     bool decode(int64_t* out) {
-        if (created_.empty()) return true;
-        if (!(T.length.empty() ? grow() && correct() : two_passes())) return false;
-        for (int64_t o = 0; o < T.observables; ++o) out[o] = static_cast<int64_t>(total_[o]);
+        const bool empty = created_.empty();
+        if (empty) {
+            if (!omitted_) return true;
+        } else if (!(T.length.empty() ? grow(true) : two_passes())) {
+            return false;
+        }
+        // Unread components cannot change the answer or exceed the native
+        // fallback limit. Only their contribution to the sparse flag remains.
+        if (omitted_ && !large_ && !fired_.empty())
+            large_ = counter_.large(T, fired_, max_cells_);
+        if (empty) {
+            // The row contained only unread events. Its prediction is zero.
+            std::fill_n(out, T.observables, int64_t{0});
+        } else {
+            for (int64_t o = 0; o < T.observables; ++o) out[o] = static_cast<int64_t>(total_[o]);
+        }
         return true;
     }
 
@@ -273,6 +532,9 @@ class Grower {
     }
 
   private:
+    // A nonzero mask lets growth stop at any charge. Retain the reason
+    // across merges, even if a later active root reaches two stopped roots.
+    enum : uint8_t { kPlainWall = 1, kMovedWall = 2, kBadGain = 4 };
     struct Det {
         uint32_t epoch = 0;
         int32_t root = -1;
@@ -287,7 +549,7 @@ class Grower {
         int32_t last_edge = -1;
         int32_t edges = 0;
         uint32_t charge = 0;
-        bool full = false;      // no relation: every syndrome has a solution
+        uint8_t full = 0;
         int32_t local = 0;      // its index in `solve`
     };
     struct State {
@@ -326,13 +588,62 @@ class Grower {
         return grow_events() && correct();
     }
 
+    // On every internal edge, y[u] * a + y[v] * b must vanish. Then
+    // summing the detector equations with factors y leaves only the walls.
+    // If every wall label divided by a * y[u] has the same value w, the
+    // shift is w times the cluster charge, independent of the correction.
+    template <bool kBinary>
+    bool from_charge(const Det& d) {
+        // At q = 2 every unit equals one. Store the two possible wall labels as bits.
+        uint32_t wall = kBinary ? 0 : T.q;
+        for (int32_t e = d.first_edge; e >= 0; e = next_edge_[e]) {
+            const GrowthEdge& edge = T.edges[e];
+            const Side& side = edge.side[0];
+            const int32_t v = edge.side[1].det;
+            if (v >= 0) {
+                // Check even unlabelled cycles. An inconsistent gain must
+                // still reach the ordinary solver and its native fallback.
+                if (T.moves[e]) return false;
+                if constexpr (!kBinary)
+                    if (det_[v].y != mul(det_[side.det].y, edge.gain)) return false;
+            } else if constexpr (kBinary) {
+                wall |= 1u << T.moves[e];
+                if (wall == 3) return false;
+            } else {
+                const uint32_t w = T.moves[e] ? mul(mul(T.moved[e], side.inverse), det_[side.det].y_inverse) : 0;
+                if (wall != T.q && wall != w) return false;
+                wall = w;
+            }
+        }
+        if constexpr (kBinary) {
+            if (wall == 2) total_[0] ^= d.charge;
+        } else {
+            if (wall == T.q) return d.charge == 0;
+            if (wall) total_[0] = add(static_cast<uint32_t>(total_[0]), mul(wall, d.charge));
+        }
+        return true;
+    }
+
     // The solutions of the valid clusters, summed into `total_`.
+    template <Correction kMethod = Correction::solve>
     bool correct() {
         total_.assign(static_cast<std::size_t>(T.observables), 0);
         for (std::size_t c = 0; c < created_.size(); ++c) {
             const int32_t root = created_[c];
             const Det& d = det_[root];
             if (d.root != root || !(d.full || d.charge == 0) || d.edges == 0) continue;
+            if constexpr (kMethod != Correction::solve) {
+                if (!T.moves_inside) {
+                    if (!d.full || d.full == kPlainWall) continue;
+                    if constexpr (kMethod == Correction::binary) {
+                        if (d.full == kMovedWall) {
+                            total_[0] ^= d.charge;
+                            continue;
+                        }
+                    }
+                }
+                if (d.edges > 1 && from_charge<kMethod == Correction::binary>(d)) continue;
+            }
             if (!solve(root)) return false;
         }
         return true;
@@ -394,6 +705,9 @@ class Grower {
     std::vector<uint32_t> mark_;
     std::vector<std::pair<int32_t, uint32_t>> fired_;
     bool recording_ = false;
+    bool omitted_ = false;
+    bool skip_unread_, count_unread_;
+    UnreadCounter counter_;
 
     const GrowthTables& T;
     const uint64_t q_;
@@ -448,22 +762,28 @@ class Grower {
         d.last_edge = -1;
         d.edges = 0;
         d.charge = value;
-        d.full = false;
+        d.full = 0;
         created_.push_back(t);
     }
 
     // `big` takes in `small`, whose factors are scaled by f.
+    template <bool kSign = false>
     void merge(int32_t big, int32_t small, uint32_t f, uint32_t f_inverse) {
         Det& a = det_[big];
         const Det b = det_[small];
         for (int32_t t = small; t >= 0; t = det_[t].next) {
             Det& d = det_[t];
             d.root = big;
-            d.y = mul(d.y, f);
-            d.y_inverse = mul(d.y_inverse, f_inverse);
+            if constexpr (kSign) {
+                if (f != 1) d.y = d.y_inverse = T.q - d.y;
+            } else {
+                d.y = mul(d.y, f);
+                d.y_inverse = mul(d.y_inverse, f_inverse);
+            }
         }
-        a.charge = add(a.charge, mul(b.charge, f));
-        a.full = a.full || b.full;
+        const uint32_t charge = kSign ? (f == 1 ? b.charge : minus(b.charge)) : mul(b.charge, f);
+        a.charge = add(a.charge, charge);
+        a.full |= b.full;
         a.size += b.size;
         det_[a.tail].next = small;
         a.tail = b.tail;
@@ -477,11 +797,63 @@ class Grower {
         }
     }
 
+    // Two active detectors with a unique edge between them need just one incidence
+    // list. A second such edge would change both the matrix and the chosen correction.
+    bool single_pair() {
+        const int32_t u = created_[0], v = created_[1];
+        if (!det_[u].value || !det_[v].value || max_cells_ < 4) return false;
+        int32_t e = -1;
+        for (int64_t i = T.begin[u]; i < T.begin[u + 1]; ++i) {
+            if (T.across[i] != v) continue;
+            if (e >= 0) return false;
+            e = T.incident[i];
+        }
+        if (e < 0) return false;
+        const auto& edge = T.edges[e];
+        if (!pair_agrees(edge)) return false;
+        total_.assign(static_cast<std::size_t>(T.observables), 0);
+        if (T.moves[e]) use(e, mul(det_[edge.side[0].det].value, edge.side[0].inverse));
+        return true;
+    }
+
+    bool pair_agrees(const GrowthEdge& edge) const {
+        const Side& a = edge.side[0];
+        const Side& b = edge.side[1];
+        const uint32_t x = det_[a.det].value, y = det_[b.det].value;
+        return edge.gain == 1 ? x == minus(y) : mul(x, a.inverse) == mul(y, b.inverse);
+    }
+
+    // An unweighted first round sometimes leaves only independent one-edge clusters.
+    // Each then has size two, four matrix cells and a unique power if the two ends agree.
+    // If any end fails, ordinary growth follows. It only uses whether active_ is nonzero
+    // after the scan, so changing kDone to 1 is harmless on that path as well.
+    bool paired(std::size_t count) {
+        if (count == 0 || count * 2 != marked_ || max_cells_ < 4) return false;
+        for (std::size_t k = 0; k < count; ++k) {
+            const auto& edge = T.edges[full_[k]];
+            const Side& a = edge.side[0];
+            const Side& b = edge.side[1];
+            if (b.det < 0 || active_[a.det] != kDone || active_[b.det] != kDone) return false;
+            if (!pair_agrees(edge)) return false;
+            active_[a.det] = active_[b.det] = 1;
+        }
+        total_.assign(static_cast<std::size_t>(T.observables), 0);
+        for (std::size_t k = 0; k < count; ++k) {
+            const int32_t e = full_[k];
+            if (!T.moves[e]) continue;
+            const Side& a = T.edges[e].side[0];
+            use(e, mul(det_[a.det].value, a.inverse));
+        }
+        return true;
+    }
+
+    enum class First { next, solved, too_large };
+
     // In the first round every detector that fired grows its edges by a half. Only an edge between two of them is full then, so
     // this looks for those and joins them, in the order in which the detectors list them. It writes nothing for the other
     // edges: `active_` tells a later round which ones have grown.
     template <bool kCut>
-    bool first_round() {
+    First first_round(bool predict) {
         for (const int32_t t : created_) active_[t] = det_[t].value != 0;
         marked_ = created_.size();
         // Without a branch on what is found, which no processor can predict.
@@ -495,20 +867,23 @@ class Grower {
                 found += active_[T.across[k]] == 1;
             }
         }
+        if (predict && paired(found)) return First::solved;
         for (std::size_t k = 0; k < found; ++k) {
             State& s = edge_[full_[k]];
             s.epoch = epoch_;
             s.growth = 2;
         }
         for (std::size_t k = 0; k < found; ++k)
-            if (!join<kCut>(full_[k])) return false;
-        return true;
+            if (!join<kCut>(full_[k])) return First::too_large;
+        return First::next;
     }
 
     template <bool kCut = false>
-    bool grow() {
+    bool grow(bool predict = false) {
+        if (predict && created_.size() == 2 && single_pair()) return true;
         if (next_edge_.size() != edge_.size()) next_edge_.assign(edge_.size(), -1);
-        if (!first_round<kCut>()) return false;
+        const auto first = first_round<kCut>(predict);
+        if (first != First::next) return first == First::solved;
         while (true) {
             const uint32_t step = ++stamp_;
             list_.clear();
@@ -539,7 +914,14 @@ class Grower {
                     }
                 }
             }
-            if (list_.empty()) return true;
+            if (list_.empty()) {
+                // Keep the growth loop shared. Only unweighted predictions
+                // with a nontrivial round need to dispatch the correction.
+                if (!predict) return true;
+                if (T.correction == Correction::solve) return correct();
+                if (T.correction == Correction::binary) return correct<Correction::binary>();
+                return correct<Correction::charge>();
+            }
             for (const int32_t e : list_) {
                 State& s = edge_[e];
                 s.growth = static_cast<uint8_t>(std::min(2, s.growth + s.inc));
@@ -558,14 +940,22 @@ class Grower {
         if (det_[u].epoch != epoch_) create(u, 0);
         int32_t root = det_[u].root;
         if (v < 0) {
-            det_[root].full = true;
+            det_[root].full |= T.moves[e] ? kMovedWall : kPlainWall;
         } else {
             if (det_[v].epoch != epoch_) create(v, 0);
             const int32_t other = det_[v].root;
             // The factor of v's side that keeps the relation on this edge: y(v) = gain * y(u).
-            const uint32_t want = mul(det_[u].y, edge.gain);
+            // When all internal gains are signs, so are the factors.
+            // Each is its own inverse and equal signs multiply to one.
+            const uint32_t want = T.signed_gains ? (det_[u].y == edge.gain ? 1 : T.q - 1)
+                                                : mul(det_[u].y, edge.gain);
             if (other == root) {
-                if (det_[v].y != want) det_[root].full = true;
+                if (det_[v].y != want) det_[root].full |= kBadGain;
+            } else if (T.signed_gains) {
+                const uint32_t f = det_[v].y == want ? 1 : T.q - 1;
+                int32_t small = other;
+                if (det_[root].size < det_[small].size) std::swap(root, small);
+                merge<true>(root, small, f, f);
             } else if (det_[root].size >= det_[other].size) {
                 const uint32_t back = mul(det_[u].y_inverse, edge.back);
                 merge(root, other, mul(want, det_[v].y_inverse), mul(back, det_[v].y));
@@ -577,7 +967,8 @@ class Grower {
             }
         }
         Det& r = det_[root];
-        if constexpr (kCut) r.full = r.full || std::max(u, v) >= cut_;
+        if constexpr (kCut)
+            if (std::max(u, v) >= cut_) r.full |= kPlainWall;
         next_edge_[e] = -1;
         if (r.edges == 0)
             r.first_edge = e;
@@ -847,6 +1238,8 @@ class Grower {
         }
         if (all)
             try_all(n, rows, weight, least);
+        else if (q_ == 5)
+            descend_five(rows);
         else
             descend(rows, weight);
     }
@@ -947,6 +1340,35 @@ class Grower {
         }
     }
 
+    // For a row with nonzero entries, each column vanishes at exactly one
+    // multiple. Count them once. Moving by t shifts the histogram by t, so
+    // the increasing multipliers make exactly the same choices as descend.
+    void descend_five(int32_t rows) {
+        constexpr uint32_t inverse[] = {0, 1, 3, 2, 4};
+        for (bool improved = true; improved;) {
+            improved = false;
+            for (int32_t k = 0; k < rows; ++k) {
+                int32_t zeros[5]{};
+                const int32_t begin = row_begin_[k], end = row_begin_[k + 1];
+                for (int32_t p = begin; p < end; ++p) {
+                    const uint32_t x = static_cast<uint32_t>(x_[row_col_[p]]);
+                    ++zeros[((5 - x) * inverse[row_val_[p]]) % 5];
+                }
+                uint32_t shift = 0;
+                for (uint32_t t = 1; t < 5; ++t) {
+                    const uint32_t next = (shift + t) % 5;
+                    if (zeros[next] > zeros[shift]) shift = next;
+                }
+                if (shift == 0) continue;
+                improved = true;
+                for (int32_t p = begin; p < end; ++p) {
+                    uint64_t& x = x_[row_col_[p]];
+                    x = (static_cast<uint32_t>(x) + shift * row_val_[p]) % 5;
+                }
+            }
+        }
+    }
+
     // The greedy descent of `_min_weight_from_rref`: for each row the multiples that zero an
     // entry of x, in increasing order, listed again after every step that lowers the weight.
     void descend(int32_t rows, int64_t weight) {
@@ -990,14 +1412,16 @@ class Grower {
 
 // Decodes sparse syndromes (`_decode_batch`'s shot_ptr, defect_det, defect_val). The shots it leaves
 // are listed in `rest`, with their rows of `out` untouched, and counted in the result. `large` says
-// which of the others had a cluster above `max_cells`.
+// which of the others had a cluster above `max_cells`. If supplied, `pending` marks shots whose
+// unread parts may still set that flag. The caller retains these shots for the first read.
 int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect_det, I64In1 defect_val,
-                      int64_t max_cells, int64_t limit, int64_t cap, I64Out2 out, I64Out1 rest, BoolOut1 large) {
+                      int64_t max_cells, int64_t limit, int64_t cap, I64Out2 out, I64Out1 rest, BoolOut1 large,
+                      std::optional<BoolOut1> pending, bool unread_only) {
     const int64_t shots = static_cast<int64_t>(shot_ptr.shape(0)) - 1;
     const int64_t size = static_cast<int64_t>(defect_det.shape(0));
     if (shots < 0 || static_cast<int64_t>(defect_val.shape(0)) != size || static_cast<int64_t>(out.shape(0)) != shots ||
         static_cast<int64_t>(out.shape(1)) != tables.observables || static_cast<int64_t>(rest.shape(0)) < shots ||
-        static_cast<int64_t>(large.shape(0)) < shots)
+        static_cast<int64_t>(large.shape(0)) < shots || (pending && static_cast<int64_t>(pending->shape(0)) < shots))
         throw std::invalid_argument("decode_growth: arrays of the wrong shape");
     const int64_t* ptr = shot_ptr.data();
     if (ptr[0] != 0 || ptr[shots] != size) throw std::invalid_argument("decode_growth: shot_ptr does not match");
@@ -1006,18 +1430,50 @@ int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect
     for (int64_t k = 0; k < size; ++k)
         if (defect_det.data()[k] < 0 || defect_det.data()[k] >= tables.detectors)
             throw std::invalid_argument("decode_growth: a detector past the tables");
+    if (unread_only && pending) throw std::invalid_argument("cannot defer a flag while reading it");
     nb::gil_scoped_release release;
-    Grower grower(tables, max_cells, limit, cap);
+    if (unread_only) {
+        // On first access the visible parts are already solved. Reproduce
+        // only the events omitted from those rows, stopping at the first
+        // cluster whose augmented matrix would need a sparse solve.
+        UnreadCounter counter;
+        sdim_native::Interrupt interrupt;
+        std::vector<std::pair<int32_t, uint32_t>> fired;
+        for (int64_t s = 0; s < shots; ++s) {
+            fired.clear();
+            if (!tables.unread.empty() && tables.unread_cells > max_cells && tables.unread_cells <= limit) {
+                for (int64_t k = ptr[s]; k < ptr[s + 1]; ++k) {
+                    const auto t = static_cast<int32_t>(defect_det.data()[k]);
+                    if (!tables.unread[t]) continue;
+                    int64_t v = defect_val.data()[k];
+                    if (v < 0 || v >= tables.q) v = (v % tables.q + tables.q) % tables.q;
+                    if (v != 0) fired.emplace_back(t, static_cast<uint32_t>(v));
+                }
+            }
+            large.data()[s] = !fired.empty() && counter.large(tables, fired, max_cells, &interrupt);
+        }
+        return 0;
+    }
+    bool* later = pending ? pending->data() : nullptr;
+    Grower grower(tables, max_cells, limit, cap, later != nullptr);
     const int64_t q = tables.q;
     int64_t left = 0;
     for (int64_t s = 0; s < shots; ++s) {
+        if (ptr[s] == ptr[s + 1]) {
+            // No event. The row of `out` stays as it is, like one without a cluster.
+            large.data()[s] = false;
+            if (later) later[s] = false;
+            continue;
+        }
         grower.begin();
         for (int64_t k = ptr[s]; k < ptr[s + 1]; ++k) {
             int64_t v = defect_val.data()[k];
             if (v < 0 || v >= q) v = (v % q + q) % q;
-            if (v != 0) grower.fire(static_cast<int32_t>(defect_det.data()[k]), static_cast<uint32_t>(v));
+            if (v != 0) grower.event(static_cast<int32_t>(defect_det.data()[k]), static_cast<uint32_t>(v));
         }
-        if (grower.decode(out.data() + s * tables.observables))
+        const bool solved = grower.decode(out.data() + s * tables.observables);
+        if (later) later[s] = solved && grower.pending();
+        if (solved)
             large.data()[s] = grower.large();
         else
             rest.data()[left++] = s;
@@ -1030,29 +1486,82 @@ struct Sparse {
     std::vector<int64_t> ptr, det, val;
 };
 
+// `scan` for the rows from s on while they are dense. Returns the first row that it has not read.
+// out.ptr has its full length already.
+template <class V>
+[[gnu::noinline]] int64_t scan_dense(const V* rows, int64_t s, int64_t shots, int64_t nd, int64_t q, Sparse& out, bool boolean) {
+    const auto many = (nd + 3) / 4;
+    for (int64_t found = many; s < shots && found >= many; ++s) {
+        const V* row = rows + s * nd;
+        // A dense row is cheaper to compact into a full row of slots.
+        // Each iteration consumes at most one slot, even if the caller
+        // changes the next row after the previous density was measured.
+        const auto first = out.det.size();
+        const auto past = first + static_cast<std::size_t>(nd);
+        out.det.resize(past);
+        out.val.resize(past);
+        auto at = first;
+        for (int64_t t = 0; t < nd; ++t) {
+            const int64_t v = boolean ? row[t] != 0 : sdim_native::residue(row[t], q);
+            out.det[at] = t;
+            out.val[at] = v;
+            at += v != 0;
+        }
+        out.det.resize(at);
+        out.val.resize(at);
+        out.ptr[static_cast<std::size_t>(s) + 1] = static_cast<int64_t>(at);
+        found = static_cast<int64_t>(at - first);
+    }
+    return s;
+}
+
 template <class V>
 void scan(const V* rows, int64_t shots, int64_t nd, int64_t q, Sparse& out, bool boolean = false) {
-    constexpr int64_t kChunk = 64 / static_cast<int64_t>(sizeof(V));
-    out.ptr.push_back(0);
-    for (int64_t s = 0; s < shots; ++s) {
+    constexpr int64_t kChunk = 64 / static_cast<int64_t>(sizeof(V)), kWord = kChunk / 8;
+    // Decide from actual emitted residues and bound speculative space
+    // to one 32 KiB row per vector. Never size a buffer from an estimate.
+    const int64_t many = nd >= 16 && nd <= 4096 ? (nd + 3) / 4 : nd + 1;
+    out.ptr.assign(static_cast<std::size_t>(shots) + 1, 0);
+    int64_t* const ptr = out.ptr.data();
+    // Most rows are short and empty, so the loop leaves the vectors alone until a value comes.
+    int64_t total = 0;
+    for (int64_t s = 0; s < shots;) {
         const V* row = rows + s * nd;
+        const int64_t first = total;
         auto take = [&](int64_t t) {
             if (row[t] == 0) return;
-            const int64_t v = static_cast<int64_t>(row[t]);
-            const int64_t r = boolean ? 1 : v > 0 && v < q ? v : (v % q + q) % q;
-            if (r == 0) return;
+            const int64_t v = boolean ? 1 : sdim_native::residue(row[t], q);
+            if (v == 0) return;
             out.det.push_back(t);
-            out.val.push_back(r);
+            out.val.push_back(v);
+            ++total;
         };
         int64_t t = 0;
         for (; t + kChunk <= nd; t += kChunk) {
-            V any = 0;
-            for (int64_t k = 0; k < kChunk; ++k) any = static_cast<V>(any | row[t + k]);
-            if (any != 0)
-                for (int64_t k = 0; k < kChunk; ++k) take(t + k);
+            uint64_t any = 0;
+            for (int64_t k = 0; k < kChunk; k += kWord) {
+                uint64_t word;
+                std::memcpy(&word, row + t + k, 8);
+                any |= word;
+            }
+            if (any == 0) continue;
+            // A mask jumps directly to each nonzero entry, in ascending order.
+            for (uint64_t mask = sdim_native::nonzero_mask(row + t); mask != 0; mask &= mask - 1) take(t + std::countr_zero(mask));
+        }
+        if constexpr (sizeof(V) == 1 && std::endian::native == std::endian::little) {
+            for (; t + 8 <= nd; t += 8) {
+                uint64_t word;
+                std::memcpy(&word, row + t, 8);
+                if (word == 0) continue;
+                for (word = sdim_native::nonzero_bytes(word); word != 0; word &= word - 1) take(t + (std::countr_zero(word) >> 3));
+            }
         }
         for (; t < nd; ++t) take(t);
-        out.ptr.push_back(static_cast<int64_t>(out.det.size()));
+        ptr[++s] = total;
+        if (total - first >= many) {
+            s = scan_dense(rows, s, shots, nd, q, out, boolean);
+            total = ptr[s];
+        }
     }
 }
 
@@ -1101,6 +1610,36 @@ nb::tuple fired_detectors(nb::ndarray<nb::ro, nb::ndim<2>, nb::c_contig, nb::dev
     return nb::make_tuple(owned(std::move(out.ptr)), owned(std::move(out.det)), owned(std::move(out.val)));
 }
 
+// One owned block for the pending shots of a small dense call. Keep only
+// the exact entries, with no reference to the input or the grower's pool.
+// Unpacking for a flag read makes fresh arrays so retries and concurrent
+// readers never share writable storage.
+class PendingGrowth {
+  public:
+    PendingGrowth(const std::vector<int64_t>& shots, const Sparse& csr)
+        : rows_(shots.size()), events_(csr.det.size()) {
+        data_.reserve(2 * (rows_ + events_) + 1);
+        for (const auto* part : {&shots, &csr.ptr, &csr.det, &csr.val})
+            data_.insert(data_.end(), part->begin(), part->end());
+    }
+
+    nb::object iter() const {
+        using sdim_native::numpy_copy;
+        const auto* head = data_.data();
+        const auto* det = head + 2 * rows_ + 1;
+        auto batch = nb::make_tuple(numpy_copy<int64_t>(head + rows_, rows_ + 1),
+                                    numpy_copy<int64_t>(det, events_), numpy_copy<int64_t>(det + events_, events_));
+        auto pair = nb::make_tuple(numpy_copy<int64_t>(head, rows_), batch);
+        nb::object result = nb::steal(PyObject_GetIter(pair.ptr()));
+        if (!result.is_valid()) throw nb::python_error();
+        return result;
+    }
+
+  private:
+    std::size_t rows_, events_;
+    std::vector<int64_t> data_;
+};
+
 // `decode_shots` of a decoder for a few shots, in one call: (predictions, zeros of dtype bool for
 // `last_sparse_rows`).  None, with nothing done, for rows that Python must look at (see DetectorRows), for
 // shots that decode_growth leaves, and for shots with a cluster above `max_cells`, which Python counts.
@@ -1108,19 +1647,29 @@ class GrowthRows {
   public:
     explicit GrowthRows(const GrowthTables& tables) : T(tables) {}
 
+    template <bool kDefer>
     nb::object decode(nb::handle detections, int64_t max_cells, int64_t limit, int64_t cap) {
         if (T.observables < 1) return nb::none();
         const sdim_native::DetectorRows rows(detections.ptr(), T.detectors, sdim_native::kFewRows);
         if (!rows.ok) return nb::none();
         std::unique_ptr<Work> work = pool_.take();
         if (!work) work = std::make_unique<Work>(T, max_cells, limit, cap);
-        work->grower.set_limits(max_cells, limit, cap);
+        // Smallest dense call: the canonical int64 row fits in 16 KiB
+        // and the budget covers at least one cell per detector. Use the
+        // ordinary reader there, including its refusal of large clusters.
+        constexpr int64_t small = (16 * 1024) / sizeof(int64_t);
+        const bool defer = kDefer && T.unread_cells > max_cells && T.unread_cells <= limit &&
+                           !(rows.shots == 1 && T.detectors <= small && T.detectors <= max_cells);
+        work->grower.set_limits(max_cells, limit, cap, defer);
+        const auto run = [&] {
+            return defer ? solve<true>(rows, *work) : solve<false>(rows, *work);
+        };
         bool solved;
         if (rows.bytes() <= sdim_native::kKeepGilBytes) {
-            solved = solve(rows, *work);
+            solved = run();
         } else {
             nb::gil_scoped_release release;
-            solved = solve(rows, *work);
+            solved = run();
         }
         nb::object out = nb::none();
         if (solved) {
@@ -1133,7 +1682,12 @@ class GrowthRows {
             nb::object sparse = nb::steal(np.empty(np.boolean, 1, shots, 0, data));
             if (!sparse.is_valid()) throw nb::python_error();
             std::fill_n(static_cast<uint8_t*>(data), shots, uint8_t{0});
-            out = nb::make_tuple(predictions, sparse);
+            if (defer && !work->pending.empty()) {
+                auto held = nb::cast(PendingGrowth(work->pending, work->saved), nb::rv_policy::move);
+                out = nb::make_tuple(predictions, sparse, held);
+            } else {
+                out = nb::make_tuple(predictions, sparse);
+            }
         }
         pool_.give_back(std::move(work));
         return out;
@@ -1144,19 +1698,42 @@ class GrowthRows {
         Work(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap)
             : grower(tables, max_cells, limit, cap) {}
         Grower grower;
-        std::vector<int64_t> out;
+        std::vector<int64_t> out, pending;
+        Sparse saved;
     };
 
+    template <bool kDefer>
     bool solve(const sdim_native::DetectorRows& rows, Work& work) const {
+        if constexpr (kDefer) {
+            work.pending.clear();
+            work.saved.ptr.assign(1, 0);
+            work.saved.det.clear();
+            work.saved.val.clear();
+        }
         work.out.assign(static_cast<std::size_t>(rows.shots * T.observables), 0);
         for (int64_t s = 0; s < rows.shots; ++s) {
             work.grower.begin();
             rows.read(s, [&](const auto* row, bool boolean) {
                 sdim_native::nonzero_residues(row, boolean, T.detectors, T.q, [&](int64_t t, int64_t v) {
-                    work.grower.fire(static_cast<int32_t>(t), static_cast<uint32_t>(v));
+                    work.grower.event(static_cast<int32_t>(t), static_cast<uint32_t>(v));
+                    if constexpr (kDefer) {
+                        // Keep exactly the entries consumed above, including visible events.
+                        work.saved.det.push_back(t);
+                        work.saved.val.push_back(v);
+                    }
                 });
             });
             if (!work.grower.decode(work.out.data() + s * T.observables) || work.grower.large()) return false;
+            if constexpr (kDefer) {
+                if (work.grower.pending()) {
+                    work.pending.push_back(s);
+                    work.saved.ptr.push_back(static_cast<int64_t>(work.saved.det.size()));
+                } else {
+                    const auto keep = static_cast<std::size_t>(work.saved.ptr.back());
+                    work.saved.det.resize(keep);
+                    work.saved.val.resize(keep);
+                }
+            }
         }
         return true;
     }
@@ -1665,14 +2242,21 @@ public:
         : observables_(tables.observables), grower_(tables, max_cells, limit, cap) {}
     bool decode(const int64_t* detectors, const uint32_t* values, std::size_t n, int64_t* out) override {
         std::fill_n(out, observables_, int64_t{0});
+        if (n == 0) {
+            large_ = false;
+            return true;
+        }
         grower_.begin();
-        for (std::size_t k = 0; k < n; ++k) grower_.fire(static_cast<int32_t>(detectors[k]), values ? values[k] : 1);
-        return grower_.decode(out);
+        for (std::size_t k = 0; k < n; ++k) grower_.event(static_cast<int32_t>(detectors[k]), values ? values[k] : 1);
+        const bool solved = grower_.decode(out);
+        large_ = grower_.large();
+        return solved;
     }
-    bool large() const override { return grower_.large(); }
+    bool large() const override { return large_; }
 
 private:
     int64_t observables_;
+    bool large_ = false;
     Grower grower_;
 };
 
@@ -1687,10 +2271,13 @@ bool growth_decoder(nb::handle tables, int64_t max_cells, int64_t limit, int64_t
 }
 
 void bind_decode_growth(nb::module_& m) {
-    nb::class_<GrowthTables>(m, "GrowthTables");
+    nb::class_<GrowthTables>(m, "GrowthTables").def_ro("unread_cells", &GrowthTables::unread_cells);
+    nb::class_<PendingGrowth>(m, "_PendingGrowth").def("__iter__", &PendingGrowth::iter);
     nb::class_<GrowthRows>(m, "GrowthRows")
         .def(nb::init<const GrowthTables&>(), nb::keep_alive<1, 2>(), "tables"_a)
-        .def("__call__", &GrowthRows::decode, "detections"_a.none(), "max_cells"_a, "limit"_a, "cap"_a,
+        .def("_deferred", &GrowthRows::decode<true>, "detections"_a.none(), "max_cells"_a, "limit"_a, "cap"_a,
+             "As for __call__, with a third result in CSR form only if some flags are pending.")
+        .def("__call__", &GrowthRows::decode<false>, "detections"_a.none(), "max_cells"_a, "limit"_a, "cap"_a,
              "(predictions, sparse rows) of a few shots from their dense detector values, or None when Python must "
              "decode them.");
     m.def("growth_tables", &growth_tables, "q"_a, "det_ptr"_a.noconvert(), "det_edge"_a.noconvert(),
@@ -1701,7 +2288,7 @@ void bind_decode_growth(nb::module_& m) {
           "two detectors.");
     m.def("decode_growth", &decode_growth, "tables"_a, "shot_ptr"_a.noconvert(), "defect_det"_a.noconvert(),
           "defect_val"_a.noconvert(), "max_cells"_a, "limit"_a, "cap"_a, "out"_a.noconvert(), "rest"_a.noconvert(),
-          "large"_a.noconvert(),
+          "large"_a.noconvert(), "pending"_a.noconvert() = nb::none(), "unread_only"_a = false,
           "shepherd's union-find kernel `_decode_batch`, with the same predictions; returns the number of shots "
           "left to that kernel.");
     m.def("decode_growth_folded", &decode_growth_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),

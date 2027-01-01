@@ -232,3 +232,25 @@ def test_arguments_are_checked():
                 (ptr, at, value, 1, 1, out, rest[:3])):
         with pytest.raises(ValueError):
             run(*bad)
+
+
+@pytest.mark.parametrize(("extra", "shift"), [(0, 2), (5, 3)])
+def test_five_greedy_uses_the_current_shift(extra, shift):
+    # A directed cycle. All its vertices fire, and edge 7 closes the tree.
+    # With that edge set to zero, shifts 0..4 cancel 1, 2, 3, 3, 0 entries.
+    # Exact search takes the first tie, +2. Five parallel edges force the
+    # greedy search. They cannot lower the weight, but +1 then +2 on the
+    # cycle can, reaching +3 and keeping it when the next tie appears.
+    initial = np.array([4, 3, 2, 3, 2, 4, 3, 0, 2])
+    syndrome = ((initial - np.roll(initial, 1)) % 5)[None, :]
+    ends = [(i, (i + 1) % 9) for i in range(9)] + [(0, 1)] * extra
+    scale = [1, 2, 3, 4, 1, 2, 3, 1, 4] + [1] * extra
+    decoder = CompiledUnionFind(
+        dimension=5, num_detectors=9, num_observables=len(ends), edge_dets=ends,
+        edge_coefs=[(a, 5 - a) for a in scale], edge_obs=np.eye(len(ends), dtype=np.int64),
+        edge_prob=np.full(len(ends), 0.01))
+    expected = np.zeros((1, len(ends)), dtype=np.int64)
+    expected[0, :9] = (initial + shift) * [pow(a, -1, 5) for a in scale[:9]] % 5
+    assert _left(decoder, syndrome) == 0
+    assert np.array_equal(decoder.decode_shots(syndrome), expected)
+    assert np.array_equal(decoder.decode_shots_reference(syndrome), expected)

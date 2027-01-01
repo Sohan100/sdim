@@ -41,7 +41,7 @@ from sdim._sparse_events import SparseEventStream
 from sdim._tasks import _stream_key
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
-BIG = 2147483629        # the largest prime below 2^31
+BIG = 2147483629        # a large prime below 2^31
 SIZES = [10 ** k for k in range(3, 9)]
 CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q in qs]
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
@@ -251,6 +251,81 @@ def compare(say, name, models, seeds, quick):
 def expect(say, name, digest, quick):
     if not quick and digest.hexdigest()[:16] != EXPECTED[name]:
         say(f"WARNING: GPU and CPU agree here, but on another machine the CPU gave the sha256 {EXPECTED[name]}")
+
+
+def xdem_models():
+    """Small models with shared gauges, several rotations per shot and an observable."""
+    from sdim._magic_xdem import read_xdem
+    from sdim.magic import MagicDetectorErrorModel
+
+    # Plain packed rows with and without a separate observable array take
+    # different kernels. Check both at the tail of a partial output byte.
+    for name, suffix in (("packed", ""), ("readout", " L0")):
+        model = read_xdem(f"error(0.001) D0 D8{suffix}\n" * 40)
+        yield name, 2, model, {"bit_packed": True}
+    yield "bits", 2, read_xdem("""xdem 1 detectors 3 observables 1 gauge 3 hidden 0 tc 0
+axis Q0 img D0 L0 gauge g0
+axis Q1 img D1 L0 gauge g1
+axis Q2 img D0 D1 gauge g0 g1
+axis Q3 img D2 L0 gauge g2
+error(0.25) D1 x Q0 Q2 rot +Q0 late -Q0
+error(0.251) L0 rot -Q1 +Q2
+error(0.5) D2 x Q1 Q2 late -Q0 +Q1
+error(0.15) D0 D1 rot +Q3
+"""), {}
+    for q in (2, 3, 257, 65537, 2147483647):
+        yield "residues", q, MagicDetectorErrorModel.from_text(f"""DIMENSION {q}
+DETECTORS 3
+OBSERVABLES 1
+AXES 4
+GAUGE 2
+AXIS A0 T 1 D0=1 D2=-1 | K0=1 K1=1
+AXIS A1 T_INV 0 parent=A0 L0=1 | K0=1
+AXIS A2 T 0 D1=1 L0=1 | K1=1
+AXIS A3 T 0 parent=A2 D1=1 L0=1 |
+TABLE T0 2 0.0625:0,1 0.2:1,0 0.05:1,1
+ERROR(0.25) D1=-1 A0=1 | L0=1 A2=1
+ERROR(0.251) A1=1
+ERROR(1.0) A2=1 D0=-1
+ERROR(0.15) A3=-1
+ERROR[T0] D1=-1 A1=1 | D0=1 A0=-1
+"""), {"dtype": "auto"}
+
+
+def compare_xdem(say, quick):
+    """Check calls including a partial last block, before any time is reported for these models."""
+    from sdim import _gpu_xdem
+
+    digest, calls = hashlib.sha256(), 0
+    for name, q, model, options in xdem_models():
+        for seed in ((17,) if quick else (17, 71)):
+            sizes = (0, 1, 100000) if quick or seed != 17 else (0, 1, 100000, 1000000)
+            for shots in sizes:
+                what = f"xDEM {name}, q={q}, seed {seed}, {shots} shots"
+                watch(what)
+                cpu = model.sample(shots, seed=seed, **options)
+                gpu = _gpu_xdem._sample(model, shots, seed=seed, **options)
+                for kind, a, b in zip(("detectors", "observables"), gpu, cpu, strict=True):
+                    same(f"{what}, {kind}", 0, a, b, 256)
+                    digest.update(b.tobytes())
+                calls += 1
+    say(f"xDEM: {calls} calls, EQUAL, sha256 {digest.hexdigest()[:16]}")
+
+
+def xdem_times(say, quick):
+    """Time whole seeded calls. Both results include preparation and return host arrays."""
+    from sdim import _gpu_xdem
+
+    say("\nxDEM, seconds including preparation and return of the arrays to the host")
+    say("encoding           q     shots         cpu         gpu")
+    for name, q, model, options in xdem_models():
+        for shots in ((100000,) if quick else (100000, 1000000)):
+            watch(f"times of xDEM {name}, q={q}, {shots} shots")
+            cpu = timed(lambda: model.sample(shots, seed=17, **options))
+            gpu = timed(lambda: _gpu_xdem._sample(model, shots, seed=17, **options))
+            say(f"{name:>8}{q:12}{shots:10}{text(cpu):>12}{text(gpu):>12}")
+            if max(cpu, gpu) * 10 > LONGEST:
+                break
 
 
 class CpuFrames:
@@ -604,7 +679,7 @@ def main():
     parser.add_argument("--out", help="a text file that gets a copy of the output")
     parser.add_argument("--minutes", type=float, default=12, help="starts no further timing after this long")
     parser.add_argument("--commit", default="unknown", help="what the first line says")
-    parser.add_argument("--quick", action="store_true", help="fewer models, and times of the first four codes only")
+    parser.add_argument("--quick", action="store_true", help="fewer models, fewer xDEM shots and times of the first four codes only")
     parser.add_argument("--driver", type=Path, help="a library in place of libcuda, to test this program")
     parser.add_argument("--check", action="store_true",
                         help="only sees whether sdim loads here and whether the driver takes the kernels, if there is a GPU")
@@ -655,6 +730,7 @@ def main():
     ds, ps = ((3,), (1e-3,)) if quick else ((3, 5, 9, 15), (1e-4, 1e-3, 1e-2))
     models = [(f"surface code d={d} p={p}", q, surface(q, d, p)) for q in (2, 3, 5, 257) for d in ds for p in ps]
     part(compare, "Surface codes", models, range(2 if quick else 3), quick)
+    part(compare_xdem, quick)
     part(compare_circuits, quick)
     part(compare_records, quick)
     if dense := hasattr(forward, "_zero_records"):
@@ -677,7 +753,8 @@ def main():
     codes = [(times, (q, d, threads), f"q={q} d={d}") for q, d in CASES]
     codes_records = [(record_times, (*case, threads), "records of q={} d={}, {} rounds".format(*case)) for case in RECORD_CASES]
     # The records come after the codes of q = 2 and 3.
-    for run, arguments, name in codes[:4] + codes_records[:2] if quick else codes[:10] + codes_records + codes[10:]:
+    choices = codes[:4] + codes_records[:2] if quick else codes[:10] + codes_records + codes[10:]
+    for run, arguments, name in [(xdem_times, (quick,), "xDEM"), *choices]:
         if time.monotonic() - start > 60 * options.minutes:
             skipped.append(name)
         else:

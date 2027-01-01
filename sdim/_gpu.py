@@ -54,6 +54,7 @@ _FUNCTIONS = {
     "cuMemAllocHost_v2": (_HANDLE, c_size_t),
     "cuMemFreeHost": (c_void_p,),
     "cuMemcpyHtoD_v2": (c_uint64, c_void_p, c_size_t),
+    "cuMemcpyDtoH_v2": (c_void_p, c_uint64, c_size_t),
     "cuMemcpyDtoHAsync_v2": (c_void_p, c_uint64, c_size_t, c_void_p),
     "cuMemsetD8Async": (c_uint64, ctypes.c_ubyte, c_size_t, c_void_p),
     "cuStreamCreate": (_HANDLE, c_uint),
@@ -94,6 +95,8 @@ class _Driver:
             self._text = library.cuGetErrorString
             self._text.argtypes, self._text.restype = (c_int, ctypes.POINTER(ctypes.c_char_p)), c_int
             for name, arguments in _FUNCTIONS.items():
+                if name == "cuMemcpyDtoH_v2" and not hasattr(library, name):
+                    continue       # optional direct transfer into ordinary host memory
                 function = getattr(library, name)
                 function.argtypes, function.restype = arguments, c_int
                 self.raw[name] = function
@@ -101,6 +104,7 @@ class _Driver:
         except AttributeError as error:
             raise GpuError(f"the CUDA driver is too old for sdim ({error})") from None
         self.library = library
+        self._memory_info = self.cuMemGetInfo_v2
         self.cuInit(0)
 
     def _checked(self, name: str, function):

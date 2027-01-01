@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -24,6 +25,7 @@
 #include "cpu.hpp"
 #include "decode_rows.hpp"
 #include "numpy_out.hpp"
+#include "unread_parts.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define SDIM_LIFT_X86 1
@@ -130,7 +132,57 @@ RowEvents row_events_kernel() {
     return row_events_scalar;
 }
 
-nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable) {
+using F64In1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+template <typename T>
+bool lift_aligned(const T* p) {
+    return reinterpret_cast<uintptr_t>(p) % alignof(T) == 0;
+}
+
+// A lift asks PyMatching about whole event sets. It can omit a pass only if every
+// event is in a component that cannot move an observable or raise a lift error.
+nb::object lift_unread(BoolIn1 matchable, I64In1 u, I64In1 v, F64In1 weight, I64In1 inv_u, I64In1 inv_v, I64In2 obs) {
+    const auto m = u.shape(0);
+    const auto n = static_cast<int64_t>(matchable.shape(0));
+    if (!m || n <= 0 || n >= (int64_t{1} << 31) || v.shape(0) != m || weight.shape(0) != m || inv_u.shape(0) != m ||
+        inv_v.shape(0) != m || obs.shape(0) != m || !obs.shape(1) || !lift_aligned(u.data()) ||
+        !lift_aligned(v.data()) || !lift_aligned(weight.data()) || !lift_aligned(inv_u.data()) ||
+        !lift_aligned(inv_v.data()) || !lift_aligned(obs.data()))
+        return nb::none();
+    constexpr double maximum = 0x1p24 - 1;
+    double low = maximum, high = 0;
+    sdim_native::UnreadPartsBuilder parts(n);
+    for (size_t i = 0; i < m; ++i) {
+        const int64_t x = u.data()[i], y = v.data()[i];
+        const double w = weight.data()[i];
+        if (x < 0 || x >= n || y < -1 || y >= n || x == y || !(0 < w && w <= maximum)) return nb::none();
+        low = std::min(low, w);
+        high = std::max(high, w);
+        bool keep = !inv_u.data()[i] || (y >= 0 && !inv_v.data()[i]);
+        for (size_t j = 0; j < obs.shape(1) && !keep; ++j) keep = obs.data()[i * obs.shape(1) + j] != 0;
+        parts.add(x, y, keep);
+    }
+    // Exclude any possible zero-weight tie introduced by integer scaling.
+    if (low * maximum <= high) return nb::none();
+    auto dropped = parts.finish();
+    if (dropped.skip.empty()) return nb::none();
+    return nb::bytes(dropped.skip.data(), dropped.skip.size());
+}
+
+const uint8_t* skip_bytes(nb::handle unread, size_t nodes) {
+    if (unread.is_none()) return nullptr;
+    if (!PyBytes_CheckExact(unread.ptr()) || static_cast<size_t>(PyBytes_GET_SIZE(unread.ptr())) != nodes)
+        outside("match lift: wrong component mask");
+    return reinterpret_cast<const uint8_t*>(PyBytes_AS_STRING(unread.ptr()));
+}
+
+bool unread_only(const uint8_t* skip, const int64_t* events, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        if (!skip[events[i]]) return false;
+    return true;
+}
+
+nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable, nb::object unread) {
     const int64_t rows = static_cast<int64_t>(residuals.shape(0));
     const int64_t nd = static_cast<int64_t>(residuals.shape(1));
     const int64_t na = static_cast<int64_t>(active.shape(0));
@@ -140,6 +192,7 @@ nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable) {
     const int64_t* act = active.data();
     const uint8_t* match = reinterpret_cast<const uint8_t*>(matchable.data());
 
+    const uint8_t* skip = skip_bytes(unread, matchable.shape(0));
     static const RowEvents row_events = row_events_kernel();
     // The events of each active row, counted first so that `events` has their exact size.
     int64_t total = 0, m = 0;
@@ -166,6 +219,8 @@ nb::tuple distinct_events(I64In2 residuals, I64In1 active, BoolIn1 matchable) {
         // At most `total - e`, which only rows changed by another thread could pass.
         const int64_t fired = row_events(r + act[i] * nd, match, nodes, events.data.get() + e, total - e);
         if (fired > 0) {
+            // A mixed row must reach PyMatching unchanged, including for tie decisions.
+            if (skip && unread_only(skip, events.data.get() + e, static_cast<size_t>(fired))) continue;
             e += fired;
             kept[k] = act[i];
             ptr[++k] = e;
@@ -413,38 +468,105 @@ class LiftRows {
   public:
     LiftRows(nb::object decode, BoolIn1 matchable, int64_t detectors, int64_t observables, I64In1 adj_start,
              I64In1 adj_other, I64In1 adj_edge, I64In1 edge_u, I64In1 edge_v, I64In1 coef_u, I64In1 coef_v, I64In1 inv_u,
-             I64In1 inv_v, I64In2 obs, int64_t d)
+             I64In1 inv_v, I64In2 obs, int64_t d, nb::object unread)
         : decode_(std::move(decode)), matchable_(matchable.data(), matchable.data() + matchable.shape(0)),
           detectors_(detectors), observables_(observables),
           graph_{adj_start, adj_other, adj_edge, edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d} {
         if (detectors < static_cast<int64_t>(matchable_.size()) || observables < 1 || d < 2 ||
             !graph_.fits(detectors, observables))
             outside("LiftRows: arrays of the wrong shape");
+        if (const auto* skip = skip_bytes(unread, matchable_.size())) skip_.assign(skip, skip + matchable_.size());
     }
 
+    // Called only for an ordinary, unguarded matching graph. Keep the graph
+    // unchanged if any edge may be omitted or become free after scaling.
+    void uniform_edges(F64In1 weights) {
+        const auto m = weights.shape(0);
+        if (!m || m != graph_.edge_u.shape(0) || !lift_aligned(weights.data())) return;
+        const double w = weights.data()[0];
+        if (!(w > 0 && w <= 0x1p24 - 1) || !std::isfinite((0x1p24 - 1) / w)) return;
+        for (size_t i = 1; i < m; ++i)
+            if (weights.data()[i] != w) return;
+        uniform_ = true;
+    }
+
+    bool uniform() const { return uniform_; }
+
     nb::object decode(nb::handle detections, int64_t passes) {
-        auto& np = sdim_native::numpy_out_detail::numpy();
-        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, sdim_native::kFewRows);
+        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, uniform() ? 4096 : sdim_native::kFewRows);
         if (!rows.ok) return nb::none();
+        // Above 64 shots, leave busy batches to the general lift. In repetition
+        // memories the crossover was between eight and eighteen events per row.
+        // Read before calling any matcher, so a fallback never decodes twice.
+        if (rows.shots > 64 && uniform()) {
+            constexpr int64_t sample = 32;
+            int64_t events = 0;
+            for (int64_t s = 0; s < sample; ++s) {
+                rows.read(s * rows.shots / sample, [&](const auto* row, bool boolean) {
+                    sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d,
+                                                 [&](int64_t, int64_t) { ++events; });
+                });
+                if (events > 12 * sample) return nb::none();
+            }
+        }
+        return solve(rows.shots, passes, [&](int64_t s, Work& work) {
+            rows.read(s, [&](const auto* row, bool boolean) {
+                sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d, [&](int64_t t, int64_t v) {
+                    work.residual[static_cast<size_t>(t)] = v;
+                    work.used.push_back(t);
+                });
+            });
+        });
+    }
+
+    // The same lift for a loop's sparse rows. A long quiet interval between
+    // events then costs no more than a short one. Check each range just before
+    // reading it, as a Python call can separate two rows.
+    nb::object sparse(I64In1 ptr, I64In1 det, I64In1 val, int64_t passes) {
+        if (!lift_aligned(ptr.data()) || !lift_aligned(det.data()) || !lift_aligned(val.data()) ||
+            !ptr.shape(0) || det.shape(0) != val.shape(0) || ptr(0) != 0 ||
+            ptr(ptr.shape(0) - 1) != static_cast<int64_t>(det.shape(0)) || passes < 1)
+            outside("LiftRows: invalid sparse rows");
+        int64_t consumed = 0;
+        return solve(static_cast<int64_t>(ptr.shape(0) - 1), passes, [&](int64_t s, Work& work) {
+            const auto row = static_cast<size_t>(s);
+            const auto begin = ptr(row), end = ptr(row + 1);
+            if (begin != consumed || end < begin || end > static_cast<int64_t>(det.shape(0)) ||
+                (row + 2 == ptr.shape(0) && end != static_cast<int64_t>(det.shape(0))))
+                outside("LiftRows: invalid sparse offsets");
+            consumed = end;
+            int64_t previous = -1;
+            for (auto i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+                const auto t = det(i);
+                if (t <= previous || t >= detectors_) outside("LiftRows: invalid sparse detector");
+                previous = t;
+                const auto v = mod(val(i), graph_.d);
+                if (v) {
+                    work.residual[static_cast<size_t>(t)] = v;
+                    work.used.push_back(t);
+                }
+            }
+        });
+    }
+
+    template <class Read>
+    nb::object solve(int64_t shots, int64_t passes, Read read) {
+        auto& np = sdim_native::numpy_out_detail::numpy();
         const auto no = static_cast<size_t>(observables_);
         void* data = nullptr;
-        nb::object out = nb::steal(np.empty(np.i64, 2, static_cast<size_t>(rows.shots), no, data));
+        nb::object out = nb::steal(np.empty(np.i64, 2, static_cast<size_t>(shots), no, data));
         if (!out.is_valid()) throw nb::python_error();
         auto* predicted = static_cast<int64_t*>(data);
-        std::fill_n(predicted, static_cast<size_t>(rows.shots) * no, int64_t{0});
+        std::fill_n(predicted, static_cast<size_t>(shots) * no, int64_t{0});
         std::unique_ptr<Work> work = pool_.take();
         if (!work) work = std::make_unique<Work>(detectors_);
         Seen seen;
-        for (int64_t s = 0; s < rows.shots; ++s, predicted += no) {
+        for (int64_t s = 0; s < shots; ++s, predicted += no) {
+            if (s && s % sdim_native::kFewRows == 0) seen.clear();
             work->used.clear();
-            rows.read(s, [&](const auto* row, bool boolean) {
-                sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d, [&](int64_t t, int64_t v) {
-                    work->residual[static_cast<size_t>(t)] = v;
-                    work->used.push_back(t);
-                });
-            });
+            read(s, *work);
             // An exception leaves residuals behind, so it drops the work arrays with them.
-            const bool done = lift(*work, rows.shots > 1 ? &seen : nullptr, passes, predicted);
+            const bool done = lift(*work, shots > 1 ? &seen : nullptr, passes, predicted);
             for (const int64_t t : work->used) work->residual[static_cast<size_t>(t)] = 0;
             if (!done) {
                 pool_.give_back(std::move(work));
@@ -474,7 +596,7 @@ class LiftRows {
         explicit Work(int64_t nd) : residual(static_cast<size_t>(nd), 0), peeler(nd, 16) {}
         std::vector<int64_t> residual;    // zeros between shots
         std::vector<int64_t> used;        // the detectors whose residual may be non-zero
-        std::vector<int64_t> events;
+        std::vector<int64_t> events, pairs;
         Peeler peeler;
     };
 
@@ -488,6 +610,43 @@ class LiftRows {
     };
     using Seen = std::unordered_map<std::vector<int64_t>, nb::object, EventsHash>;
 
+    // k fired detectors need at least ceil(k/2) edges. At equal positive
+    // weights any solution attaining that bound is optimal. Equality requires
+    // disjoint fired pairs, with one fired-to-boundary edge when k is odd.
+    // If the induced graph is just those pairs and at most one isolated node,
+    // that edge set is unique. Leave every tie and longer path to PyMatching.
+    bool direct_pairs(Work& work) const {
+        work.pairs.clear();
+        bool odd = false;
+        for (const int64_t x : work.events) {
+            const int64_t a = graph_.adj_start.data()[x], b = graph_.adj_start.data()[x + 1];
+            if (a < 0 || b <= a || static_cast<size_t>(b) > graph_.adj_other.shape(0)) return false;
+            int64_t y = -1;
+            bool boundary = false;
+            for (int64_t k = a; k < b; ++k) {
+                const int64_t z = graph_.adj_other.data()[k];
+                if (z == -1) {
+                    if (boundary) return false;
+                    boundary = true;
+                } else {
+                    if (z < 0 || z == x || static_cast<size_t>(z) >= matchable_.size()) return false;
+                    if (!matchable_[z] || !work.residual[z]) continue;
+                    if (y != -1) return false;
+                    y = z;
+                }
+            }
+            if (y == -1) {
+                if (!boundary || odd) return false;
+                odd = true;
+            } else if (x > y) {
+                continue;
+            }
+            work.pairs.push_back(x);
+            work.pairs.push_back(y);
+        }
+        return work.pairs.size() == work.events.size() + static_cast<size_t>(odd);
+    }
+
     bool lift(Work& work, Seen* seen, int64_t passes, int64_t* predicted) const {
         auto& np = sdim_native::numpy_out_detail::numpy();
         const auto nodes = static_cast<int64_t>(matchable_.size());
@@ -497,35 +656,47 @@ class LiftRows {
                 if (t < nodes && matchable_[static_cast<size_t>(t)] != 0 && work.residual[static_cast<size_t>(t)] != 0)
                     work.events.push_back(t);
             if (work.events.empty()) return true;
+            if (!skip_.empty() && unread_only(skip_.data(), work.events.data(), work.events.size())) return true;
             if (pass > 0) {
                 std::sort(work.events.begin(), work.events.end());
                 work.events.erase(std::unique(work.events.begin(), work.events.end()), work.events.end());
             }
-            void* data = nullptr;
-            // PyMatching is deterministic, so equal events are matched once.
-            nb::object* known = seen == nullptr ? nullptr : &(*seen)[work.events];
             nb::object found;
-            if (known != nullptr && known->is_valid()) {
-                found = *known;
-            } else {
-                nb::object events = nb::steal(np.empty(np.i64, 1, work.events.size(), 0, data));
-                if (!events.is_valid()) throw nb::python_error();
-                std::copy(work.events.begin(), work.events.end(), static_cast<int64_t*>(data));
-                found = nb::steal(PyObject_CallOneArg(decode_.ptr(), events.ptr()));
-                if (!found.is_valid()) {
-                    // Odd parity in a component without a boundary.
-                    if (!PyErr_ExceptionMatches(PyExc_ValueError)) throw nb::python_error();
-                    PyErr_Clear();
-                    found = nb::none();
-                }
-                if (known != nullptr) *known = found;
-            }
-            if (found.is_none()) return true;    // the shot stops here
             I64In2 pairs;
-            if (!nb::try_cast(found, pairs, false) || pairs.shape(1) != 2) return false;
-            work.peeler.room(pairs.shape(0));
+            const int64_t* ends;
+            size_t count;
+            // Test the complete event set, including every unread component.
+            // An unresolved row reaches PyMatching with no event removed.
+            if (uniform_ && direct_pairs(work)) {
+                ends = work.pairs.data();
+                count = work.pairs.size() / 2;
+            } else {
+                void* data = nullptr;
+                // PyMatching is deterministic, so equal events are matched once.
+                nb::object* known = seen == nullptr ? nullptr : &(*seen)[work.events];
+                if (known != nullptr && known->is_valid()) {
+                    found = *known;
+                } else {
+                    nb::object events = nb::steal(np.empty(np.i64, 1, work.events.size(), 0, data));
+                    if (!events.is_valid()) throw nb::python_error();
+                    std::copy(work.events.begin(), work.events.end(), static_cast<int64_t*>(data));
+                    found = nb::steal(PyObject_CallOneArg(decode_.ptr(), events.ptr()));
+                    if (!found.is_valid()) {
+                        // Odd parity in a component without a boundary.
+                        if (!PyErr_ExceptionMatches(PyExc_ValueError)) throw nb::python_error();
+                        PyErr_Clear();
+                        found = nb::none();
+                    }
+                    if (known != nullptr) *known = found;
+                }
+                if (found.is_none()) return true;    // the shot stops here
+                if (!nb::try_cast(found, pairs, false) || pairs.shape(1) != 2) return false;
+                ends = pairs.data();
+                count = pairs.shape(0);
+            }
+            work.peeler.room(count);
             const LiftStatus status =
-                work.peeler.shot(graph_, detectors_, observables_, pairs.data(), static_cast<int64_t>(pairs.shape(0)),
+                work.peeler.shot(graph_, detectors_, observables_, ends, static_cast<int64_t>(count),
                                  work.residual.data(), predicted, [](int64_t, int64_t) {});
             work.used.insert(work.used.end(), work.peeler.touched.begin(),
                              work.peeler.touched.begin() + static_cast<std::ptrdiff_t>(work.peeler.n_touched));
@@ -535,7 +706,8 @@ class LiftRows {
     }
 
     nb::object decode_;
-    std::vector<uint8_t> matchable_;
+    std::vector<uint8_t> matchable_, skip_;
+    bool uniform_ = false;
     int64_t detectors_, observables_;
     LiftGraph graph_;
     sdim_native::WorkPool<Work> pool_;
@@ -551,15 +723,21 @@ void bind_decode_lift(nb::module_& m) {
                                   {0, nullptr}};
     nb::class_<LiftRows>(m, "LiftRows", nb::type_slots(slots))
         .def(nb::init<nb::object, BoolIn1, int64_t, int64_t, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1,
-                      I64In1, I64In1, I64In2, int64_t>(),
+                      I64In1, I64In1, I64In2, int64_t, nb::object>(),
              "decode"_a, "matchable"_a.noconvert(), "num_detectors"_a, "num_observables"_a, "adj_start"_a.noconvert(),
              "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
              "coef_u"_a.noconvert(), "coef_v"_a.noconvert(), "inv_u"_a.noconvert(), "inv_v"_a.noconvert(),
-             "obs"_a.noconvert(), "d"_a)
+             "obs"_a.noconvert(), "d"_a, "unread"_a = nb::none())
+        .def_prop_ro("_uniform", &LiftRows::uniform)
+        .def("_uniform_edges", &LiftRows::uniform_edges, "weight"_a.noconvert())
+        .def("_sparse", &LiftRows::sparse, "ptr"_a.noconvert(), "det"_a.noconvert(), "val"_a.noconvert(), "passes"_a)
         .def("__call__", &LiftRows::decode, "detections"_a.none(), "passes"_a,
              "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
+    m.def("match_lift_unread", &lift_unread, "matchable"_a.noconvert(), "edge_u"_a.noconvert(),
+          "edge_v"_a.noconvert(), "weight"_a.noconvert(), "inv_u"_a.noconvert(), "inv_v"_a.noconvert(),
+          "obs"_a.noconvert(), "The lift's optional mask of components that cannot affect predictions.");
     m.def("decode_distinct_events", &distinct_events, "residuals"_a.noconvert(), "active"_a.noconvert(),
-          "matchable"_a.noconvert(),
+          "matchable"_a.noconvert(), "unread"_a = nb::none(),
           "shepherd's _distinct_events, with the same results: (kept, ptr, events, rep).");
     m.def("decode_lift_pass", &lift_pass, "residuals"_a.noconvert(), "out"_a.noconvert(), "shots"_a.noconvert(),
           "pairs"_a.noconvert(), "starts"_a.noconvert(), "adj_start"_a.noconvert(), "adj_other"_a.noconvert(),
