@@ -26,6 +26,7 @@ from .circuit import _ROW_TYPE, _OperationStore, operations_of
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
 from ._arrays import same_array
+from ._circuit_object import held_core
 
 # The relations of a circuit have at most this many terms, and this many more for each record. In a ladder of CNOTs over all
 # qudits they have more. The search and the rows would then take longer than the frames of sdim._frame_forward, which
@@ -542,8 +543,11 @@ class RecordShots:
         first, count = records
         plan = self.plan
         stream = _backend.streams(out.strides[0], out.nbytes)
-        if stream and not warm and plan.rows is not None and plan.rows._shifted(_backend.native_isa()):
-            stream = False      # whole rows go to pages that the system has just cleared, so that they are in the caches
+        if stream and not warm:
+            # Pages that the system has just cleared are in the caches. Going around them took up to 3.6 times as long at q = 2, and
+            # 1.2 times at odd q for items four times as large as a value. For smaller items it took down to 0.73 times as long there.
+            value = 1 if plan.q <= 1 << 8 else 2 if plan.q <= 1 << 16 else 4
+            stream = plan.q != 2 and out.itemsize < 4 * value and not (plan.rows is not None and plan.rows._shifted(_backend.native_isa()))
         size = plan.piece
         if count > size:
             from ._lazy_jit import thread_count
@@ -619,11 +623,10 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     """
     The array of `Program.sample_measurements` for a few shots, or None for a call that `record_sampler` or the sampler
     with a reference shot has to answer. It gives what `record_sampler` gives and leaves the program and both generators in
-    the same state, with less work before the first shot. `more` as for `sdim._frame_forward.few_detectors`.
+    the same state, with less work before the first shot. With `more` there are more shots, up to `sdim.program._MORE_SHOTS`,
+    and it gives None if threads would pay or the output is large.
     """
     state = program.__dict__
-    if more and "_record_plan" not in state:
-        return None
     if type(state.get("initial_tableau")) not in (PendingIdentity, PendingWeyl):
         return None
     n, q = program._tableau_size()
@@ -787,6 +790,8 @@ _NOISE_BYTES = bytes(gate in (_N1, _N2) for gate in range(256))
 
 def _tables_of(store, objects: list) -> list | None:
     """The tables in the params of a store's object, each with a copy, or None if anything else in the store could change in place."""
+    if not objects:
+        return None if dict in map(type, store.params) else []
     tables = []
     for params in objects:
         for value in params.values():
@@ -802,9 +807,10 @@ def _tables_of(store, objects: list) -> list | None:
 def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None):
     """
     (key, plan) for an open circuit, with the plan of `_first_plan` made from its object (sdim._circuit_core), and the key that
-    `_is_core` takes. `known` is a kept (key, plan, ..) for the same circuit with the other columns. It spares the search. A text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the
-    place of the plan if the relations are over the limit. None for a circuit that the way through the arrays has to take. That is
-    also so for one without noise that forms may serve.
+    `_is_core` takes. `known` is a kept (key, plan, ..) for the same circuit with the other columns, which spares the search. A
+    text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the place of the plan if
+    the relations are over the limit. None for a circuit that the way through the arrays has to take. That is also so for one
+    without noise that forms may serve.
     """
     native = _backend._native()
     store = operations_of(circuit)
@@ -816,10 +822,9 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None):
         if store.odd or store.exposed():
             return None
         size = len(store.params)
-        if q == 2 and not store.pending and _has_forms(native.store_has_gate(store, _NOISE_BYTES), native.store_counts(store), n):
+        if (q == 2 and not store.pending and native.store_has_gate(store, _NOISE_BYTES) is False
+                and _has_forms(False, native.store_counts(store), n)):
             return None         # without making an object
-        from ._circuit_object import held_core
-
         held = held_core(circuit)
     else:
         held = unread[1]
@@ -827,7 +832,7 @@ def _core_plan(circuit, n: int, q: int, reset_columns: bool = True, known=None):
         return None
     core, objects = held[:2]
     noisy = core.has_gate(_NOISE_BYTES)
-    if q == 2 and _has_forms(noisy, core.totals(), n):
+    if q == 2 and not noisy and _has_forms(noisy, core.totals(), n):
         return None
     tables = [] if size is None else _tables_of(store, objects)
     if tables is None:

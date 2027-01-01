@@ -73,13 +73,17 @@ FrameForward::run  FrameForward::sizes  FrameForward::~FrameForward  Group::add 
 KeptCounts::Table::make  log_series  long_rate  plain_rate  Run::sort_events  Run::take  spread_rows
 stream_key_of  sum_texts::Texts::read  uniform_rate  without_zero  write_columns  write_rows
 
+# One shot with noise
+core_events  CoreRecords::~CoreRecords  Errors::Errors  Errors::finish  Errors::go  Errors::outcome  FrameForward::core_events
+has_checks  leave_out_resets  noisy_records  one_row  Run::first_events  shot_row  worth_shot
+
 # Measurement records
 Bits::each  Circuit::operator=  CircuitCore::append
 Column::Column  Columns::Columns  Columns::~Columns  core_of  core_of_store  count_store  draw_records  find_quiet
 find_relations  find_rounds  FrameForward::ask_for_counts  FrameForward::block_count  FrameForward::column_words
 FrameForward::gate_factors  FrameForward::gate_list  FrameForward::get_ready  FrameForward::read_core
-FrameForward::read_gates  FrameForward::take  FrameForward::write_out  from_store  global  is_size  list_runs
-Lister::list  long  make_record_rows  names  Names::Names  new_record_frame  own_rows  planned_records
+FrameForward::read_gates  FrameForward::take  FrameForward::write_out  from_store  global  is_size  kept_relations
+list_runs  Lister::list  long  make_record_rows  measured_slots  names  Names::Names  new_record_frame  own_rows  planned_records
 PlannedRecords::detectors  PlannedRecords::expected  PlannedRecords::frame  PlannedRecords::records
 PlannedRecords::rows  PlannedRecords::state  Reader::kind_with_params  Reader::read  record_sizes  RecordCalls::answer
 RecordCalls::is_same  RecordCalls::next  release_locks  Run::~Run  same_gates  ScratchLease::ScratchLease

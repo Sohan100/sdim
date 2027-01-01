@@ -10,7 +10,7 @@ import threading
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _measurement_records as records, _streams, program as module, read_circuit, write_circuit
+from sdim import Circuit, Program, _backend, _measurement_records as records, _object_shot, _streams, program as module, read_circuit, write_circuit
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 from .test_measurement_records import seeded
@@ -56,6 +56,7 @@ def answered(monkeypatch):
 def without(monkeypatch):
     monkeypatch.setattr(module, "_RECORD_CALLS", None)
     monkeypatch.setattr(records, "next_calls", lambda: None)
+    monkeypatch.setattr(_object_shot, "first_row", lambda *args: None)
 
 
 def session(program, calls, seed=3):
@@ -95,7 +96,7 @@ def test_the_rows_the_draws_and_the_shot_are_those_of_the_longer_way(q, form, mo
             short = answered(patch)
             assert session(Program(fresh()), calls) == wanted
             if form in ("object", "file"):         # the others are compared with a copy in the longer way
-                assert sum(short) == len(calls) - 1     # all but the one with 4097 shots
+                assert sum(short) == len(calls) - 2     # all but the one with 4097 shots and the first, which is one shot without a plan
 
 
 def changed_ways(q):

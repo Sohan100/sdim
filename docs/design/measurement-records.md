@@ -168,6 +168,14 @@ Rotated surface code memories with noise of 0.1 percent, for one shot, in millis
 
 So the fills help for calls on a program that has run before, and for new memory circuits at q = 2.
 
+## Without the columns of RESET
+
+A `RESET` is a record too, and `sample_measurements` gives it a column by default. The command line asks for rows without these columns, as Stim writes them. They are the same rows for a seed, with the columns left out.
+
+The search runs over all records, since a later record can depend on a `RESET`. Then we drop what no column needs. A relation stays if its record has a column or if a relation that stays reads its record. We go through the relations from the last to the first, so one pass finds them. A random record that no relation reads and that has no column needs no fill in memory, but it keeps its place in the stream. So each record has the fill that it has in the full rows.
+
+`native/src/record_columns.hpp` and `core_records.cpp` do this on the relations in C++ for both layouts. A program keeps one plan for each layout, and the second one starts from the relations of the first if that one has all of them.
+
 ## Composite q
 
 At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. Take a uniform control at q = 4 and two CNOT gates from it. The target then has $m_1 = 2 j$ with j = 0 or 1, and the control has $2 m_0 = m_1$. So $m_0$ is $j$ or $j + 2$, each with probability 1/2.
@@ -216,6 +224,13 @@ There are two ways to $\delta$, and they give the same row.
 
 1. **A replay of the phases.** The run that gives the fixed shot has random outcomes of 0. A shot with other outcomes has the same strings in its tableau and the same pivots, and only the phases differ. So at odd q the run leaves a log of what enters the phases, which are the products of strings, the coefficients with which a measured string enters the others, and the measurements. A replay starts with phases of 0 and sets the phase of random record $r$ to $\delta_r$. Then the phase that record $j$ reads is $\delta_j$. For a random encoder with 1,000 qudits and 4,000 records the log takes 4.5 to 7 MB and a replay 3 ms, on one core of a Xeon at 2.1 GHz.
 2. **A shot on the tableau.** Let $z$ be the shot without noise whose random outcomes are $f_r - (y_r - m_{0,r})$, where $m_0$ is the fixed shot. Then $z + y - m_0$ has the noise of $y$ and the random records $f_r$, so it is the same row. We take this way at q = 2, for a log over 64 MB, for a start other than $|0\rangle$, for several circuits, for gates that the run with a log does not have, and without the extension. The shot runs at the call, so a circuit that changes before its rows are read does not change them.
+
+The first call for one shot makes no plan. It runs one shot of the circuit with noise in C++ (`shot_row` in `native/src/text_shot.cpp`), which takes the fills and the noise events from the same places of the stream as the sampler, so the row is the same. The next call makes the plan, and it takes as long as a first call did before. The shot costs a pass over the tableau for each random outcome, so a large dense circuit gets a plan at once. These circuits take the shot.
+
+- All with at most 2,048 operations.
+- Those with at most 32,768 operations, or 8,192 if they have loops, in which at least 7 of 8 two-qudit gates join a qudit with many gates and one with at most 6 of these gates between its records. The checks of a code are such qudits.
+
+Circuits with more than 2,048 qudits, with a table of probabilities at a noise gate or with a detector that is not a sum get a plan as well.
 
 The records and the detectors of a call have the same noise events. So the rows of `sample_detectors(n)` are the detectors of `sample_measurements(n)` for a dense circuit as well, apart from a detector that is random without noise.
 

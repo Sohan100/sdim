@@ -1001,7 +1001,7 @@ def _chain():
 
 # Calls of at most this many shots have a shorter way to the forward frame sampler (sdim._frame_forward.few_detectors).
 _FEW_SHOTS = 512
-# So have later calls of at most this many, if their output is small and one thread does them (sdim._frame_forward.is_small).
+# So have calls of at most this many, if their output is small and one thread does them (sdim._frame_forward.is_small).
 _MORE_SHOTS = 4096
 # What answers the later calls for records of a program (sdim._measurement_records.next_calls), once a first one has had a plan.
 _RECORD_CALLS = None
@@ -6693,7 +6693,11 @@ class Program:
             return None
         if _unread_store(self.circuits) is not None:
             return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed, reset_columns)
-        return _under_program(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
+        try:
+            return _under_program(self, _object_shot.first_row, self, dtype, bit_packed, reset_columns, True)
+        except _circuit_object.NotLoaded:
+            _circuit_object.circuit_core()
+            return None
 
     def _draw_measurements(self, shots, chunk_size, dtype, bit_packed, method, reference, _reset_columns, records):
         if reference != "tableau":

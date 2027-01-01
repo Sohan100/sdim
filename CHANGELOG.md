@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
 - `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
 - The C++ extension takes the items of an array that does not start at a multiple of their size into memory of its own, and copies them back when it fills the array. It used to read and write them where they were, which C++ does not allow.
+- The first `Program.sample_measurements(1)` at prime q runs one shot in C++ and leaves the plan for many shots to the second call, which then takes as long as a first call did. A d = 5 surface code with noise takes 0.06 ms instead of 0.10.
+- `python -m sdim sample` and other calls that leave out the columns of `RESET` make their plan in C++, as calls with these columns do. For 64 shots of a d = 11 surface code the first call takes 0.6 ms instead of 0.95.
+- Large samples of measurement records on pages that the process uses for the first time no longer go around the caches where the normal way is faster. In a new process 1,024 shots of a d = 11 surface code as 64-bit integers take 5.6 ms instead of 8.8.
 - The first small packed batch of an extended error model in a process takes 12 to 30 % less time, since its check of NumPy's random stream has less to draw.
 
 ## [1.0.0] - 2024-09-19

@@ -1501,6 +1501,8 @@ def is_long(circuits: list) -> bool:
             total += len(circuit.operations)
         elif (unread := store.unread) is not None:
             total += unread[1][0].totals()[0]
+        elif len(circuits) == 1 and len(store.qudits) <= _LONG and not (store.folded or store.odd or store.pending):
+            return False        # the array of bytes has an entry for each operation
         else:
             length = -2 if native is None or store.odd or store.pending else native.store_length(store)
             if length == -1:

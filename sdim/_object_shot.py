@@ -13,7 +13,7 @@ from types import BuiltinMethodType, MethodType
 import numpy as np
 
 from . import _backend, _form_shots, _frame_forward, _measurement_records
-from ._circuit_object import NotLoaded, arrays_of, held_core
+from ._circuit_object import arrays_of, held_core
 from ._locks import load_first
 from ._sampling import _sample_dtype
 from ._frame_forward import _NAMES, PendingFrame
@@ -190,7 +190,8 @@ def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, lock
     The array of `Program.sample_measurements(1)` for the first call of a program with one circuit at a prime q, or None for a call
     that a plan has to answer, with nothing drawn. The row and the draws are those of `few_records` of sdim._measurement_records,
     which makes a plan for many shots first. The second call makes it. Call it with the program's lock. `locked` says that the
-    caller has that of the circuit too, which a circuit needs that has not only been read from a text.
+    caller has that of the circuit too, which a circuit needs that has not only been read from a text. NotLoaded of
+    sdim._circuit_object goes to the caller, who loads the module once it has given the locks back.
     """
     state = program.__dict__
     if ("_first_row" in state or "_record_plan" in state or "_record_refused" in state or type(dtype) not in (type, str)
@@ -209,10 +210,7 @@ def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, lock
     elif not locked or len(store.rows) >> 5 > _MOST_ROWS or store.odd or store.exposed():
         return None
     else:
-        try:
-            held = held_core(circuit, True)
-        except NotLoaded:       # the other way loads it before it takes the locks
-            return None
+        held = held_core(circuit, True)
         if held is None:
             return None
         core = held[0]
@@ -228,7 +226,7 @@ def first_row(program, dtype, bit_packed: bool, reset_columns: bool = True, lock
         limits = (_frame_forward._LONG, forms.MOST_WORK, *forms._MOST_TERMS, records._MOST_REACHED, records._FEWEST_QUDITS, records._PROBED,
                   records._PROBED_PER)
         row = native.text_row(core, limits, isa, _frame_forward._draw_seed, lacks_random(), wide, reset_columns)
-    if row is None:
+    if row is None and core.totals()[0] <= _frame_forward._LONG:
         row = native.shot_row(core, _ways(q), isa, _frame_forward._draw_seed, wide or q > 256, reset_columns)
     if row is None:
         return None
