@@ -112,7 +112,7 @@ def test_each_module_can_be_imported_first(name):
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
-@pytest.mark.parametrize("call", ["s.sample(20000)", "s.sample_into(np.empty((2000, 200), int), np.empty((2000, 2), int))",
+@pytest.mark.parametrize("call", ["s.sample(20000)", "s.sample_into(np.empty((2000, 200), np.int64), np.empty((2000, 2), np.int64))",
                                   "s.sample_sparse(2000)"])
 def test_threads_share_a_new_sampler_in_a_new_process(call):
     code = f"""

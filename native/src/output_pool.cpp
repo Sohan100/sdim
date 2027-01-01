@@ -1,6 +1,8 @@
 // The pool of output buffers (see output_pool.hpp) and its bindings.
 #include "output_pool.hpp"
 
+#include "environment.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 
@@ -8,7 +10,6 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -226,7 +227,8 @@ const char* mode_name(int mode) { return mode == kOff ? "off" : mode == kFresh ?
 
 // SDIM_OUTPUT_POOL: 0, false, no or off for kOff, fresh for kFresh, anything else (or unset) kOn.
 int read_mode() {
-    const char* value = std::getenv("SDIM_OUTPUT_POOL");
+    VariableRoom room;
+    const char* value = environment_variable("SDIM_OUTPUT_POOL", room);
     if (value == nullptr) return kOn;
     std::string v;
     for (const char* c = value; *c; ++c)
@@ -565,11 +567,16 @@ struct Api {
             PyErr_Clear();
             return;
         }
-        PyObject* module = PyImport_ImportModule("numpy._core._multiarray_umath");
-        if (module == nullptr) {
-            PyErr_Clear();
-            module = PyImport_ImportModule("numpy.core._multiarray_umath");
-        }
+        // NumPy has loaded it, under the second name before NumPy 2. An import of the other name would look for a module,
+        // and a caller can hold a lock here.
+        const auto loaded = [](const char* name) -> PyObject* {
+            PyObject* key = PyUnicode_FromString(name);
+            PyObject* found = key ? PyImport_GetModule(key) : nullptr;
+            Py_XDECREF(key);
+            return found;
+        };
+        PyObject* module = loaded("numpy._core._multiarray_umath");
+        if (module == nullptr) module = loaded("numpy.core._multiarray_umath");
         PyObject* capsule = module ? PyObject_GetAttrString(module, "_ARRAY_API") : nullptr;
         Py_XDECREF(module);
         void** api = nullptr;

@@ -80,7 +80,7 @@ def test_invalid_threads_and_postselection_precede_seed_validation(n):
 @pytest.mark.parametrize("lean", [False, True])
 def test_short_plan_retains_neither_caller_nor_results(tmp_path, monkeypatch, lean):
     path = tmp_path / "mixed.xdem"
-    path.write_text(_TEXT)
+    path.write_text(_TEXT, newline="\n")     # with other line ends the reader for sampler_only makes no plan
     model = mx.XdemModel.from_file(path, sampler_only=lean)
     control = mx.XdemModel.from_file(path, sampler_only=lean)
     monkeypatch.setattr(control, "_as_read", lambda name: None)
@@ -100,3 +100,16 @@ def test_short_plan_retains_neither_caller_nor_results(tmp_path, monkeypatch, le
     del model
     gc.collect()
     assert plan is not None and all(ref() is None for ref in saved)
+
+
+@pytest.mark.parametrize("lean", [False, True])
+def test_the_line_ends_of_windows_give_the_same_rows(tmp_path, lean):
+    path, draws = tmp_path / "mixed.xdem", []
+    for newline in ("\n", "\r\n"):
+        path.write_text(_TEXT, newline=newline)
+        model = mx.XdemModel.from_file(path, sampler_only=lean)
+        draws.append([model.sample(n, seed=567, threads=1, bit_packed=packed)[:2] for n in (32, 1025) for packed in (True, False)])
+    assert draws[0][2][0].any()
+    for want, got in zip(*draws):
+        for x, y in zip(want, got):
+            np.testing.assert_array_equal(x, y)

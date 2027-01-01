@@ -17,7 +17,6 @@
 #include <array>
 #include <bit>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -40,6 +39,7 @@
 #include "qubit_sweep.hpp"
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "environment.hpp"
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
@@ -1633,7 +1633,8 @@ NB_MODULE(_native, m) {
           "The instruction set the kernels use by default on this CPU.");
     // best_isa, or None if SDIM_NATIVE_ISA is set. os.environ writes the variables of the process, and reading them here is faster.
     m.def("default_isa", []() -> nb::object {
-        if (std::getenv("SDIM_NATIVE_ISA") != nullptr) return nb::none();
+        sdim_native::VariableRoom room;
+        if (sdim_native::environment_variable("SDIM_NATIVE_ISA", room) != nullptr) return nb::none();
         const std::string_view name = sdim_native::isa_name(sdim_native::best_isa());
         return nb::str(name.data(), name.size());
     });

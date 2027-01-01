@@ -4,6 +4,7 @@
 // different from what a kept plan needs, it says so before it has drawn or changed anything, and the longer way answers the call. The
 // rows, the draws from both generators and the state of the program are those of the longer way.
 #include "compile.hpp"
+#include "environment.hpp"
 #include "frame_small.hpp"
 #include "numpy_out.hpp"
 #include "output_pool.hpp"
@@ -15,7 +16,6 @@
 
 #include <array>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -311,7 +311,8 @@ private:
         nb::object name = now.is(isa_of_) ? global(backend_, N._default_isa) : nb::none();
         if (name.is_none() && now.is(isa_of_)) {
             // What the first call of native_isa finds and keeps, without its way through Python, if the user has not chosen one.
-            const char* const chosen = std::getenv("SDIM_NATIVE_ISA");
+            VariableRoom room;
+            const char* const chosen = environment_variable("SDIM_NATIVE_ISA", room);
             if (chosen == nullptr || *chosen == '\0') {
                 const std::string_view best = isa_name(best_isa());
                 name = nb::str(best.data(), best.size());

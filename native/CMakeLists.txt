@@ -173,6 +173,9 @@ set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_
     src/correlated_match.cpp
     src/flip_simulator.cpp src/poisson_fired.cpp
     src/gpu_out.cpp)
+if(WIN32)
+  list(APPEND SDIM_SOURCES src/environment.cpp)
+endif()
 
 # No source uses C++ modules. Without this CMake 4 and GCC 15 also build the module `std`, with the options of the
 # extension, and array_args.hpp doesn't compile there.
