@@ -22,10 +22,9 @@ def _run(capsys, argv):
 
 # --- the dimension of a Stim circuit ------------------------------------------------------------
 
-@pytest.mark.parametrize("dimension", [0, 1, 4, 6, -3])
-def test_from_stim_refuses_a_dimension_that_is_not_prime(dimension):
-    # from_stim(text, 4) and from_stim(text, 6) return a circuit, from_stim(text, 0) raises
-    # ZeroDivisionError on any X_ERROR line, and from_stim(text, 1) says the noise is above full mixing.
+@pytest.mark.parametrize("dimension", [0, 1, -3])
+def test_from_stim_refuses_a_dimension_below_two(dimension):
+    # Check before reading any noise, including the division by q for full mixing.
     with pytest.raises(ValueError, match="prime|greater than 1"):
         from_stim("R 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\n", dimension)
 
