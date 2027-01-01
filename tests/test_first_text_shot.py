@@ -296,6 +296,28 @@ def test_a_very_wide_text_with_one_measurement_of_each_qubit():
     assert outcome(CALLS["tableau"], Program(from_stim(text)), 4) == outcome(CALLS["tableau"], from_stim(text), 4)
 
 
+_LONG_LOOP = """
+import resource, sys, numpy
+from sdim import Program
+from sdim.stim_io import from_stim
+every = " ".join(map(str, range(int(sys.argv[1]))))
+program = Program(from_stim(f"H {every}\\nREPEAT 100000 {{\\nCX {every}\\n}}\\nM {every}\\n"))
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+row = program.sample_measurements(1, method="tableau")
+assert row.shape == (1, int(sys.argv[1])) and 0 < row.sum() < row.size
+print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before)
+"""
+
+
+@native
+@pytest.mark.skipif(sys.platform != "linux", reason="needs the memory use in KiB")
+@pytest.mark.parametrize("n", [40, 200, 1000])
+def test_a_loop_of_many_rounds_is_not_written_out(n):
+    done = subprocess.run([sys.executable, "-c", _LONG_LOOP, str(n)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert int(done.stdout) < 32 * 1024     # KiB. All rounds would take 16 bytes for each operation, 32 MB or more
+
+
 @pytest.mark.parametrize("layers, repeats", [(30, 3), (1, 1)])
 def test_wide_texts_that_may_have_no_plan(layers, repeats):
     """From 1,024 qubits on the first call only takes the short way when it is sure of a plan before the shot."""

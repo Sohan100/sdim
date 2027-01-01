@@ -42,7 +42,7 @@ public:
         return draw();
     }
     std::uint32_t draw() {
-        if (++drawn_ % 16 == 0) let_others_run();
+        if (--until_look_ == 0) let_others_run();
         for (;;) {
             const nb::object drawn = nb::steal(PyObject_CallOneArg(getrandbits_, bits_.ptr()));
             if (!drawn.is_valid()) throw nb::python_error();
@@ -55,7 +55,11 @@ public:
 private:
     // The run holds the GIL for its draws. Every 5 ms, Python's own interval, another thread gets it, and Ctrl+C can end the run.
     void let_others_run() {
+        // Reading the clock can take as long as some draws, so quick draws are looked at less often.
         const auto now = std::chrono::steady_clock::now();
+        stride_ = now - last_ < std::chrono::microseconds(50) ? std::min(2 * stride_, 512U) : 16;
+        until_look_ = stride_;
+        last_ = now;
         if (now - looked_ < std::chrono::milliseconds(5)) return;
         {
             const nb::gil_scoped_release unlocked;
@@ -66,8 +70,8 @@ private:
     }
 
     PyObject* getrandbits_;
-    std::uint32_t q_, drawn_ = 0;
-    std::chrono::steady_clock::time_point looked_ = std::chrono::steady_clock::now();
+    std::uint32_t q_, stride_ = 16, until_look_ = 16;
+    std::chrono::steady_clock::time_point looked_ = std::chrono::steady_clock::now(), last_ = looked_;
     nb::object bits_;
     std::vector<std::uint8_t>& deterministic_;
 };
@@ -228,12 +232,12 @@ bool without_noise(const CircuitCore& core) {
 
 // The numbers of qubits for which a shot may run by columns. They take n^2 / 2 bytes.
 constexpr std::int64_t kLeastColumns = 32, kMostColumns = 8192;
-constexpr std::int64_t kWideColumns = 1500;     // above it, one measurement of each qubit at most
+constexpr std::int64_t kWideColumns = 1500;     // above it, one measurement of each qubit at most, as each layer costs more
+constexpr std::int64_t kManyRounds = 256, kPerRandom = 8;      // see first_by_columns
 
-// Whether most measured qubits had an H before that no other H, measurement or reset has undone. Most outcomes are random then, and
-// the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't
-// count. In a wide text the columns take longer for each layer of measurements, so nearly all of its records have to be such.
-bool mostly_random(const CoreRuns& runs, std::int64_t n, std::int64_t records) {
+// How many measured qubits had an H before that no other H, measurement or reset has undone. Their outcomes are mostly random. If most
+// are, the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't count.
+std::int64_t likely_random(const CoreRuns& runs, std::int64_t n) {
     std::vector<std::uint8_t> open(static_cast<std::size_t>(n));
     std::int64_t random = 0;
     for (const CoreRun& run : runs.runs) {
@@ -247,18 +251,26 @@ bool mostly_random(const CoreRuns& runs, std::int64_t n, std::int64_t records) {
             for (std::int64_t k = 0; k < run.count; ++k) open[static_cast<std::size_t>(run.at[k])] = 0;
         }
     }
-    if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
-    return 4 * random >= records && random;
+    return random;
 }
 
 // Whether the first tableau shot of a circuit on qubits runs by columns. Needs no GIL.
 bool first_by_columns(const CircuitCore& core) {
     const std::int64_t n = core.qudits();
     if (n < kLeastColumns) return false;
+    const std::int64_t operations = core.totals().operations, records = core.totals().records;
+    const bool few_rounds = operations <= 12 * core.word_count();
     // Texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp).
-    if (core.rewritten()) return core.totals().operations <= 12 * core.word_count();
+    if (core.rewritten()) return few_rounds;
+    // Columns run all rounds of a loop, and symbols leave out what repeats. But they have to go through each random record, so
+    // the rounds may be many if enough of what is in them is random. In a wide text each of those takes the columns longer.
+    if (n > kMostColumns || (!few_rounds && (n > kManyRounds || operations > kPerRandom * records))) return false;
     CoreRuns runs;
-    return n <= kMostColumns && list_runs(core, CoreList::gates, kMostRuns, runs) && mostly_random(runs, n, core.totals().records);
+    if (!list_runs(core, CoreList::gates, kMostRuns, runs)) return false;
+    const std::int64_t random = likely_random(runs, n);
+    if (!few_rounds && operations > kPerRandom * random) return false;
+    if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
+    return 4 * random >= records && random;
 }
 
 bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, CoreRecords& out) {
