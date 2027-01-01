@@ -77,18 +77,23 @@ void RunPlaces::find(I64 place) const {
 }
 
 bool RunPlaces::rounds_in(std::int32_t loop, I64 from, I64 start, Rounds& out) const {
-    for (const std::int32_t l : loops_[static_cast<std::size_t>(loop)].inside) {
+    const std::vector<std::int32_t>& inside = loops_[static_cast<std::size_t>(loop)].inside;
+    // Without the loops that end at `from` or earlier. A text can have many loops one after the other.
+    auto next = std::partition_point(inside.begin(), inside.end(), [&](std::int32_t l) {
         const Loop& inner = loops_[static_cast<std::size_t>(l)];
-        const I64 first = start + inner.place, end = first + inner.rounds * inner.places;
-        if (from >= end) continue;
+        return start + inner.place + inner.rounds * inner.places <= from;
+    });
+    for (; next != inside.end(); ++next) {
+        const Loop& inner = loops_[static_cast<std::size_t>(*next)];
+        const I64 first = start + inner.place;
         if (inner.inside.empty()) {
             if (from > first) continue;
-            out = {first, inner.places, end};
+            out = {first, inner.places, first + inner.rounds * inner.places};
             return true;
         }
         // The round that `from` is in may have none left, and then the next one has.
         for (I64 round = from <= first ? 0 : (from - first) / inner.places; round < inner.rounds; ++round)
-            if (rounds_in(l, from, first + round * inner.places, out)) return true;
+            if (rounds_in(*next, from, first + round * inner.places, out)) return true;
     }
     return false;
 }

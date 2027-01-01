@@ -17,7 +17,7 @@ class RowList {
 public:
     RowList(const std::int64_t* ends, const std::int64_t* gates) : ends_(ends), gates_(gates) {}
     explicit RowList(const StoreRow* rows) : rows_(rows) {}
-    RowList(const RunPlaces* places, const std::int64_t* gates) : gates_(gates), places_(places) {}
+    RowList(const RunPlaces& places, const std::int64_t* gates) : ends_(places.ends()), gates_(gates), places_(places.flat() ? nullptr : &places) {}
     std::int64_t gate(std::int64_t row) const { return rows_ ? rows_[row].gate : gates_[row]; }
     SDIM_FE_INLINE std::int64_t end(std::int64_t row) const { return places_ ? places_->end(row) : rows_ ? rows_[row].end : ends_[row]; }
 
@@ -45,7 +45,8 @@ public:
 
     explicit RepeatedRows(const RowArrays& arrays);
     // The runs of a circuit object. Its loops without a loop inside are the stretches if it has any.
-    explicit RepeatedRows(const RunPlaces& runs);
+    // With `loops` the circuit had loops, and only those that are left count.
+    RepeatedRows(const RunPlaces& runs, bool loops);
 
     // Stretch number k, or null after the last one. Those of loops are found one after the other, as a loop around them can have any
     // number of rounds, so a pointer is good up to the next call.
@@ -74,6 +75,7 @@ private:
     bool all_equal(std::int64_t from, std::int64_t to, std::int64_t shift) const;
 
     RowArrays a_;
+    const CoreRun* list_ = nullptr;             // the runs if there is no loop
     const RunPlaces* runs_ = nullptr;           // instead of the arrays but gates and ends
     bool loops_ = false;                        // whether the stretches are those of its loops
     mutable Stretch walk_{0, 1, 0};             // the last one that was asked for

@@ -169,7 +169,9 @@ struct CoreRuns {
 enum class CoreList { gates, noise, all, frames };
 // With `folded` a loop is one run of gate kRunLoop, whose count is the number of rounds and whose row that of the runs after it that are its
 // body, and `most` still counts the runs of all rounds. RunWalk gives such a list in order.
-bool list_runs(const CircuitCore& core, CoreList what, std::int64_t most, CoreRuns& out, bool folded = false);
+// A loop without a loop inside that has at most `written` operations in all its rounds is still written out.
+bool list_runs(const CircuitCore& core, CoreList what, std::int64_t most, CoreRuns& out, bool folded = false,
+               std::int64_t written = 0);
 constexpr std::int32_t kRunLoop = -1;
 
 class RunWalk {

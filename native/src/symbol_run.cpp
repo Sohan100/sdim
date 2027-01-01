@@ -2430,9 +2430,9 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
     const I64 q = part ? I64{part} : core.dimension();
     CoreRuns listed;
     // A shot leaves out most rounds of a long loop, and its memory doesn't depend on their number.
-    if (!list_runs(core, CoreList::gates, draws ? kMostLooped : kMostRuns, listed, true)) return false;
+    if (!list_runs(core, CoreList::gates, draws ? kMostLooped : kMostRuns, listed, true, kWritten)) return false;
     const RunPlaces places(listed);
-    SymbolCircuit circuit{core.qudits(), q, RowList(&places, nullptr), {}, {}, nullptr, nullptr, places.size(), resets, most_terms};
+    SymbolCircuit circuit{core.qudits(), q, RowList(places, nullptr), {}, {}, nullptr, nullptr, places.size(), resets, most_terms};
     circuit.runs = &places;
     std::shared_ptr<FoldedRecords> made;
     if (folded && core.totals().records >= kFoldedRecords) circuit.folded = (made = std::make_shared<FoldedRecords>(places, static_cast<U32>(q))).get();
@@ -2441,7 +2441,7 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
     circuit.source = source;
     circuit.weyl = part != 0;
     circuit.handles_signals = true;
-    const RepeatedRows repeated(places);
+    const RepeatedRows repeated(places, !listed.rounds.empty());
     // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
     const I64 least = q == 2 ? 0 : 6;
     for (std::size_t k = 0; draws && !circuit.repeated; ++k) {

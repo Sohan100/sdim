@@ -1743,7 +1743,7 @@ void core_replay(const CoreRecords& records, Shot& shot) {
     const I64 q = core.dimension();
     if (core.qudits() != shot.t.n || q != shot_dimension(shot)) throw nb::value_error("the shot has another size");
     CoreRuns listed;
-    if (!list_runs(core, CoreList::all, kMostLooped, listed, true)) throw std::runtime_error("the replay doesn't know the circuit");
+    if (!list_runs(core, CoreList::all, kMostLooped, listed, true, kWritten)) throw std::runtime_error("the replay doesn't know the circuit");
     ShotCount count(shot.count);
     // `check` comes once for each record, after `outcome` if that is asked for one.
     ShotReader reader(records);
@@ -1803,7 +1803,7 @@ std::shared_ptr<const std::vector<I64>> measured_of(const CoreRecords& records) 
     std::vector<I64> out;
     out.reserve(static_cast<size_t>(records.core->totals().records));
     CoreRuns listed;
-    if (!list_runs(*records.core, CoreList::gates, kMostLooped, listed, true)) throw std::runtime_error("the replay doesn't know the circuit");
+    if (!list_runs(*records.core, CoreList::gates, kMostLooped, listed, true, kWritten)) throw std::runtime_error("the replay doesn't know the circuit");
     RunWalk runs(listed);
     while (const CoreRun* const next = runs.next()) {
         const CoreRun& run = *next;

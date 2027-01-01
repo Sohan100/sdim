@@ -45,6 +45,10 @@ public:
         const std::size_t at = look(place);
         return ends_[at] + before_;
     }
+    // Without a loop the places are the runs of the list, and ends() is end() of each.
+    bool flat() const { return loops_.size() == 1; }
+    const CoreRun* list() const { return list_; }
+    const std::int64_t* ends() const { return ends_.data(); }
     const std::vector<Loop>& loops() const { return loops_; }
     // The first such loop that starts at `place` or later. False if there is none.
     bool rounds_from(std::int64_t place, Rounds& out) const { return rounds_in(0, place, 0, out); }

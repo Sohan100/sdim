@@ -17,6 +17,8 @@ namespace sdim_native {
 
 constexpr std::int64_t kMostRuns = std::int64_t{1} << 26;       // rows that run, the rounds of loops counted
 constexpr std::int64_t kMostLooped = std::int64_t{1} << 40;     // the same where the list keeps its loops and most rounds are left out
+// The most operations of a loop, all rounds together, that that list still has written out. Keeping such a loop takes longer than its rounds.
+constexpr std::int64_t kWritten = 64;
 
 // symbol_run.cpp: the records of shot `shot` of the noiseless circuit, noise left out, as symbol_values gives them. False for a
 // circuit that the other ways have to take. Needs no GIL.

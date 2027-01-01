@@ -4,6 +4,7 @@ import pickle
 import random
 import subprocess
 import sys
+from time import perf_counter
 
 import numpy as np
 import pytest
@@ -74,6 +75,34 @@ def test_shots_of_loops_are_those_of_the_written_out_circuit(q):
         assert np.array_equal(*later)
         for other in (pickle.loads(pickle.dumps(loops)), copy.deepcopy(loops)):
             assert np.array_equal(_shot(other, seed)[1], want)
+
+
+@pytest.mark.parametrize("q", [2, 3, LARGE])
+@pytest.mark.parametrize("outer", [1, 40])
+def test_many_loops_one_after_the_other(q, outer):
+    r = random.Random(q)
+    bodies = [["M 0 1", "H 1"], ["H 1", "CX 1 2", "M 1 2"], ["X 0 1 2", "M 0 1 2 3 4"], ["MR 1", ("REPEAT", 3, ["H 2", "M 2"])], ["S 1"]]
+    loops = [("REPEAT", r.choice([2, 5, 30, 90]), r.choice(bodies)) for _ in range(300)]
+    lines = ["H 0", "M 0", ("REPEAT", outer, [*loops, "M 0"]), "M 0 1 2"]
+    _, row, left = _shot(_read("\n".join(_folded(lines)), q), 5)
+    _, written, left_written = _shot(_read("\n".join(_written(lines)), q), 5)
+    assert np.array_equal(row, written) and left == left_written
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="NumPy and numba write the rounds out")
+def test_the_time_of_many_loops_grows_with_their_number():
+    def time(loops):
+        text = "H 0\nM 0\n" + "REPEAT 40 {\nM 0 1\nH 1\n}\n" * loops
+        taken = []
+        for _ in range(3):
+            program = Program(from_stim(text))
+            begin = perf_counter()
+            program.sample_measurements(1, method="tableau")
+            taken.append(perf_counter() - begin)
+        return min(taken)
+
+    time(10)
+    assert time(40000) < 40 * time(4000)        # about 10 times, and 100 if each loop looked at all others
 
 
 @pytest.mark.parametrize("q", [2, 3])

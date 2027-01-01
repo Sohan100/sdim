@@ -487,7 +487,7 @@ nanobind::object replay(const CoreRecords& records, const CoreRuns& runs) {
 
 nanobind::object weyl_blocks(const CoreRecords& records) {
     CoreRuns listed;
-    if (!list_runs(*records.core, CoreList::all, kMostLooped, listed, true)) return nanobind::none();
+    if (!list_runs(*records.core, CoreList::all, kMostLooped, listed, true, kWritten)) return nanobind::none();
     const U64 q = static_cast<U64>(records.core->dimension()), order = q % 2 ? q : 2 * q;
     if (order * q <= U64{1} << 16) return replay<U16>(records, listed);
     return q < 32768 ? replay<U32>(records, listed) : replay<U64>(records, listed);

@@ -29,6 +29,8 @@ auto with_type(std::size_t width, F&& f) {
 
 FoldedRecords::FoldedRecords(const RunPlaces& places, U32 q)
     : flag_(q <= 128 ? 0x80u : q <= 32768 ? 0x8000u : 0x80000000u), width_(q <= 128 ? 1 : q <= 32768 ? 2 : 4) {
+    // A state often comes back after two rounds, or after q rounds that each add the same. At large q a loop is mostly shorter than that.
+    const I64 back = q > 16 ? 2 : q % 2 ? 2 * I64{q} : I64{q};
     std::size_t kinds = 0;
     for (const RunPlaces::Loop& loop : places.loops()) {
         Layout made{loop.rounds, loop.records, 1, {}, {}, kinds};
@@ -41,8 +43,7 @@ FoldedRecords::FoldedRecords(const RunPlaces& places, U32 q)
             from = inner.record + inner.rounds * inner.records;
         }
         made.parts.push_back(loop.records - from);
-        // An even number of rounds, since a state can come back after two rounds.
-        if (made.inside.empty() && loop.records) made.group = std::min(loop.rounds, 2 * ((kBlock + 2 * loop.records - 1) / (2 * loop.records)));
+        if (made.inside.empty() && loop.records) made.group = std::min(loop.rounds, back * ((kBlock + back * loop.records - 1) / (back * loop.records)));
         kinds += made.parts.size();
         layouts_.push_back(std::move(made));
     }

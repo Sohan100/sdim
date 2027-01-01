@@ -347,9 +347,9 @@ namespace {
 
 class Lister {
 public:
-    Lister(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out, bool folded)
+    Lister(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out, bool folded, I64 written)
         : c_(core), frames_(what == CoreList::frames), noise_(what != CoreList::gates),
-          paulis_(what == CoreList::gates || what == CoreList::all), most_(most), out_(out), folded_(folded) {}
+          paulis_(what == CoreList::gates || what == CoreList::all), most_(most), out_(out), folded_(folded), written_(written) {}
 
     bool list(I64 first, I64 end) {
         std::size_t begin = out_.runs.size();       // a run stays in its round
@@ -437,8 +437,24 @@ private:
             return true;
         }
         if (rounds > most_ / all) return false;
+        if (size == all && rounds <= written_ / size && short_loop(first, rounds)) return true;
         more_ += all * (rounds - 1);
         out_.runs[first].row = size;
+        return true;
+    }
+
+    // Writes out the rounds of the loop at run `first`, whose body is the rest of the list, if that has no loop and few operations.
+    bool short_loop(std::size_t first, I64 rounds) {
+        I64 operations = 0;
+        for (std::size_t i = first + 1; i < out_.runs.size(); ++i) {
+            operations += out_.runs[i].count;
+            if (out_.runs[i].gate == kRunLoop || operations > written_ / rounds) return false;
+        }
+        out_.runs.erase(out_.runs.begin() + static_cast<I64>(first));
+        const std::size_t size = out_.runs.size() - first, all = static_cast<std::size_t>(rounds) * size;
+        if (out_.rounds.empty()) out_.rounds.push_back({static_cast<I64>(first), static_cast<I64>(size), static_cast<I64>(first + all)});      // says that there was one
+        out_.runs.resize(first + all);
+        for (std::size_t k = size; k < all; ++k) out_.runs[first + k] = out_.runs[first + k - size];
         return true;
     }
 
@@ -449,15 +465,16 @@ private:
     I64 most_;
     CoreRuns& out_;
     bool folded_;
+    I64 written_;
     I64 more_ = 0;      // the runs of the rounds that are not in the list
 };
 
 }  // namespace
 
-bool list_runs(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out, bool folded) {
+bool list_runs(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out, bool folded, I64 written) {
     out.runs.clear();
     out.rounds.clear();
-    return Lister(core, what, most, out, folded).list(0, core.rows());
+    return Lister(core, what, most, out, folded, written).list(0, core.rows());
 }
 
 // --------------------------------------------------------------------------

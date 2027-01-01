@@ -46,7 +46,7 @@ U64 RepeatedRows::key(I64 place) const {
         const I64 r = row(k), g = a_.list.gate(r), begin = start(r), end = a_.list.end(r);
         key = mix(key, static_cast<U64>(g) << 32 ^ static_cast<U64>(end - begin));
         if (runs_) {
-            const I32* const at = runs_->run(r).at;
+            const I32* const at = list_[r].at;
             key = mix(key, static_cast<U64>(at[0]) << 32 ^ static_cast<U64>(has_target(g) ? at[1] : 0));
             continue;
         }
@@ -58,15 +58,15 @@ U64 RepeatedRows::key(I64 place) const {
 
 RepeatedRows::RepeatedRows(const RowArrays& arrays) : a_(arrays) { find(); }
 
-RepeatedRows::RepeatedRows(const RunPlaces& runs)
-    : a_{RowList(&runs, nullptr), {}, {}, nullptr, nullptr, runs.size()}, runs_(&runs), loops_(runs.loops().size() > 1) {
+RepeatedRows::RepeatedRows(const RunPlaces& runs, bool loops)
+    : a_{RowList(runs, nullptr), {}, {}, nullptr, nullptr, runs.size()}, list_(runs.flat() ? runs.list() : nullptr), runs_(&runs), loops_(loops || !runs.flat()) {
     if (loops_ || a_.rows == 0) return;
     gates_.reserve(static_cast<std::size_t>(a_.rows));
     for (I64 place = 0; place < a_.rows; ++place) {
-        const I64 gate = runs.run(place).gate;
+        const I64 gate = list_[place].gate;
         gates_.push_back(gate == kMeasureReset ? kCoreReset : gate);
     }
-    a_.list = RowList(&runs, gates_.data());
+    a_.list = RowList(runs, gates_.data());
     find();
 }
 
@@ -184,7 +184,7 @@ void RepeatedRows::find() {
 
 bool RepeatedRows::equal(I64 i, I64 j) const {
     if (runs_) {        // every run is a place
-        const CoreRun &a = runs_->run(i), &b = runs_->run(j);
+        const CoreRun &a = list_ ? list_[i] : runs_->run(i), &b = list_ ? list_[j] : runs_->run(j);
         if (a.gate != b.gate || a.count != b.count || a.kind != b.kind) return false;
         const auto words = static_cast<std::size_t>(has_target(a.gate) ? 2 * a.count : a.count);
         return a.at == b.at || std::memcmp(a.at, b.at, words * sizeof *a.at) == 0;
