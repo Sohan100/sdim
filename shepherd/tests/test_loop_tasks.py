@@ -26,6 +26,7 @@ pytest.importorskip("sdim.dem")
 from sdim import Circuit  # noqa: E402
 from sdim._backend import _without_native  # noqa: E402
 from sdim.dem import DetectorErrorModel  # noqa: E402
+from sdim.stim_io import from_stim  # noqa: E402
 from test_from_circuit import random_circuit  # noqa: E402
 
 from shepherd import _loop_task, collect  # noqa: E402
@@ -430,6 +431,15 @@ def test_sdim_keeps_the_records_of_a_part():
         pytest.skip("no source of sdim's native module here")
     one, shift = re.search(r"kKeptBytes = size_t\{(\d+)\} << (\d+);", source.read_text()).groups()
     assert _loop_task._BYTES * 9 / 8 < int(one) << int(shift)
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_loop_with_t_gates_has_no_loop_model(always, q):
+    circuit = from_stim("R 0\nREPEAT 50 {\nT 0\nT_DAG 0\nX_ERROR(0.01) 0\nMR 0\nDETECTOR rec[-1]\n}\nM 0\nDETECTOR rec[-1]\n", q)
+    assert _loop_task.model_of(circuit) is None
+    task = Task(circuit, "union_find")
+    assert type(task._model()).__name__ == "MagicDetectorErrorModel" and task._model() is task.dem()
+    assert "_loops" not in task.__dict__
 
 
 @native

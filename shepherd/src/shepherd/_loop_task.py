@@ -121,13 +121,17 @@ def _loaded(circuit: Any) -> Any:
 def model_of(circuit: Any) -> Any | None:
     """
     The LoopModel of a circuit, or its DetectorErrorModel where the loops are too short for one, or None for a circuit without
-    loops, for a small one and for one that only `DetectorErrorModel.from_circuit` reads.
+    loops, for a small one, for one with T gates and for one that only `DetectorErrorModel.from_circuit` reads.
     """
     try:
         from sdim._circuit_object import held_core
         from sdim.circuit import _has_loops
         held = held_core(circuit) if _has_loops(circuit) else None
         if held is None or held[0].totals()[0] < _SMALLEST:
+            return None
+        # Only now, since this reads all instructions and `circuit_model` asks for the circuits that return above.
+        from shepherd.task import has_t_gates
+        if has_t_gates(circuit):
             return None
         from sdim._core_errors import FoldedErrorModel, _one_observable_in_several_lines
     except ImportError:         # an older sdim
