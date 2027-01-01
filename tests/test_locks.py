@@ -1319,57 +1319,63 @@ def test_a_call_that_starts_as_another_thread_forks_waits_for_the_fork():
     subprocess.run([sys.executable, "-c", _CALLS_AS_A_FORK_STARTS], check=True, timeout=60)
 
 
-_LEAVES_A_GENERATOR = r"""
-import os, sys, threading, warnings
+_LEAVES_GENERATORS = r"""
+import os, sys, threading, time, warnings
 warnings.simplefilter("ignore", DeprecationWarning)
 from sdim import circuit
 from sdim._locks import under_lock
 
-# The other thread leaves its generator between two steps of the look before the fork.
-reached, leave, left, done = [threading.Event() for _ in range(4)]
+# The other thread goes in and out of generators all the time, and may be anywhere in them when this one looks.
+started, done = threading.Event(), threading.Event()
 
-def steps():
-    reached.set()
-    leave.wait(20)
+def inner():
     yield 1
+    yield 2
+
+def outer():
+    yield from inner()
+    [*map(len, (str(k) for k in inner()))]
 
 def work():
-    for _ in steps():
-        left.set()
-        done.wait(20)
-
-frames_of = circuit._frames_of
-def slowly(ident, frame):
-    while frame is not None and frame.f_code is not steps.__code__:
-        frame = frame.f_back
-    if frame is not None:
-        leave.set()
-        assert left.wait(20)
-        assert frame.f_back is None
-        return frames_of(ident, frame)
-    return []
-circuit._frames_of = slowly
+    while not done.is_set():
+        for _ in outer():
+            started.set()
 
 def main():
     lock = threading.RLock()
-    thread = threading.Thread(target=under_lock, args=(lock, work))
+    thread = threading.Thread(target=under_lock, args=(lock, work), daemon=True)
     thread.start()
-    assert reached.wait(20)
-    child = os.fork()
-    if not child:
-        os._exit(0 if lock.acquire(False) else 1)
-    code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    assert started.wait(20)
+    wait = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    depths = set()
+    for look in range(3000):
+        if look % 10 == 0:
+            time.sleep(1e-5)        # the other thread may not get a turn on a busy machine
+        frames = circuit._reading_frames(circuit._frames_of_threads)
+        assert main.__code__ in [frame.f_code for frame in frames[threading.get_ident()]]
+        codes = [frame.f_code for frame in frames.pop(thread.ident)]
+        del frames
+        assert codes.count(under_lock.__code__) == codes.count(work.__code__) == 1, codes
+        assert codes[-1].co_name == "_bootstrap", codes
+        depths.add(len(codes))
+    sys.setswitchinterval(wait)
+    assert len(depths) > 1
+    for _ in range(20):
+        child = os.fork()
+        if not child:
+            os._exit(0 if lock.acquire(False) else 1)
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
     done.set()
     thread.join(20)
-    assert left.is_set() and code == 0
 
 main()
 """
 
 
 @pytest.mark.skipif(not hasattr(os, "register_at_fork"), reason="needs os.fork")
-def test_a_fork_finds_the_lock_of_a_thread_that_leaves_a_generator_meanwhile():
-    subprocess.run([sys.executable, "-c", _LEAVES_A_GENERATOR], check=True, timeout=60)
+def test_a_fork_finds_the_lock_of_a_thread_that_leaves_generators_meanwhile():
+    subprocess.run([sys.executable, "-c", _LEAVES_GENERATORS], check=True, timeout=60)
 
 
 def test_a_fork_whose_handler_never_ends_holds_no_call_for_long():

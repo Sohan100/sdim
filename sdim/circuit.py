@@ -3,13 +3,14 @@ from .gatedata import (IDENTITY_ERROR_IDS, IDENTITY_ERRORS, OBSERVABLE_PART, SWE
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        parse_pauli_product)
 from . import _ancilla
+from ._gc import while_paused
 from ._locks import FORKING as _FORKING, LOADING as _LOADING, let_fork as _let_fork, under_lock as _under_lock
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .pauli_channel import _LazyPattern, _is_bool, _numpy_type, _reuse_or_canonical
 from typing import Union, Optional, List
 from contextlib import contextmanager
 from functools import wraps
-from itertools import compress, repeat
+from itertools import accumulate, chain, compress, repeat, takewhile, tee
 from array import array
 from bisect import bisect_right
 from _thread import RLock, get_ident
@@ -4127,25 +4128,32 @@ _RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
 _SAMPLER_LOCKS = {"under_lock", "alone_under_lock", "CompiledDemSampler._next_rows", "MagicSampler._or_go_back"}
 
 
-_CAN_PAUSE = 0x20 | 0x80 | 0x100 | 0x200      # the code flags of generators and coroutines, as in `inspect`
-
-
-def _frames_of(ident, frame) -> list:
+def _frames_of_threads() -> dict:
     """
-    The frames of another thread, from the innermost out.
+    {ident: frames} of all threads, from the innermost frame out, as they all are at one moment.
 
-    That thread can run on in the meantime. A frame that ends keeps its link to its caller, but a generator that is left
-    loses it, and the callers may hold a lock. The look then starts again from where the thread is.
+    No other thread runs while this looks. It could leave a frame that the look stands on. In Python 3.11 such a frame, mostly of a
+    generator, can then point to a caller in memory that is used for something else by now, and reading it ends the process. In
+    every version a generator that is left loses its callers, and one of them may hold a lock. Python lets another thread go on
+    only between two instructions. So the one call of dict() does the whole look: it asks for the frames of the
+    threads and follows `f_back` from each to None, and all that it calls is written in C.
     """
-    frames, again = [], 1000        # a limit for a thread whose outermost frame is a generator
-    while frame is not None:
-        frames.append(frame)
-        back = frame.f_back
-        if back is None and again and frame.f_code.co_flags & _CAN_PAUSE:
-            again -= 1
-            back = sys._current_frames().get(ident)
-        frame = back
-    return frames
+    asked, known = tee(map(operator.call, (sys._current_frames,)))
+    starts = zip(chain.from_iterable(map(operator.methodcaller("values"), asked)))      # (frame,) for each thread
+    callers = map(accumulate, map(chain, starts, repeat(repeat("f_back"))), repeat(getattr))
+    try:
+        return dict(zip(chain.from_iterable(known), map(list, map(takewhile, repeat(bool), callers))))
+    finally:
+        del asked, known, starts, callers       # they hold this frame too, and would keep all frames up to the next collection
+
+
+def _call(call, *args):
+    return call(*args)
+
+
+# What reads frames runs through this. Python 3.11 can collect garbage whenever something new is made, and the finalizers that
+# this calls let another thread go on in the middle of an instruction. Later versions collect between two instructions.
+_reading_frames = while_paused if sys.version_info < (3, 12) else _call
 
 
 def _loads_a_module(ident, thread) -> bool:
@@ -4179,11 +4187,13 @@ def _loads_a_module(ident, thread) -> bool:
 def _threads_before_a_fork(me) -> tuple:
     """The frames of all other threads, and whether one of them loads a module for which the fork has to wait."""
     try:
-        current = sys._current_frames()
-        threads = {ident: _frames_of(ident, frame) for ident, frame in current.items() if ident != me}
+        if len(sys._current_frames()) == 1:
+            return [], False
+        threads = _frames_of_threads()
+        mine = threads.pop(me)
         loads = any([_loads_a_module(ident, thread) for ident, thread in threads.items()])
         # In a fork from the inside of a load, such as by a signal handler, the other threads may wait for that load.
-        return list(threads.values()), loads and not _loads_a_module(me, _frames_of(me, current[me]))
+        return list(threads.values()), loads and not _loads_a_module(me, mine)
     except Exception:
         return [], False
 
@@ -4197,11 +4207,11 @@ def _before_fork() -> None:
         while True:
             _FORKING.append(me)     # before the look: from here on no other thread takes a lock (see sdim._locks)
             # All frames before anything else is read, which takes longer.
-            threads, loads = _threads_before_a_fork(me)
+            threads, loads = _reading_frames(_threads_before_a_fork, me)
             if not loads or _monotonic() > until:
-                found = _locks_of_threads(threads)
+                found = _reading_frames(_locks_of_threads, threads)
                 # A thread can have begun to load a module since the first look.
-                if _monotonic() > until or not _threads_before_a_fork(me)[1]:
+                if _monotonic() > until or not _reading_frames(_threads_before_a_fork, me)[1]:
                     break
             _let_go_on(me)          # a module that loads can need a lock of its own
             _sleep(0.0002)

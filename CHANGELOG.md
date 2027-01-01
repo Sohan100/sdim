@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first tableau shot of a circuit with a long `REPEAT` keeps the loop as it is. For 900 qubits and 1,000 rounds of `MXX`, it takes 3.4 ms instead of 451 and 3 MB of memory besides the row instead of 691, and more rounds take no more memory. Qudits that are only measured or reset take next to no memory, so `Y 0` and `M 40000` need less than 1 MB instead of 773. The rows stay the same.
 - The first tableau shot of a written-out text on qubits with more than 512 layers and few random outcomes in each takes up to 79 % less time on up to 192 qubits, and up to 38 % less on up to 512 qubits if it has about as many gates on two qubits as random outcomes.
 
+### Fixed
+
+- A fork in Python 3.11 no longer ends the process with a segmentation fault now and then while another thread runs its first noisy shot.
+
 ## [1.0.0] - 2024-09-19
 
 ### Added
