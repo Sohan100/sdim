@@ -221,3 +221,30 @@ def test_wide_texts_with_rewritten_gates(last):
         program = Program(circuit)
         rows.append([program.sample_measurements(1, method="tableau") for _ in range(2)])
     assert np.array_equal(rows[0], rows[1])
+
+
+def _parity_checks(kind, n, layers):
+    """Checks of two qubits with an ancilla, whose outcomes are random (kinds 0 to 2) or the same in each round."""
+    last, lines = n - 1, ["H " + " ".join(map(str, range(n)))]
+    for i in range(layers):
+        a, b = i % last, (5 * i + 2) % last
+        b = (b + 1) % last if a == b else b
+        if kind == 0:
+            lines += [f"R {last}", f"CX {a} {last} {b} {last}", f"M {last}", f"MX {a}"]
+        elif kind == 1:
+            lines += [f"R {last}", f"H {last}", f"CZ {last} {a} {last} {b}", f"H {last}", f"MR {last}", f"H {a}", f"M {a}", f"H {a}"]
+        elif kind == 2:
+            lines += [f"SWAP {a} {last}", f"MX {last}", f"S {last}", f"CX {last} {b}", f"M {last} {b}"]
+        else:
+            lines += [f"R {last}", f"CX {i % 3} {last} {i % 3 + 1} {last}", f"M {last}"]
+    return [*lines, "M " + " ".join(map(str, range(n)))]
+
+
+@pytest.mark.parametrize("kind", range(4))
+@pytest.mark.parametrize("n", [6, 64, 192, 256])
+def test_written_out_parity_checks(kind, n):
+    text = "\n".join(_parity_checks(kind, n, 1100))
+    _, row, left = _shot(from_stim(text), 9)
+    # With that many rounds a text never goes by columns.
+    _, other, left_other = _shot(from_stim("REPEAT 200000 {\nX 0\nX 0\n}\n" + text), 9)
+    assert np.array_equal(row, other) and left == left_other
