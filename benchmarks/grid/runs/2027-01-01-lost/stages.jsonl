@@ -1,0 +1,958 @@
+{"key": ["fresh-rot-d11", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.23046875, "b": 0.1171875, "c": 8.19140625, "d": 1.82421875, "total": 39.36328125, "numba": false}
+{"key": ["fresh-rot-d11", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 4.84765625, "c": 1.13671875, "d": 1.671875, "total": 36.8359375, "numba": false}
+{"key": ["fresh-rot-d11", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 6.8671875, "c": 1.05859375, "d": 4.66015625, "total": 41.76171875, "numba": false}
+{"key": ["fresh-rot-d11", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 11.99609375, "d": 2.03125, "total": 43.3515625, "numba": false}
+{"key": ["fresh-rot-d11", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.83984375, "c": 1.33984375, "d": 1.91796875, "total": 37.2890625, "numba": false}
+{"key": ["fresh-rot-d11", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.3203125, "b": 6.71484375, "c": 3.94921875, "d": 24.62890625, "total": 64.61328125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.1171875, "c": 12.109375, "d": 3.75, "total": 45.1484375, "numba": false}
+{"key": ["fresh-rot-d11", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.83203125, "c": 1.31640625, "d": 3.0859375, "total": 38.421875, "numba": false}
+{"key": ["fresh-rot-d11", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.17578125, "b": 6.8203125, "c": 4.16796875, "d": 24.59765625, "total": 64.76171875, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.11328125, "c": 12.02734375, "d": 2.046875, "total": 43.38671875, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.8359375, "c": 1.3984375, "d": 1.61328125, "total": 36.98828125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.32421875, "b": 0.125, "c": 11.9609375, "d": 2.046875, "total": 43.45703125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.84375, "c": 1.37109375, "d": 1.62890625, "total": 37.0078125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.12109375, "b": 6.890625, "c": 4.10546875, "d": 24.61328125, "total": 64.73046875, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.23828125, "b": 0.12109375, "c": 12.1015625, "d": 4.66796875, "total": 46.12890625, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.82421875, "c": 1.37890625, "d": 3.8203125, "total": 39.21875, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.1171875, "c": 12.0234375, "d": 3.5234375, "total": 44.8828125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.15234375, "b": 4.83984375, "c": 1.375, "d": 2.74609375, "total": 38.11328125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.32421875, "b": 6.69921875, "c": 4.0859375, "d": 24.73046875, "total": 64.83984375, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.11328125, "c": 12.1015625, "d": 2.3671875, "total": 43.76953125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.26953125, "b": 4.83203125, "c": 1.2734375, "d": 1.58984375, "total": 36.96484375, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16015625, "b": 0.1171875, "c": 11.94921875, "d": 2.1171875, "total": 43.34375, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.82421875, "c": 1.26171875, "d": 1.73828125, "total": 36.9921875, "numba": false}
+{"key": ["fresh-rot-d11", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.171875, "b": 6.8828125, "c": 4.109375, "d": 24.73046875, "total": 64.89453125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.12109375, "c": 12.16015625, "d": 2.03125, "total": 43.49609375, "numba": false}
+{"key": ["fresh-rot-d11", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.09765625, "b": 4.85546875, "c": 1.38671875, "d": 1.85546875, "total": 37.1953125, "numba": false}
+{"key": ["fresh-rot-d11", "frame_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.17578125, "b": 6.8671875, "c": 4.10546875, "d": 24.65625, "total": 64.8046875, "numba": false}
+{"key": ["fresh-rot-d11", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2734375, "b": 0.125, "c": 12.546875, "d": 3.87109375, "total": 45.81640625, "numba": false}
+{"key": ["fresh-rot-d11", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.8203125, "c": 1.33203125, "d": 2.859375, "total": 38.17578125, "numba": false}
+{"key": ["fresh-rot-d11", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.22265625, "b": 0.12109375, "c": 12.65625, "d": 3.7890625, "total": 45.7890625, "numba": false}
+{"key": ["fresh-rot-d11", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.83203125, "c": 1.40234375, "d": 2.7578125, "total": 38.19140625, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1640625, "b": 0.11328125, "c": 12.74609375, "d": 3.77734375, "total": 45.80078125, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.83984375, "c": 1.3125, "d": 2.828125, "total": 38.18359375, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.6171875, "d": 3.765625, "total": 45.6875, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.81640625, "c": 1.375, "d": 2.671875, "total": 38.0625, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.3125, "b": 0.11328125, "c": 12.671875, "d": 6.74609375, "total": 48.84375, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.25390625, "b": 4.828125, "c": 1.3984375, "d": 3.33984375, "total": 38.8203125, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.72265625, "d": 4.109375, "total": 46.14453125, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.21875, "b": 4.82421875, "c": 1.40234375, "d": 2.75, "total": 38.1953125, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 12.6484375, "d": 3.75, "total": 45.71875, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.21875, "b": 4.8359375, "c": 1.37890625, "d": 2.76171875, "total": 38.1953125, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.69140625, "d": 3.7578125, "total": 45.75390625, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.15625, "b": 4.82421875, "c": 1.34375, "d": 2.78515625, "total": 38.109375, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 12.72265625, "d": 186.10546875, "total": 228.12109375, "numba": false}
+{"key": ["fresh-rot-d11", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.859375, "c": 1.3359375, "d": 112.81640625, "total": 148.203125, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.12109375, "c": 11.15234375, "d": 3.2109375, "total": 43.66796875, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.828125, "c": 1.2421875, "d": 3.4140625, "total": 38.68359375, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 11.09765625, "d": 3.2265625, "total": 43.63671875, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.12890625, "b": 4.85546875, "c": 1.26171875, "d": 3.34375, "total": 38.58984375, "numba": false}
+{"key": ["fresh-rot-d5", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.12109375, "c": 8.11328125, "d": 0.2734375, "total": 37.70703125, "numba": false}
+{"key": ["fresh-rot-d5", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 4.83984375, "c": 1.234375, "d": 0.12109375, "total": 35.37109375, "numba": false}
+{"key": ["fresh-rot-d5", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.27734375, "b": 6.75, "c": 1.05078125, "d": 0.47265625, "total": 37.55078125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 0.11328125, "c": 12.20703125, "d": 0.2890625, "total": 41.8046875, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 4.828125, "c": 1.26171875, "d": 0.1875, "total": 35.47265625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.359375, "b": 6.6640625, "c": 4.10546875, "d": 2.6484375, "total": 42.77734375, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 0.1171875, "c": 12.015625, "d": 1.5234375, "total": 42.83203125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.31640625, "b": 4.83984375, "c": 1.171875, "d": 0.3125, "total": 35.640625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 6.859375, "c": 4.10546875, "d": 2.6484375, "total": 42.796875, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.1171875, "c": 12.109375, "d": 2.49609375, "total": 43.921875, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 4.84375, "c": 1.3671875, "d": 10.015625, "total": 45.390625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_first", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 6.86328125, "c": 3.97265625, "d": 3.44921875, "total": 43.4609375, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.11328125, "c": 11.8125, "d": 0.28515625, "total": 41.3984375, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.14453125, "b": 4.84375, "c": 1.37109375, "d": 0.1640625, "total": 35.5234375, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.25, "b": 0.1171875, "c": 12.15625, "d": 0.28125, "total": 41.8046875, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 4.82421875, "c": 1.34375, "d": 0.1640625, "total": 35.51953125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3046875, "b": 6.6953125, "c": 4.15625, "d": 2.6484375, "total": 42.8046875, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.12109375, "c": 11.9609375, "d": 1.5390625, "total": 42.8046875, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.23046875, "b": 4.8203125, "c": 1.33203125, "d": 0.3984375, "total": 35.78125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1328125, "b": 0.1171875, "c": 12.078125, "d": 1.47265625, "total": 42.80078125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 4.83203125, "c": 1.25, "d": 0.30078125, "total": 35.55078125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 6.84765625, "c": 4.1171875, "d": 2.64453125, "total": 42.8125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.234375, "b": 0.12109375, "c": 12.19921875, "d": 17.484375, "total": 59.0390625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.18359375, "b": 6.859375, "c": 3.97265625, "d": 18.48828125, "total": 58.50390625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 11.9765625, "d": 0.3671875, "total": 41.66015625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.82421875, "c": 1.34765625, "d": 0.15234375, "total": 35.5234375, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 0.12109375, "c": 12.015625, "d": 0.33984375, "total": 41.65234375, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.2890625, "b": 4.8515625, "c": 1.140625, "d": 0.1640625, "total": 35.4453125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 6.83203125, "c": 4.1640625, "d": 2.65234375, "total": 42.8125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16796875, "b": 0.12109375, "c": 12.109375, "d": 9.00390625, "total": 50.40234375, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.83203125, "c": 1.2734375, "d": 16.640625, "total": 51.88671875, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 0.1171875, "c": 12.05859375, "d": 2.50390625, "total": 43.84765625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 4.83203125, "c": 1.375, "d": 10.00390625, "total": 45.41015625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3203125, "b": 6.7109375, "c": 4.09375, "d": 3.41015625, "total": 43.53515625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.22265625, "b": 0.12109375, "c": 12.015625, "d": 0.2734375, "total": 41.6328125, "numba": false}
+{"key": ["fresh-rot-d5", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.3046875, "b": 4.82421875, "c": 1.16015625, "d": 0.18359375, "total": 35.47265625, "numba": false}
+{"key": ["fresh-rot-d5", "frame_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 6.859375, "c": 4.11328125, "d": 2.64453125, "total": 42.79296875, "numba": false}
+{"key": ["fresh-rot-d5", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.12109375, "c": 12.6640625, "d": 0.3984375, "total": 42.37109375, "numba": false}
+{"key": ["fresh-rot-d5", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.84375, "c": 1.390625, "d": 0.19921875, "total": 35.625, "numba": false}
+{"key": ["fresh-rot-d5", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 12.6328125, "d": 0.5078125, "total": 42.45703125, "numba": false}
+{"key": ["fresh-rot-d5", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.81640625, "c": 1.41015625, "d": 0.18359375, "total": 35.58984375, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2265625, "b": 0.1171875, "c": 12.6796875, "d": 0.421875, "total": 42.4453125, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.8359375, "c": 1.3828125, "d": 0.19921875, "total": 35.59375, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33203125, "b": 0.125, "c": 12.56640625, "d": 0.3984375, "total": 42.421875, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.8359375, "c": 1.34765625, "d": 0.1953125, "total": 35.5703125, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.11328125, "c": 12.734375, "d": 1.51171875, "total": 43.54296875, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.84765625, "c": 1.21875, "d": 0.3671875, "total": 35.6171875, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 12.60546875, "d": 1.22265625, "total": 43.12109375, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.25, "b": 4.85546875, "c": 1.38671875, "d": 0.27734375, "total": 35.76953125, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1048576, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.11328125, "c": 12.59765625, "d": 291.40234375, "total": 333.30859375, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 1048576, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.8359375, "c": 1.30859375, "d": 193.6484375, "total": 228.96484375, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1640625, "b": 0.1171875, "c": 12.71875, "d": 0.4921875, "total": 42.4921875, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.8359375, "c": 1.36328125, "d": 0.20703125, "total": 35.56640625, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.1171875, "c": 12.625, "d": 0.4921875, "total": 42.4453125, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.84765625, "c": 1.453125, "d": 0.18359375, "total": 35.64453125, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 12.63671875, "d": 21.359375, "total": 63.3046875, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.3203125, "b": 4.8359375, "c": 1.2734375, "d": 12.08984375, "total": 47.51953125, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 12.5234375, "d": 3.64453125, "total": 45.46484375, "numba": false}
+{"key": ["fresh-rot-d5", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.828125, "c": 1.39453125, "d": 9.1171875, "total": 44.5390625, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.1171875, "c": 11.09765625, "d": 0.26171875, "total": 40.69140625, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.8359375, "c": 1.21484375, "d": 0.23046875, "total": 35.48828125, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 11.0859375, "d": 0.26171875, "total": 40.65234375, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.83984375, "c": 1.26171875, "d": 0.21875, "total": 35.51171875, "numba": false}
+{"key": ["rep-d81", "build", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1640625, "b": 0.12109375, "c": 8.12109375, "d": 5.60546875, "total": 43.01171875, "numba": false}
+{"key": ["rep-d81", "build", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1328125, "b": 4.859375, "c": 1.25, "d": 6.51953125, "total": 41.76171875, "numba": false}
+{"key": ["rep-d81", "build", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.19140625, "b": 6.71875, "c": 1.125, "d": 17.125, "total": 54.16015625, "numba": false}
+{"key": ["rep-d81", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 29.1796875, "b": 0.11328125, "c": 49.50390625, "d": 23.890625, "total": 102.6875, "numba": false}
+{"key": ["rep-d81", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.1953125, "b": 45.5859375, "c": 0.53125, "d": 13.19140625, "total": 88.50390625, "numba": false}
+{"key": ["rep-d81", "dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 13.01171875, "d": 23.953125, "total": 66.28125, "numba": false}
+{"key": ["rep-d81", "dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.859375, "c": 1.3125, "d": 11.28125, "total": 46.59375, "numba": false}
+{"key": ["rep-d81", "dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.1328125, "b": 6.8125, "c": 3.03515625, "d": 36.7265625, "total": 75.70703125, "numba": false}
+{"key": ["rep-d81", "dem_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2890625, "b": 0.109375, "c": 13.6015625, "d": 23.765625, "total": 66.765625, "numba": false}
+{"key": ["rep-d81", "dem_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.828125, "c": 1.55078125, "d": 13.41015625, "total": 48.97265625, "numba": false}
+{"key": ["rep-d81", "dem_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.19140625, "b": 6.83984375, "c": 4.0625, "d": 37.55078125, "total": 77.64453125, "numba": false}
+{"key": ["rep-d81", "dem_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.12109375, "c": 13.6875, "d": 23.796875, "total": 66.79296875, "numba": false}
+{"key": ["rep-d81", "dem_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.8359375, "c": 1.53515625, "d": 14.1875, "total": 49.73046875, "numba": false}
+{"key": ["rep-d81", "dem_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.3203125, "b": 6.7421875, "c": 4.046875, "d": 37.484375, "total": 77.59375, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.24609375, "b": 0.11328125, "c": 13.640625, "d": 23.984375, "total": 66.984375, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.828125, "c": 1.42578125, "d": 13.39453125, "total": 48.8359375, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.1171875, "c": 13.6171875, "d": 23.92578125, "total": 66.87890625, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.8515625, "c": 1.359375, "d": 13.4296875, "total": 48.82421875, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.34765625, "b": 6.6796875, "c": 4.0625, "d": 37.53125, "total": 77.62109375, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.1171875, "c": 13.625, "d": 29.07421875, "total": 72.03515625, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.828125, "c": 1.33984375, "d": 18.75, "total": 54.09375, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.11328125, "c": 13.7421875, "d": 23.89453125, "total": 66.95703125, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.84375, "c": 1.40625, "d": 13.4140625, "total": 48.83203125, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.11328125, "b": 6.88671875, "c": 4.07421875, "d": 37.5078125, "total": 77.58203125, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.21484375, "b": 0.11328125, "c": 13.640625, "d": 844.05859375, "total": 887.02734375, "numba": false}
+{"key": ["rep-d81", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.33203125, "b": 6.70703125, "c": 3.9296875, "d": 854.2890625, "total": 894.2578125, "numba": false}
+{"key": ["rep-d81", "dem_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.11328125, "c": 13.6796875, "d": 23.86328125, "total": 66.8515625, "numba": false}
+{"key": ["rep-d81", "dem_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.84375, "c": 1.35546875, "d": 13.421875, "total": 48.8046875, "numba": false}
+{"key": ["rep-d81", "dem_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 13.66796875, "d": 24.0, "total": 66.9921875, "numba": false}
+{"key": ["rep-d81", "dem_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.22265625, "b": 4.86328125, "c": 1.34375, "d": 13.484375, "total": 48.9140625, "numba": false}
+{"key": ["rep-d81", "dem_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.37109375, "b": 6.69140625, "c": 4.0625, "d": 37.48828125, "total": 77.61328125, "numba": false}
+{"key": ["rep-d81", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.12109375, "c": 13.6796875, "d": 23.875, "total": 66.84765625, "numba": false}
+{"key": ["rep-d81", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.86328125, "c": 1.44140625, "d": 13.4375, "total": 48.92578125, "numba": false}
+{"key": ["rep-d81", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.1875, "b": 6.859375, "c": 4.0625, "d": 37.5, "total": 77.609375, "numba": false}
+{"key": ["rep-d81", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1640625, "b": 0.1171875, "c": 12.1328125, "d": 6.08984375, "total": 47.50390625, "numba": false}
+{"key": ["rep-d81", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.125, "b": 4.8515625, "c": 1.3125, "d": 7.16015625, "total": 42.44921875, "numba": false}
+{"key": ["rep-d81", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.1640625, "b": 6.859375, "c": 4.11328125, "d": 93.796875, "total": 133.93359375, "numba": false}
+{"key": ["rep-d81", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.11328125, "c": 11.99609375, "d": 9.64453125, "total": 50.94921875, "numba": false}
+{"key": ["rep-d81", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.23046875, "b": 4.8359375, "c": 1.37109375, "d": 10.296875, "total": 45.734375, "numba": false}
+{"key": ["rep-d81", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.15234375, "b": 6.87109375, "c": 4.1171875, "d": 93.8046875, "total": 133.9453125, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.34375, "b": 0.109375, "c": 11.87109375, "d": 5.9296875, "total": 47.25390625, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.85546875, "c": 1.3671875, "d": 6.9453125, "total": 42.33984375, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 12.0625, "d": 5.93359375, "total": 47.31640625, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.82421875, "c": 1.33984375, "d": 7.01953125, "total": 42.39453125, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.27734375, "b": 6.7578125, "c": 3.953125, "d": 93.86328125, "total": 133.8515625, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 12.08203125, "d": 14.5, "total": 55.8984375, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.12109375, "b": 4.83984375, "c": 1.328125, "d": 15.26171875, "total": 50.55078125, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.22265625, "b": 0.11328125, "c": 11.79296875, "d": 9.00390625, "total": 50.1328125, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.828125, "c": 1.296875, "d": 8.9765625, "total": 44.2734375, "numba": false}
+{"key": ["rep-d81", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.1328125, "b": 6.828125, "c": 4.16015625, "d": 93.7265625, "total": 133.84765625, "numba": false}
+{"key": ["rep-d81", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.11328125, "c": 11.99609375, "d": 6.5703125, "total": 47.87109375, "numba": false}
+{"key": ["rep-d81", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.84765625, "c": 1.3046875, "d": 6.95703125, "total": 42.25, "numba": false}
+{"key": ["rep-d81", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.265625, "b": 0.12109375, "c": 12.08984375, "d": 6.01953125, "total": 47.49609375, "numba": false}
+{"key": ["rep-d81", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.828125, "c": 1.3046875, "d": 6.95703125, "total": 42.28515625, "numba": false}
+{"key": ["rep-d81", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.14453125, "b": 6.82421875, "c": 4.10546875, "d": 93.78125, "total": 133.85546875, "numba": false}
+{"key": ["rep-d81", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.11328125, "c": 12.015625, "d": 6.21875, "total": 47.546875, "numba": false}
+{"key": ["rep-d81", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.24609375, "b": 4.85546875, "c": 1.34765625, "d": 7.125, "total": 42.57421875, "numba": false}
+{"key": ["rep-d81", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.1171875, "c": 12.5546875, "d": 7.15234375, "total": 49.03515625, "numba": false}
+{"key": ["rep-d81", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.14453125, "b": 4.859375, "c": 1.31640625, "d": 7.86328125, "total": 43.18359375, "numba": false}
+{"key": ["rep-d81", "measure_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 12.71875, "d": 7.1171875, "total": 49.1328125, "numba": false}
+{"key": ["rep-d81", "measure_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.3515625, "b": 4.81640625, "c": 1.35546875, "d": 7.80078125, "total": 43.32421875, "numba": false}
+{"key": ["rep-d81", "measure_first", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.63671875, "d": 24.0703125, "total": 66.01953125, "numba": false}
+{"key": ["rep-d81", "measure_first", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.84375, "c": 1.37109375, "d": 15.23828125, "total": 50.66015625, "numba": false}
+{"key": ["rep-d81", "measure_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 12.59375, "d": 11.90625, "total": 53.796875, "numba": false}
+{"key": ["rep-d81", "measure_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.83984375, "c": 1.31640625, "d": 8.90625, "total": 44.265625, "numba": false}
+{"key": ["rep-d81", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33203125, "b": 0.109375, "c": 12.52734375, "d": 8.21875, "total": 50.1875, "numba": false}
+{"key": ["rep-d81", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.859375, "c": 1.36328125, "d": 7.83984375, "total": 43.2421875, "numba": false}
+{"key": ["rep-d81", "measure_first", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 12.72265625, "d": 7.54296875, "total": 49.5859375, "numba": false}
+{"key": ["rep-d81", "measure_first", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.328125, "b": 4.8203125, "c": 1.328125, "d": 7.8125, "total": 43.2890625, "numba": false}
+{"key": ["rep-d81", "measure_first", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.11328125, "c": 12.72265625, "d": 833.30859375, "total": 875.3359375, "numba": false}
+{"key": ["rep-d81", "measure_first", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.4296875, "b": 4.8203125, "c": 1.29296875, "d": 482.53125, "total": 518.07421875, "numba": false}
+{"key": ["rep-d81", "measure_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.11328125, "c": 12.62109375, "d": 114.51953125, "total": 156.45703125, "numba": false}
+{"key": ["rep-d81", "measure_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.8359375, "c": 1.3203125, "d": 123.8125, "total": 159.18359375, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33984375, "b": 0.109375, "c": 12.57421875, "d": 6.71875, "total": 48.7421875, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.85546875, "c": 1.31640625, "d": 7.859375, "total": 43.19140625, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.125, "c": 12.70703125, "d": 6.71484375, "total": 48.74609375, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.8515625, "c": 1.41015625, "d": 7.796875, "total": 43.23828125, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.12109375, "c": 12.64453125, "d": 23.640625, "total": 65.61328125, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.828125, "c": 1.390625, "d": 14.93359375, "total": 50.32421875, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.11328125, "c": 12.515625, "d": 11.36328125, "total": 53.19140625, "numba": false}
+{"key": ["rep-d81", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.85546875, "c": 1.3828125, "d": 8.5234375, "total": 43.95703125, "numba": false}
+{"key": ["rep-d81", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2734375, "b": 0.109375, "c": 12.51171875, "d": 7.8515625, "total": 49.74609375, "numba": false}
+{"key": ["rep-d81", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.84765625, "c": 1.4375, "d": 7.79296875, "total": 43.26171875, "numba": false}
+{"key": ["rep-d81", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.1171875, "c": 12.68359375, "d": 6.96484375, "total": 48.9765625, "numba": false}
+{"key": ["rep-d81", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.85546875, "c": 1.32421875, "d": 7.859375, "total": 43.21875, "numba": false}
+{"key": ["rep-d81", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.5703125, "d": 832.8671875, "total": 874.75, "numba": false}
+{"key": ["rep-d81", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.125, "b": 4.83203125, "c": 1.47265625, "d": 482.4765625, "total": 517.90625, "numba": false}
+{"key": ["rep-d81", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.1171875, "c": 12.6953125, "d": 114.0625, "total": 156.05859375, "numba": false}
+{"key": ["rep-d81", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.8359375, "c": 1.3828125, "d": 123.83984375, "total": 159.2265625, "numba": false}
+{"key": ["rep-d81", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.12109375, "c": 10.90625, "d": 7.6953125, "total": 47.92578125, "numba": false}
+{"key": ["rep-d81", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.30859375, "b": 4.8203125, "c": 1.2109375, "d": 8.69921875, "total": 44.0390625, "numba": false}
+{"key": ["rep-d81", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.11328125, "c": 11.14453125, "d": 7.7109375, "total": 48.16796875, "numba": false}
+{"key": ["rep-d81", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.23046875, "b": 4.83984375, "c": 1.2734375, "d": 8.609375, "total": 43.953125, "numba": false}
+{"key": ["rep-d9", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 0.12109375, "c": 8.18359375, "d": 0.16015625, "total": 37.66015625, "numba": false}
+{"key": ["rep-d9", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.23828125, "b": 4.84765625, "c": 1.23046875, "d": 0.0625, "total": 35.37890625, "numba": false}
+{"key": ["rep-d9", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.39453125, "b": 6.68359375, "c": 1.0546875, "d": 0.21875, "total": 37.3515625, "numba": false}
+{"key": ["rep-d9", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 29.1875, "b": 0.1171875, "c": 49.7578125, "d": 0.31640625, "total": 79.37890625, "numba": false}
+{"key": ["rep-d9", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.1640625, "b": 45.71484375, "c": 0.53515625, "d": 0.046875, "total": 75.4609375, "numba": false}
+{"key": ["rep-d9", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 0.1171875, "c": 13.109375, "d": 0.30078125, "total": 42.71875, "numba": false}
+{"key": ["rep-d9", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.140625, "b": 4.85546875, "c": 1.3125, "d": 0.10546875, "total": 35.4140625, "numba": false}
+{"key": ["rep-d9", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 6.83203125, "c": 3.078125, "d": 0.47265625, "total": 39.546875, "numba": false}
+{"key": ["rep-d9", "dem_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.21484375, "b": 0.1171875, "c": 13.734375, "d": 0.28515625, "total": 43.3515625, "numba": false}
+{"key": ["rep-d9", "dem_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 4.84765625, "c": 1.46875, "d": 0.11328125, "total": 35.62109375, "numba": false}
+{"key": ["rep-d9", "dem_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 6.828125, "c": 4.0859375, "d": 0.4921875, "total": 40.6015625, "numba": false}
+{"key": ["rep-d9", "dem_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 0.11328125, "c": 13.66796875, "d": 0.32421875, "total": 43.30859375, "numba": false}
+{"key": ["rep-d9", "dem_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 4.84375, "c": 1.41796875, "d": 0.13671875, "total": 35.6015625, "numba": false}
+{"key": ["rep-d9", "dem_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 6.84375, "c": 4.05078125, "d": 0.49609375, "total": 40.57421875, "numba": false}
+{"key": ["rep-d9", "dem_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.15625, "b": 0.1171875, "c": 13.68359375, "d": 1.23046875, "total": 44.1875, "numba": false}
+{"key": ["rep-d9", "dem_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 4.8359375, "c": 1.49609375, "d": 4.6328125, "total": 40.13671875, "numba": false}
+{"key": ["rep-d9", "dem_first", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.8359375, "c": 3.93359375, "d": 0.9453125, "total": 40.89453125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33203125, "b": 0.109375, "c": 13.484375, "d": 0.31640625, "total": 43.2421875, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.32421875, "b": 4.828125, "c": 1.3125, "d": 0.12109375, "total": 35.5859375, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 0.11328125, "c": 13.57421875, "d": 0.3046875, "total": 43.1953125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 4.82421875, "c": 1.390625, "d": 0.12109375, "total": 35.52734375, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.328125, "b": 6.68359375, "c": 4.078125, "d": 0.48828125, "total": 40.578125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16015625, "b": 0.1171875, "c": 13.65625, "d": 0.640625, "total": 43.57421875, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.828125, "c": 1.30078125, "d": 0.21875, "total": 35.5078125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 0.1171875, "c": 13.74609375, "d": 0.328125, "total": 43.39453125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 4.8515625, "c": 1.33984375, "d": 0.1328125, "total": 35.5078125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.34375, "b": 6.68359375, "c": 4.078125, "d": 0.48828125, "total": 40.59375, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.203125, "b": 0.1171875, "c": 13.65234375, "d": 11.78125, "total": 54.75390625, "numba": false}
+{"key": ["rep-d9", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.3203125, "b": 6.7109375, "c": 4.0625, "d": 11.31640625, "total": 51.41015625, "numba": false}
+{"key": ["rep-d9", "dem_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 13.5234375, "d": 0.33203125, "total": 43.16796875, "numba": false}
+{"key": ["rep-d9", "dem_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.859375, "c": 1.33984375, "d": 0.140625, "total": 35.51171875, "numba": false}
+{"key": ["rep-d9", "dem_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 0.11328125, "c": 13.75390625, "d": 0.32421875, "total": 43.3671875, "numba": false}
+{"key": ["rep-d9", "dem_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 4.828125, "c": 1.3046875, "d": 0.1328125, "total": 35.43359375, "numba": false}
+{"key": ["rep-d9", "dem_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.30859375, "b": 6.67578125, "c": 4.125, "d": 0.5, "total": 40.609375, "numba": false}
+{"key": ["rep-d9", "dem_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 13.7734375, "d": 5.61328125, "total": 48.70703125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.83984375, "c": 1.34765625, "d": 9.03515625, "total": 44.40625, "numba": false}
+{"key": ["rep-d9", "dem_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 0.12109375, "c": 13.6953125, "d": 1.26171875, "total": 44.265625, "numba": false}
+{"key": ["rep-d9", "dem_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 4.8359375, "c": 1.375, "d": 4.64453125, "total": 40.03125, "numba": false}
+{"key": ["rep-d9", "dem_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 6.85546875, "c": 4.0703125, "d": 0.97265625, "total": 41.06640625, "numba": false}
+{"key": ["rep-d9", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.20703125, "b": 0.12109375, "c": 13.77734375, "d": 0.30078125, "total": 43.40625, "numba": false}
+{"key": ["rep-d9", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 4.83984375, "c": 1.4296875, "d": 0.12109375, "total": 35.55859375, "numba": false}
+{"key": ["rep-d9", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1484375, "b": 6.81640625, "c": 4.125, "d": 0.50390625, "total": 40.59375, "numba": false}
+{"key": ["rep-d9", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.3203125, "b": 0.12890625, "c": 11.90625, "d": 0.15625, "total": 41.51171875, "numba": false}
+{"key": ["rep-d9", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.3515625, "b": 4.83203125, "c": 1.21875, "d": 0.0859375, "total": 35.48828125, "numba": false}
+{"key": ["rep-d9", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.2265625, "b": 6.82421875, "c": 4.109375, "d": 1.6015625, "total": 41.76171875, "numba": false}
+{"key": ["rep-d9", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 0.1171875, "c": 11.99609375, "d": 1.22265625, "total": 42.5078125, "numba": false}
+{"key": ["rep-d9", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 4.83203125, "c": 1.2578125, "d": 0.171875, "total": 35.453125, "numba": false}
+{"key": ["rep-d9", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.328125, "b": 6.6953125, "c": 4.109375, "d": 1.765625, "total": 41.8984375, "numba": false}
+{"key": ["rep-d9", "frame_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.1171875, "c": 11.9375, "d": 2.078125, "total": 43.33203125, "numba": false}
+{"key": ["rep-d9", "frame_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 4.8359375, "c": 1.28125, "d": 5.6796875, "total": 40.984375, "numba": false}
+{"key": ["rep-d9", "frame_first", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 6.71875, "c": 4.18359375, "d": 2.38671875, "total": 42.46484375, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 11.94140625, "d": 0.16015625, "total": 41.421875, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.8359375, "c": 1.3515625, "d": 0.08984375, "total": 35.484375, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.34765625, "b": 0.109375, "c": 11.89453125, "d": 0.15625, "total": 41.5078125, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 4.85546875, "c": 1.328125, "d": 0.07421875, "total": 35.4296875, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.29296875, "b": 6.6953125, "c": 4.015625, "d": 1.6171875, "total": 41.62109375, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.11328125, "c": 11.96875, "d": 1.296875, "total": 42.578125, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.84765625, "c": 1.32421875, "d": 0.234375, "total": 35.5859375, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.1171875, "c": 11.99609375, "d": 1.1953125, "total": 42.5078125, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.2109375, "b": 4.82421875, "c": 1.29296875, "d": 0.15234375, "total": 35.48046875, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.13671875, "b": 6.8828125, "c": 4.11328125, "d": 1.76171875, "total": 41.89453125, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.21484375, "b": 0.1171875, "c": 11.9375, "d": 12.36328125, "total": 53.6328125, "numba": false}
+{"key": ["rep-d9", "frame_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.1953125, "b": 6.8515625, "c": 3.953125, "d": 12.78515625, "total": 52.78515625, "numba": false}
+{"key": ["rep-d9", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 12.12890625, "d": 0.22265625, "total": 41.65234375, "numba": false}
+{"key": ["rep-d9", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.8359375, "c": 1.37890625, "d": 0.0859375, "total": 35.44921875, "numba": false}
+{"key": ["rep-d9", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 0.1171875, "c": 12.0390625, "d": 0.22265625, "total": 41.546875, "numba": false}
+{"key": ["rep-d9", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.21875, "b": 4.83203125, "c": 1.25, "d": 0.1015625, "total": 35.40234375, "numba": false}
+{"key": ["rep-d9", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.828125, "c": 4.10546875, "d": 1.765625, "total": 41.87890625, "numba": false}
+{"key": ["rep-d9", "frame_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.140625, "b": 0.12109375, "c": 12.05859375, "d": 6.46875, "total": 47.7890625, "numba": false}
+{"key": ["rep-d9", "frame_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.3359375, "b": 4.81640625, "c": 1.25390625, "d": 10.0546875, "total": 45.4609375, "numba": false}
+{"key": ["rep-d9", "frame_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.24609375, "b": 0.1171875, "c": 11.96484375, "d": 2.05859375, "total": 43.38671875, "numba": false}
+{"key": ["rep-d9", "frame_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 4.85546875, "c": 1.38671875, "d": 5.61328125, "total": 41.01953125, "numba": false}
+{"key": ["rep-d9", "frame_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.32421875, "b": 6.734375, "c": 4.1015625, "d": 2.39453125, "total": 42.5546875, "numba": false}
+{"key": ["rep-d9", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.234375, "b": 0.11328125, "c": 12.00390625, "d": 0.15625, "total": 41.5078125, "numba": false}
+{"key": ["rep-d9", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.328125, "b": 4.828125, "c": 1.28515625, "d": 0.0625, "total": 35.50390625, "numba": false}
+{"key": ["rep-d9", "frame_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 6.90625, "c": 4.0859375, "d": 1.59375, "total": 41.75390625, "numba": false}
+{"key": ["rep-d9", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.328125, "b": 0.109375, "c": 12.63671875, "d": 0.20703125, "total": 42.28125, "numba": false}
+{"key": ["rep-d9", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.85546875, "c": 1.3359375, "d": 0.09375, "total": 35.49609375, "numba": false}
+{"key": ["rep-d9", "measure_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.5625, "d": 0.20703125, "total": 42.08203125, "numba": false}
+{"key": ["rep-d9", "measure_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.32421875, "b": 4.828125, "c": 1.31640625, "d": 0.0625, "total": 35.53125, "numba": false}
+{"key": ["rep-d9", "measure_first", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.12109375, "c": 12.65625, "d": 1.21875, "total": 43.16796875, "numba": false}
+{"key": ["rep-d9", "measure_first", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.8359375, "c": 1.30859375, "d": 0.21875, "total": 35.5546875, "numba": false}
+{"key": ["rep-d9", "measure_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.12109375, "c": 12.6171875, "d": 1.05859375, "total": 42.97265625, "numba": false}
+{"key": ["rep-d9", "measure_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.84375, "c": 1.3125, "d": 0.1640625, "total": 35.52734375, "numba": false}
+{"key": ["rep-d9", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.15234375, "b": 0.11328125, "c": 12.67578125, "d": 0.28515625, "total": 42.2265625, "numba": false}
+{"key": ["rep-d9", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.3828125, "b": 4.828125, "c": 1.28515625, "d": 0.08984375, "total": 35.5859375, "numba": false}
+{"key": ["rep-d9", "measure_first", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 12.6953125, "d": 0.28125, "total": 42.27734375, "numba": false}
+{"key": ["rep-d9", "measure_first", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.828125, "c": 1.35546875, "d": 0.09375, "total": 35.47265625, "numba": false}
+{"key": ["rep-d9", "measure_first", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.11328125, "c": 12.703125, "d": 12.18359375, "total": 54.21484375, "numba": false}
+{"key": ["rep-d9", "measure_first", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.83984375, "c": 1.390625, "d": 5.95703125, "total": 41.3359375, "numba": false}
+{"key": ["rep-d9", "measure_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 12.53515625, "d": 2.5, "total": 44.3515625, "numba": false}
+{"key": ["rep-d9", "measure_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.84765625, "c": 1.37109375, "d": 3.99609375, "total": 39.41015625, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 12.640625, "d": 0.19140625, "total": 42.140625, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.859375, "c": 1.33203125, "d": 0.09375, "total": 35.48828125, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.11328125, "c": 12.609375, "d": 0.1796875, "total": 42.11328125, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.85546875, "c": 1.375, "d": 0.09375, "total": 35.50390625, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 12.64453125, "d": 1.171875, "total": 43.11328125, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.34375, "b": 4.81640625, "c": 1.3125, "d": 0.17578125, "total": 35.6484375, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.11328125, "c": 12.62109375, "d": 1.02734375, "total": 42.93359375, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.82421875, "c": 1.3828125, "d": 0.1328125, "total": 35.48046875, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1048576, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16796875, "b": 0.12109375, "c": 12.65625, "d": 163.19921875, "total": 205.14453125, "numba": false}
+{"key": ["rep-d9", "measure_sample", 1048576, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.84765625, "c": 1.38671875, "d": 97.5546875, "total": 132.98046875, "numba": false}
+{"key": ["rep-d9", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1484375, "b": 0.12109375, "c": 12.64453125, "d": 0.28515625, "total": 42.19921875, "numba": false}
+{"key": ["rep-d9", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.3984375, "b": 4.8203125, "c": 1.296875, "d": 0.078125, "total": 35.59375, "numba": false}
+{"key": ["rep-d9", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.1171875, "c": 12.63671875, "d": 0.2734375, "total": 42.2109375, "numba": false}
+{"key": ["rep-d9", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.8203125, "c": 1.390625, "d": 0.11328125, "total": 35.51953125, "numba": false}
+{"key": ["rep-d9", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.11328125, "c": 12.60546875, "d": 12.17578125, "total": 54.08984375, "numba": false}
+{"key": ["rep-d9", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.26953125, "b": 4.83203125, "c": 1.29296875, "d": 5.97265625, "total": 41.3671875, "numba": false}
+{"key": ["rep-d9", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.11328125, "c": 12.6796875, "d": 2.46484375, "total": 44.43359375, "numba": false}
+{"key": ["rep-d9", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.8515625, "c": 1.43359375, "d": 3.9375, "total": 39.40625, "numba": false}
+{"key": ["rep-d9", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.16015625, "b": 0.12109375, "c": 11.06640625, "d": 0.16015625, "total": 40.5078125, "numba": false}
+{"key": ["rep-d9", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.85546875, "c": 1.26953125, "d": 0.08203125, "total": 35.390625, "numba": false}
+{"key": ["rep-d9", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.12109375, "c": 11.140625, "d": 0.17578125, "total": 40.609375, "numba": false}
+{"key": ["rep-d9", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.86328125, "c": 1.2265625, "d": 0.09375, "total": 35.390625, "numba": false}
+{"key": ["rot-d11", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.20703125, "b": 0.1171875, "c": 8.375, "d": 1.46875, "total": 39.16796875, "numba": false}
+{"key": ["rot-d11", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 4.8515625, "c": 1.21875, "d": 1.62890625, "total": 36.87109375, "numba": false}
+{"key": ["rot-d11", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 6.84375, "c": 0.9375, "d": 4.6015625, "total": 41.57421875, "numba": false}
+{"key": ["rot-d11", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.20703125, "b": 0.1171875, "c": 13.12890625, "d": 7.8046875, "total": 50.2578125, "numba": false}
+{"key": ["rot-d11", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 4.81640625, "c": 1.3671875, "d": 7.91015625, "total": 43.296875, "numba": false}
+{"key": ["rot-d11", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 6.84375, "c": 3.078125, "d": 14.41015625, "total": 53.5, "numba": false}
+{"key": ["rot-d11", "dem_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 13.5390625, "d": 7.71484375, "total": 50.55078125, "numba": false}
+{"key": ["rot-d11", "dem_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.85546875, "c": 1.5, "d": 11.3984375, "total": 46.9296875, "numba": false}
+{"key": ["rot-d11", "dem_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.20703125, "b": 6.86328125, "c": 4.0625, "d": 14.546875, "total": 54.6796875, "numba": false}
+{"key": ["rot-d11", "dem_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.21484375, "b": 0.1171875, "c": 13.765625, "d": 8.05078125, "total": 51.1484375, "numba": false}
+{"key": ["rot-d11", "dem_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.125, "b": 4.83203125, "c": 1.55078125, "d": 11.3984375, "total": 46.90625, "numba": false}
+{"key": ["rot-d11", "dem_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.30859375, "b": 6.7421875, "c": 4.0625, "d": 14.546875, "total": 54.66015625, "numba": false}
+{"key": ["rot-d11", "dem_first", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.15625, "b": 0.1171875, "c": 13.6015625, "d": 19.3046875, "total": 62.1796875, "numba": false}
+{"key": ["rot-d11", "dem_first", 65536, "packed"], "tool": "stim", "lost_to": ["xtim"], "a": 29.16015625, "b": 4.85546875, "c": 1.40234375, "d": 222.765625, "total": 258.18359375, "numba": false}
+{"key": ["rot-d11", "dem_first", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.328125, "b": 6.703125, "c": 3.95703125, "d": 24.9296875, "total": 64.91796875, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.328125, "b": 0.1171875, "c": 13.796875, "d": 7.79296875, "total": 51.03515625, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.3203125, "b": 4.82421875, "c": 1.29296875, "d": 9.8203125, "total": 45.2578125, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.12890625, "b": 0.1171875, "c": 13.69921875, "d": 7.7734375, "total": 50.71875, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.83203125, "c": 1.43359375, "d": 9.83984375, "total": 45.26953125, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.34765625, "b": 6.70703125, "c": 4.05078125, "d": 14.5859375, "total": 54.69140625, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 13.61328125, "d": 9.2265625, "total": 52.16015625, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.84765625, "c": 1.3671875, "d": 9.88671875, "total": 45.31640625, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 0.12109375, "c": 13.73046875, "d": 8.140625, "total": 51.18359375, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.34375, "b": 4.828125, "c": 1.2109375, "d": 9.88671875, "total": 45.26953125, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.15234375, "b": 6.87109375, "c": 3.94921875, "d": 14.5, "total": 54.47265625, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.203125, "b": 0.12109375, "c": 13.73046875, "d": 175.2734375, "total": 218.328125, "numba": false}
+{"key": ["rot-d11", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.29296875, "b": 6.6796875, "c": 4.140625, "d": 179.6953125, "total": 219.80859375, "numba": false}
+{"key": ["rot-d11", "dem_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 13.73828125, "d": 8.00390625, "total": 51.04296875, "numba": false}
+{"key": ["rot-d11", "dem_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.828125, "c": 1.421875, "d": 9.81640625, "total": 45.2421875, "numba": false}
+{"key": ["rot-d11", "dem_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16015625, "b": 0.11328125, "c": 13.6796875, "d": 7.7734375, "total": 50.7265625, "numba": false}
+{"key": ["rot-d11", "dem_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.85546875, "c": 1.35546875, "d": 9.921875, "total": 45.29296875, "numba": false}
+{"key": ["rot-d11", "dem_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.328125, "b": 6.70703125, "c": 4.0625, "d": 14.5390625, "total": 54.63671875, "numba": false}
+{"key": ["rot-d11", "dem_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.1796875, "b": 0.12109375, "c": 13.72265625, "d": 18.5859375, "total": 61.609375, "numba": false}
+{"key": ["rot-d11", "dem_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.17578125, "b": 6.88671875, "c": 4.07421875, "d": 24.9375, "total": 65.07421875, "numba": false}
+{"key": ["rot-d11", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1640625, "b": 0.12109375, "c": 13.59375, "d": 7.8046875, "total": 50.68359375, "numba": false}
+{"key": ["rot-d11", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.83203125, "c": 1.4140625, "d": 11.46484375, "total": 46.91015625, "numba": false}
+{"key": ["rot-d11", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.1640625, "b": 6.75390625, "c": 4.1171875, "d": 14.4921875, "total": 54.52734375, "numba": false}
+{"key": ["rot-d11", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2265625, "b": 0.1171875, "c": 12.1953125, "d": 1.89453125, "total": 43.43359375, "numba": false}
+{"key": ["rot-d11", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.86328125, "c": 1.296875, "d": 1.81640625, "total": 37.16015625, "numba": false}
+{"key": ["rot-d11", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.27734375, "b": 6.75390625, "c": 4.1015625, "d": 33.1015625, "total": 73.234375, "numba": false}
+{"key": ["rot-d11", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.1171875, "c": 12.0625, "d": 3.5546875, "total": 44.90625, "numba": false}
+{"key": ["rot-d11", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.83984375, "c": 1.30078125, "d": 2.7578125, "total": 38.078125, "numba": false}
+{"key": ["rot-d11", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.3125, "b": 6.6953125, "c": 3.96484375, "d": 33.1171875, "total": 73.08984375, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.1171875, "c": 12.0234375, "d": 1.90625, "total": 43.26171875, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1328125, "b": 4.83984375, "c": 1.328125, "d": 1.62109375, "total": 36.921875, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.11328125, "c": 12.12890625, "d": 1.90234375, "total": 43.33203125, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.83203125, "c": 1.33984375, "d": 1.65234375, "total": 37.00390625, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.3125, "b": 6.6796875, "c": 4.09765625, "d": 33.1015625, "total": 73.19140625, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.11328125, "c": 11.93359375, "d": 4.4765625, "total": 45.73046875, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.8359375, "c": 1.31640625, "d": 3.46875, "total": 38.83203125, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 11.98828125, "d": 3.3671875, "total": 44.671875, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.8359375, "c": 1.15234375, "d": 2.4921875, "total": 37.65625, "numba": false}
+{"key": ["rot-d11", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.1953125, "b": 6.8359375, "c": 3.95703125, "d": 33.08984375, "total": 73.078125, "numba": false}
+{"key": ["rot-d11", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 12.078125, "d": 2.20703125, "total": 43.609375, "numba": false}
+{"key": ["rot-d11", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.84375, "c": 1.25, "d": 1.60546875, "total": 36.859375, "numba": false}
+{"key": ["rot-d11", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.1171875, "c": 12.1328125, "d": 1.953125, "total": 43.375, "numba": false}
+{"key": ["rot-d11", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.828125, "c": 1.27734375, "d": 1.60546875, "total": 36.89453125, "numba": false}
+{"key": ["rot-d11", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.33203125, "b": 6.73046875, "c": 3.9609375, "d": 33.09765625, "total": 73.12109375, "numba": false}
+{"key": ["rot-d11", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.11328125, "c": 12.046875, "d": 1.890625, "total": 43.26171875, "numba": false}
+{"key": ["rot-d11", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.84765625, "c": 1.30859375, "d": 1.8203125, "total": 37.171875, "numba": false}
+{"key": ["rot-d11", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.3359375, "b": 0.109375, "c": 12.5078125, "d": 2.109375, "total": 44.0625, "numba": false}
+{"key": ["rot-d11", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.859375, "c": 1.37109375, "d": 1.88671875, "total": 37.3125, "numba": false}
+{"key": ["rot-d11", "measure_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33984375, "b": 0.109375, "c": 12.51953125, "d": 2.11328125, "total": 44.08203125, "numba": false}
+{"key": ["rot-d11", "measure_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.28515625, "b": 4.828125, "c": 1.3046875, "d": 1.92578125, "total": 37.34375, "numba": false}
+{"key": ["rot-d11", "measure_first", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.11328125, "c": 12.7421875, "d": 6.36328125, "total": 48.41015625, "numba": false}
+{"key": ["rot-d11", "measure_first", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.13671875, "b": 4.8359375, "c": 1.44921875, "d": 3.57421875, "total": 38.99609375, "numba": false}
+{"key": ["rot-d11", "measure_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.12109375, "c": 12.68359375, "d": 3.71875, "total": 45.6953125, "numba": false}
+{"key": ["rot-d11", "measure_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.83984375, "c": 1.3984375, "d": 2.28515625, "total": 37.6953125, "numba": false}
+{"key": ["rot-d11", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.1171875, "c": 12.6015625, "d": 2.4921875, "total": 44.4296875, "numba": false}
+{"key": ["rot-d11", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.31640625, "b": 4.828125, "c": 1.28125, "d": 1.80859375, "total": 37.234375, "numba": false}
+{"key": ["rot-d11", "measure_first", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.1171875, "c": 12.5390625, "d": 2.2109375, "total": 44.078125, "numba": false}
+{"key": ["rot-d11", "measure_first", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.828125, "c": 1.35546875, "d": 1.90234375, "total": 37.28125, "numba": false}
+{"key": ["rot-d11", "measure_first", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 12.625, "d": 185.72265625, "total": 227.671875, "numba": false}
+{"key": ["rot-d11", "measure_first", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.85546875, "c": 1.41796875, "d": 112.921875, "total": 148.359375, "numba": false}
+{"key": ["rot-d11", "measure_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2578125, "b": 0.12109375, "c": 12.734375, "d": 27.48046875, "total": 69.59375, "numba": false}
+{"key": ["rot-d11", "measure_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.82421875, "c": 1.359375, "d": 37.83984375, "total": 73.19921875, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.30078125, "b": 0.12890625, "c": 12.62109375, "d": 2.00390625, "total": 44.0546875, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.375, "b": 4.84765625, "c": 1.3046875, "d": 1.796875, "total": 37.32421875, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.375, "b": 0.109375, "c": 12.578125, "d": 2.0078125, "total": 44.0703125, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.328125, "b": 4.81640625, "c": 1.33203125, "d": 1.76953125, "total": 37.24609375, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 12.765625, "d": 6.20703125, "total": 48.2734375, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.15625, "b": 4.8515625, "c": 1.375, "d": 3.359375, "total": 38.7421875, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.15234375, "b": 0.1171875, "c": 12.66015625, "d": 3.56640625, "total": 45.49609375, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.83203125, "c": 1.3359375, "d": 1.8984375, "total": 37.2578125, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1048576, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 12.609375, "d": 2885.46875, "total": 2927.3984375, "numba": false}
+{"key": ["rot-d11", "measure_sample", 1048576, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.375, "b": 4.82421875, "c": 1.3203125, "d": 1778.96484375, "total": 1814.484375, "numba": false}
+{"key": ["rot-d11", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.11328125, "c": 12.59375, "d": 2.3828125, "total": 44.3046875, "numba": false}
+{"key": ["rot-d11", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.828125, "c": 1.453125, "d": 1.703125, "total": 37.15625, "numba": false}
+{"key": ["rot-d11", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.23046875, "b": 0.1171875, "c": 12.58984375, "d": 2.1171875, "total": 44.0546875, "numba": false}
+{"key": ["rot-d11", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.83203125, "c": 1.42578125, "d": 1.69140625, "total": 37.1328125, "numba": false}
+{"key": ["rot-d11", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16796875, "b": 0.1171875, "c": 12.625, "d": 185.55078125, "total": 227.4609375, "numba": false}
+{"key": ["rot-d11", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.83203125, "c": 1.41796875, "d": 112.578125, "total": 148.03125, "numba": false}
+{"key": ["rot-d11", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.23828125, "b": 0.1171875, "c": 12.5078125, "d": 27.3203125, "total": 69.18359375, "numba": false}
+{"key": ["rot-d11", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.828125, "c": 1.32421875, "d": 37.55859375, "total": 72.8984375, "numba": false}
+{"key": ["rot-d11", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 11.08984375, "d": 2.171875, "total": 42.5625, "numba": false}
+{"key": ["rot-d11", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.33984375, "b": 4.8203125, "c": 1.1875, "d": 1.89453125, "total": 37.2421875, "numba": false}
+{"key": ["rot-d11", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 11.2265625, "d": 2.16796875, "total": 42.71875, "numba": false}
+{"key": ["rot-d11", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.8359375, "c": 1.2578125, "d": 1.97265625, "total": 37.26953125, "numba": false}
+{"key": ["rot-d11-biased", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 0.1171875, "c": 8.1875, "d": 1.59375, "total": 39.1015625, "numba": false}
+{"key": ["rot-d11-biased", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.20703125, "b": 4.83203125, "c": 1.20703125, "d": 1.62890625, "total": 36.875, "numba": false}
+{"key": ["rot-d11-biased", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.2421875, "b": 6.8203125, "c": 1.0546875, "d": 4.6640625, "total": 41.78125, "numba": false}
+{"key": ["rot-d11-biased", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 29.17578125, "b": 0.12109375, "c": 49.7890625, "d": 12.92578125, "total": 92.01171875, "numba": false}
+{"key": ["rot-d11-biased", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.32421875, "b": 45.48828125, "c": 0.546875, "d": 6.53515625, "total": 81.89453125, "numba": false}
+{"key": ["rot-d11-biased", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 0.1171875, "c": 13.12109375, "d": 12.1953125, "total": 54.625, "numba": false}
+{"key": ["rot-d11-biased", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 4.82421875, "c": 1.40234375, "d": 5.04296875, "total": 40.44140625, "numba": false}
+{"key": ["rot-d11-biased", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.859375, "c": 2.92578125, "d": 14.29296875, "total": 53.2578125, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 0.11328125, "c": 13.6484375, "d": 12.18359375, "total": 55.1328125, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 4.83984375, "c": 1.48828125, "d": 6.66015625, "total": 42.18359375, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.15234375, "b": 6.88671875, "c": 4.06640625, "d": 14.46875, "total": 54.57421875, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.2109375, "b": 0.1171875, "c": 13.5625, "d": 12.6171875, "total": 55.5078125, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 4.8203125, "c": 1.4921875, "d": 6.87109375, "total": 42.38671875, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3125, "b": 6.70703125, "c": 4.05859375, "d": 14.48046875, "total": 54.55859375, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.22265625, "b": 0.12109375, "c": 13.7265625, "d": 23.26953125, "total": 66.33984375, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 65536, "packed"], "tool": "stim", "lost_to": ["xtim"], "a": 29.21484375, "b": 4.83203125, "c": 1.49609375, "d": 141.234375, "total": 176.77734375, "numba": false}
+{"key": ["rot-d11-biased", "dem_first", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.15625, "b": 6.91015625, "c": 4.046875, "d": 19.69140625, "total": 59.8046875, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.29296875, "b": 0.125, "c": 13.53125, "d": 12.12890625, "total": 55.078125, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.83984375, "c": 1.3359375, "d": 6.54296875, "total": 41.9140625, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 0.1171875, "c": 13.56640625, "d": 12.1484375, "total": 55.01953125, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.16015625, "b": 4.8359375, "c": 1.43359375, "d": 6.53125, "total": 41.9609375, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.86328125, "c": 4.07421875, "d": 14.51953125, "total": 54.63671875, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 13.73828125, "d": 13.82421875, "total": 56.88671875, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.83203125, "c": 1.3671875, "d": 7.0859375, "total": 42.4609375, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 0.1171875, "c": 13.64453125, "d": 12.640625, "total": 55.58984375, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.16015625, "b": 4.84375, "c": 1.39453125, "d": 6.484375, "total": 41.8828125, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.29296875, "b": 6.69140625, "c": 4.06640625, "d": 14.46484375, "total": 54.515625, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.20703125, "b": 0.11328125, "c": 13.62109375, "d": 179.64453125, "total": 222.5859375, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.30078125, "b": 6.765625, "c": 3.921875, "d": 175.01171875, "total": 215.0, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.12109375, "c": 13.6171875, "d": 12.6015625, "total": 55.5234375, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.828125, "c": 1.37890625, "d": 6.59765625, "total": 41.97265625, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.16015625, "b": 0.12109375, "c": 13.72265625, "d": 12.14453125, "total": 55.1484375, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 4.828125, "c": 1.30078125, "d": 6.50390625, "total": 41.80859375, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.25390625, "b": 6.7578125, "c": 4.046875, "d": 14.51953125, "total": 54.578125, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.1796875, "b": 0.1171875, "c": 13.69921875, "d": 23.10546875, "total": 66.1015625, "numba": false}
+{"key": ["rot-d11-biased", "dem_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.22265625, "b": 6.81640625, "c": 4.08984375, "d": 19.6875, "total": 59.81640625, "numba": false}
+{"key": ["rot-d11-biased", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.16015625, "b": 0.12109375, "c": 13.7890625, "d": 12.14453125, "total": 55.21484375, "numba": false}
+{"key": ["rot-d11-biased", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 4.859375, "c": 1.44140625, "d": 6.66796875, "total": 42.14453125, "numba": false}
+{"key": ["rot-d11-biased", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3125, "b": 6.70703125, "c": 4.05859375, "d": 14.49609375, "total": 54.57421875, "numba": false}
+{"key": ["rot-d11-biased", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.11328125, "c": 11.8046875, "d": 2.6328125, "total": 43.7421875, "numba": false}
+{"key": ["rot-d11-biased", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.859375, "c": 1.31640625, "d": 1.94921875, "total": 37.3046875, "numba": false}
+{"key": ["rot-d11-biased", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.36328125, "b": 6.64453125, "c": 4.125, "d": 24.296875, "total": 64.4296875, "numba": false}
+{"key": ["rot-d11-biased", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 12.09375, "d": 4.1640625, "total": 45.58203125, "numba": false}
+{"key": ["rot-d11-biased", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.83984375, "c": 1.375, "d": 2.671875, "total": 38.046875, "numba": false}
+{"key": ["rot-d11-biased", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.14453125, "b": 6.86328125, "c": 4.125, "d": 24.3125, "total": 64.4453125, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 12.08984375, "d": 2.46484375, "total": 43.875, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.82421875, "c": 1.328125, "d": 1.6796875, "total": 37.04296875, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16015625, "b": 0.125, "c": 11.953125, "d": 2.5546875, "total": 43.79296875, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.8359375, "c": 1.265625, "d": 1.7265625, "total": 37.03515625, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.1640625, "b": 6.8828125, "c": 4.11328125, "d": 24.296875, "total": 64.45703125, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.0546875, "d": 5.0390625, "total": 46.3984375, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.296875, "b": 4.84765625, "c": 1.140625, "d": 3.48046875, "total": 38.765625, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.1171875, "c": 12.11328125, "d": 3.90234375, "total": 45.3515625, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.34375, "b": 4.83203125, "c": 1.22265625, "d": 2.37890625, "total": 37.77734375, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.14453125, "b": 6.8828125, "c": 4.11328125, "d": 24.296875, "total": 64.4375, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.11328125, "c": 11.99609375, "d": 2.734375, "total": 44.05078125, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.8359375, "c": 1.35546875, "d": 1.65625, "total": 37.02734375, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.12109375, "c": 12.00390625, "d": 2.5703125, "total": 43.8984375, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.8515625, "c": 1.3125, "d": 1.6953125, "total": 37.0546875, "numba": false}
+{"key": ["rot-d11-biased", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.16796875, "b": 6.89453125, "c": 4.1015625, "d": 24.3203125, "total": 64.484375, "numba": false}
+{"key": ["rot-d11-biased", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.1171875, "c": 11.97265625, "d": 2.63671875, "total": 43.91015625, "numba": false}
+{"key": ["rot-d11-biased", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.84765625, "c": 1.25390625, "d": 1.83203125, "total": 37.13671875, "numba": false}
+{"key": ["rot-d11-biased", "frame_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.18359375, "b": 6.84375, "c": 4.0859375, "d": 24.4296875, "total": 64.54296875, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.15234375, "b": 0.11328125, "c": 12.6015625, "d": 2.3359375, "total": 44.203125, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.8359375, "c": 1.34765625, "d": 1.7734375, "total": 37.15625, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.3359375, "b": 0.125, "c": 12.58984375, "d": 2.3515625, "total": 44.40234375, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.8515625, "c": 1.390625, "d": 1.8125, "total": 37.2421875, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 12.6796875, "d": 6.73828125, "total": 48.7265625, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.30859375, "b": 4.82421875, "c": 1.33203125, "d": 3.375, "total": 38.83984375, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.11328125, "c": 12.6328125, "d": 4.08203125, "total": 46.0078125, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.83203125, "c": 1.4140625, "d": 1.9296875, "total": 37.375, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1048576, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.1171875, "c": 12.7265625, "d": 2885.98046875, "total": 2928.03515625, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 1048576, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.83203125, "c": 1.38671875, "d": 1779.02734375, "total": 1814.4296875, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.11328125, "c": 12.71875, "d": 2.7734375, "total": 44.78125, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.8359375, "c": 1.375, "d": 1.8828125, "total": 37.2578125, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.234375, "b": 0.11328125, "c": 12.68359375, "d": 2.47265625, "total": 44.50390625, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.30859375, "b": 4.8359375, "c": 1.3359375, "d": 1.80078125, "total": 37.28125, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.1171875, "c": 12.7109375, "d": 186.08984375, "total": 228.1328125, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.828125, "c": 1.375, "d": 112.69140625, "total": 148.1015625, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.12109375, "c": 12.76171875, "d": 27.84375, "total": 69.9375, "numba": false}
+{"key": ["rot-d11-biased", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.25390625, "b": 4.85546875, "c": 1.3828125, "d": 37.60546875, "total": 73.09765625, "numba": false}
+{"key": ["rot-d11-biased", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1640625, "b": 0.12109375, "c": 11.20703125, "d": 2.171875, "total": 42.6640625, "numba": false}
+{"key": ["rot-d11-biased", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.234375, "b": 4.83984375, "c": 1.21875, "d": 2.09765625, "total": 37.390625, "numba": false}
+{"key": ["rot-d11-biased", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.11328125, "c": 11.03515625, "d": 2.1640625, "total": 42.50390625, "numba": false}
+{"key": ["rot-d11-biased", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.31640625, "b": 4.83203125, "c": 1.1796875, "d": 1.98828125, "total": 37.31640625, "numba": false}
+{"key": ["rot-d11-p0.01", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 0.1171875, "c": 8.16015625, "d": 1.453125, "total": 38.89453125, "numba": false}
+{"key": ["rot-d11-p0.01", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 4.83984375, "c": 1.265625, "d": 1.51953125, "total": 36.80859375, "numba": false}
+{"key": ["rot-d11-p0.01", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 6.859375, "c": 1.02734375, "d": 4.62109375, "total": 41.69140625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 0.1171875, "c": 13.015625, "d": 7.84375, "total": 50.15625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.15625, "b": 4.85546875, "c": 1.36328125, "d": 7.93359375, "total": 43.30859375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 6.83203125, "c": 3.125, "d": 14.4453125, "total": 53.5859375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2265625, "b": 0.1171875, "c": 13.70703125, "d": 7.7734375, "total": 50.82421875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.83203125, "c": 1.4921875, "d": 11.4296875, "total": 46.92578125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.2109375, "b": 6.83203125, "c": 4.078125, "d": 14.859375, "total": 54.98046875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.125, "b": 0.1171875, "c": 13.8046875, "d": 8.08203125, "total": 51.12890625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.83203125, "c": 1.54296875, "d": 11.3828125, "total": 46.8984375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.3046875, "b": 6.703125, "c": 4.05859375, "d": 14.859375, "total": 54.92578125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.1875, "b": 0.1171875, "c": 13.73046875, "d": 18.5625, "total": 61.59765625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 65536, "packed"], "tool": "stim", "lost_to": ["xtim"], "a": 29.19140625, "b": 4.8203125, "c": 1.53125, "d": 222.66796875, "total": 258.2109375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_first", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.31640625, "b": 6.69921875, "c": 4.0625, "d": 25.0546875, "total": 65.1328125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 13.5390625, "d": 7.76171875, "total": 50.6171875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.15625, "b": 4.84375, "c": 1.3515625, "d": 9.94140625, "total": 45.29296875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 13.7265625, "d": 7.7578125, "total": 50.78515625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.8359375, "c": 1.3515625, "d": 9.9296875, "total": 45.33203125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.171875, "b": 6.83984375, "c": 4.11328125, "d": 14.64453125, "total": 54.76953125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16796875, "b": 0.11328125, "c": 13.61328125, "d": 9.171875, "total": 52.06640625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.82421875, "c": 1.375, "d": 9.90234375, "total": 45.28515625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 0.11328125, "c": 13.671875, "d": 8.0859375, "total": 51.06640625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.30859375, "b": 4.84765625, "c": 1.18359375, "d": 9.921875, "total": 45.26171875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.16015625, "b": 6.84375, "c": 3.97265625, "d": 14.5703125, "total": 54.546875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.18359375, "b": 0.12109375, "c": 13.7265625, "d": 175.2578125, "total": 218.2890625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.17578125, "b": 6.8046875, "c": 4.12890625, "d": 179.7265625, "total": 219.8359375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.15234375, "b": 0.1171875, "c": 13.7265625, "d": 7.98046875, "total": 50.9765625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.82421875, "c": 1.3046875, "d": 9.94140625, "total": 45.26953125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.12109375, "c": 13.765625, "d": 7.7578125, "total": 50.86328125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.8515625, "c": 1.40625, "d": 9.8671875, "total": 45.265625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.26953125, "b": 6.6953125, "c": 4.109375, "d": 14.66015625, "total": 54.734375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.1640625, "b": 0.1171875, "c": 13.66015625, "d": 18.5390625, "total": 61.48046875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.19140625, "b": 6.8046875, "c": 3.95703125, "d": 24.94140625, "total": 64.89453125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.12109375, "c": 13.58984375, "d": 7.84765625, "total": 50.75390625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.82421875, "c": 1.46875, "d": 11.3828125, "total": 46.8515625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.296875, "b": 6.6953125, "c": 4.11328125, "d": 14.71484375, "total": 54.8203125, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 12.02734375, "d": 1.890625, "total": 43.2109375, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.8515625, "c": 1.30859375, "d": 1.875, "total": 37.234375, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 12.09375, "d": 3.5390625, "total": 44.94140625, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.828125, "c": 1.34765625, "d": 2.8046875, "total": 38.15625, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.38671875, "b": 6.66796875, "c": 4.1171875, "d": 34.1015625, "total": 74.2734375, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.296875, "b": 0.125, "c": 11.984375, "d": 1.69140625, "total": 43.09765625, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.84375, "c": 1.32421875, "d": 1.68359375, "total": 37.0546875, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16015625, "b": 0.11328125, "c": 12.00390625, "d": 1.88671875, "total": 43.1640625, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.83984375, "c": 1.33984375, "d": 1.66796875, "total": 37.0078125, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.1796875, "b": 6.87890625, "c": 4.11328125, "d": 34.078125, "total": 74.25, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 11.953125, "d": 4.48828125, "total": 45.75390625, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.83984375, "c": 1.3125, "d": 3.484375, "total": 38.82421875, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 12.12890625, "d": 3.36328125, "total": 44.8125, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.15234375, "b": 4.84765625, "c": 1.328125, "d": 2.42578125, "total": 37.75390625, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.17578125, "b": 6.88671875, "c": 4.10546875, "d": 34.0625, "total": 74.23046875, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.12109375, "c": 11.79296875, "d": 2.3359375, "total": 43.4453125, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.84765625, "c": 1.33984375, "d": 1.671875, "total": 37.05078125, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.12109375, "c": 11.96484375, "d": 2.1484375, "total": 43.4296875, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.30078125, "b": 4.8203125, "c": 1.26171875, "d": 1.5703125, "total": 36.953125, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.31640625, "b": 6.73828125, "c": 4.08984375, "d": 34.0625, "total": 74.20703125, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 12.0078125, "d": 1.80859375, "total": 43.1171875, "numba": false}
+{"key": ["rot-d11-p0.01", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.86328125, "c": 1.28125, "d": 1.8125, "total": 37.16796875, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.6484375, "d": 1.98046875, "total": 43.94140625, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.828125, "c": 1.328125, "d": 1.78125, "total": 37.0859375, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 12.5859375, "d": 2.015625, "total": 43.8984375, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.8359375, "c": 1.4609375, "d": 1.671875, "total": 37.140625, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1484375, "b": 0.12109375, "c": 12.65625, "d": 6.27734375, "total": 48.203125, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.828125, "c": 1.39453125, "d": 3.29296875, "total": 38.703125, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.3125, "b": 0.11328125, "c": 12.51171875, "d": 3.65625, "total": 45.59375, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.8515625, "c": 1.37890625, "d": 2.015625, "total": 37.4609375, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1048576, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.52734375, "d": 2885.5625, "total": 2927.39453125, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 1048576, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.8359375, "c": 1.43359375, "d": 1778.921875, "total": 1814.35546875, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2265625, "b": 0.11328125, "c": 12.640625, "d": 2.6875, "total": 44.66796875, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.84765625, "c": 1.3984375, "d": 1.734375, "total": 37.17578125, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.53125, "d": 2.41015625, "total": 44.24609375, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.83203125, "c": 1.41015625, "d": 1.734375, "total": 37.1875, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.11328125, "c": 12.5625, "d": 185.62109375, "total": 227.48046875, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.8515625, "c": 1.3359375, "d": 112.59375, "total": 147.984375, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 12.67578125, "d": 27.3984375, "total": 69.37109375, "numba": false}
+{"key": ["rot-d11-p0.01", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.82421875, "c": 1.3359375, "d": 37.5859375, "total": 72.953125, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.30078125, "b": 0.12109375, "c": 11.09375, "d": 2.1484375, "total": 42.6640625, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.3203125, "b": 4.82421875, "c": 1.19921875, "d": 1.97265625, "total": 37.31640625, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.12109375, "c": 11.18359375, "d": 2.1484375, "total": 42.625, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.30859375, "b": 4.8359375, "c": 1.1640625, "d": 1.91015625, "total": 37.21875, "numba": false}
+{"key": ["rot-d21", "build", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.3125, "b": 0.125, "c": 8.171875, "d": 9.15625, "total": 46.765625, "numba": false}
+{"key": ["rot-d21", "build", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.83203125, "c": 1.15625, "d": 11.73046875, "total": 46.921875, "numba": false}
+{"key": ["rot-d21", "dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.14453125, "b": 0.125, "c": 13.1640625, "d": 54.4140625, "total": 96.84765625, "numba": false}
+{"key": ["rot-d21", "dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.84375, "c": 1.31640625, "d": 61.4921875, "total": 96.81640625, "numba": false}
+{"key": ["rot-d21", "dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.16796875, "b": 6.82421875, "c": 3.125, "d": 102.69921875, "total": 141.81640625, "numba": false}
+{"key": ["rot-d21", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.1328125, "b": 0.12109375, "c": 13.79296875, "d": 1205.890625, "total": 1248.9375, "numba": false}
+{"key": ["rot-d21", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.13671875, "b": 6.8359375, "c": 4.00390625, "d": 1230.484375, "total": 1270.4609375, "numba": false}
+{"key": ["rot-d21", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.0703125, "d": 11.0, "total": 52.3828125, "numba": false}
+{"key": ["rot-d21", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.8515625, "c": 1.25, "d": 13.05859375, "total": 48.32421875, "numba": false}
+{"key": ["rot-d21", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.12109375, "c": 12.04296875, "d": 16.6640625, "total": 58.01953125, "numba": false}
+{"key": ["rot-d21", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.828125, "c": 1.26171875, "d": 18.94921875, "total": 54.2265625, "numba": false}
+{"key": ["rot-d21", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.12109375, "b": 6.828125, "c": 4.0390625, "d": 226.46484375, "total": 266.453125, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.234375, "b": 0.1171875, "c": 12.11328125, "d": 10.16796875, "total": 51.6328125, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.85546875, "c": 1.35546875, "d": 12.16796875, "total": 47.56640625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33984375, "b": 0.109375, "c": 11.9140625, "d": 9.984375, "total": 51.34765625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.859375, "c": 1.14453125, "d": 12.296875, "total": 47.4765625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.23828125, "b": 6.80859375, "c": 4.1171875, "d": 226.484375, "total": 266.6484375, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 12.09765625, "d": 24.60546875, "total": 66.00390625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.85546875, "c": 1.26953125, "d": 23.92578125, "total": 59.2265625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.12109375, "c": 12.1328125, "d": 15.6796875, "total": 57.10546875, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.84375, "c": 1.25, "d": 16.01171875, "total": 51.2890625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.3203125, "b": 6.73046875, "c": 4.10546875, "d": 226.5, "total": 266.65625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 12.1328125, "d": 11.13671875, "total": 52.5625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.828125, "c": 1.30859375, "d": 12.1640625, "total": 47.484375, "numba": false}
+{"key": ["rot-d21", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.15234375, "b": 0.1171875, "c": 12.05078125, "d": 10.5390625, "total": 51.859375, "numba": false}
+{"key": ["rot-d21", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.33203125, "b": 4.83203125, "c": 1.1875, "d": 12.18359375, "total": 47.53515625, "numba": false}
+{"key": ["rot-d21", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.19140625, "b": 6.82421875, "c": 4.1015625, "d": 226.484375, "total": 266.6015625, "numba": false}
+{"key": ["rot-d21", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 12.078125, "d": 10.98828125, "total": 52.38671875, "numba": false}
+{"key": ["rot-d21", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.8515625, "c": 1.2890625, "d": 12.99609375, "total": 48.30859375, "numba": false}
+{"key": ["rot-d21", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 12.609375, "d": 12.96484375, "total": 54.8671875, "numba": false}
+{"key": ["rot-d21", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.8515625, "c": 1.3203125, "d": 14.16796875, "total": 49.55078125, "numba": false}
+{"key": ["rot-d21", "measure_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1484375, "b": 0.1171875, "c": 12.6171875, "d": 13.0859375, "total": 54.96875, "numba": false}
+{"key": ["rot-d21", "measure_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.84765625, "c": 1.453125, "d": 14.0625, "total": 49.5390625, "numba": false}
+{"key": ["rot-d21", "measure_first", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.796875, "d": 40.484375, "total": 82.59375, "numba": false}
+{"key": ["rot-d21", "measure_first", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.14453125, "b": 4.82421875, "c": 1.39453125, "d": 25.16796875, "total": 60.53125, "numba": false}
+{"key": ["rot-d21", "measure_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16796875, "b": 0.11328125, "c": 12.5859375, "d": 21.484375, "total": 63.3515625, "numba": false}
+{"key": ["rot-d21", "measure_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.82421875, "c": 1.44140625, "d": 15.83203125, "total": 51.2890625, "numba": false}
+{"key": ["rot-d21", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.140625, "b": 0.12109375, "c": 12.67578125, "d": 14.7578125, "total": 56.6953125, "numba": false}
+{"key": ["rot-d21", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.82421875, "c": 1.42578125, "d": 14.09765625, "total": 49.515625, "numba": false}
+{"key": ["rot-d21", "measure_first", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.11328125, "c": 12.625, "d": 13.6171875, "total": 55.5546875, "numba": false}
+{"key": ["rot-d21", "measure_first", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.8359375, "c": 1.30859375, "d": 14.16015625, "total": 49.49609375, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33984375, "b": 0.109375, "c": 12.515625, "d": 11.96484375, "total": 53.9296875, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.82421875, "c": 1.47265625, "d": 13.4921875, "total": 48.9375, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.3125, "b": 0.109375, "c": 12.5625, "d": 11.9375, "total": 53.921875, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.83984375, "c": 1.39453125, "d": 13.48046875, "total": 48.890625, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.16796875, "b": 0.12109375, "c": 12.78515625, "d": 39.390625, "total": 81.46484375, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.8359375, "c": 1.32421875, "d": 23.1875, "total": 58.54296875, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.11328125, "c": 12.61328125, "d": 20.41796875, "total": 62.34375, "numba": false}
+{"key": ["rot-d21", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.8515625, "c": 1.21875, "d": 13.7578125, "total": 49.0234375, "numba": false}
+{"key": ["rot-d21", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.14453125, "b": 0.1171875, "c": 12.66796875, "d": 13.85546875, "total": 55.78515625, "numba": false}
+{"key": ["rot-d21", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.83984375, "c": 1.328125, "d": 13.57421875, "total": 48.9296875, "numba": false}
+{"key": ["rot-d21", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.12109375, "c": 12.65234375, "d": 12.73828125, "total": 54.71484375, "numba": false}
+{"key": ["rot-d21", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.37890625, "b": 4.828125, "c": 1.30859375, "d": 13.546875, "total": 49.0625, "numba": false}
+{"key": ["rot-d21", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.1171875, "c": 12.59765625, "d": 1231.46875, "total": 1273.3984375, "numba": false}
+{"key": ["rot-d21", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.83203125, "c": 1.33984375, "d": 722.6640625, "total": 758.046875, "numba": false}
+{"key": ["rot-d21", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 11.125, "d": 13.31640625, "total": 53.75, "numba": false}
+{"key": ["rot-d21", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.84375, "c": 1.2109375, "d": 14.44921875, "total": 49.6875, "numba": false}
+{"key": ["rot-d21", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.11328125, "c": 11.11328125, "d": 13.2734375, "total": 53.68359375, "numba": false}
+{"key": ["rot-d21", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.8359375, "c": 1.2109375, "d": 14.453125, "total": 49.6953125, "numba": false}
+{"key": ["rot-d3", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 0.1171875, "c": 8.14453125, "d": 0.109375, "total": 37.56640625, "numba": false}
+{"key": ["rot-d3", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 4.82421875, "c": 1.16796875, "d": 0.0, "total": 35.19140625, "numba": false}
+{"key": ["rot-d3", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.87109375, "c": 1.0546875, "d": 0.078125, "total": 37.18359375, "numba": false}
+{"key": ["rot-d3", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 29.1171875, "b": 0.12109375, "c": 49.72265625, "d": 0.13671875, "total": 79.09765625, "numba": false}
+{"key": ["rot-d3", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.1953125, "b": 45.67578125, "c": 0.53515625, "d": 0.05078125, "total": 75.45703125, "numba": false}
+{"key": ["rot-d3", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.21875, "b": 0.1171875, "c": 13.01171875, "d": 0.13671875, "total": 42.484375, "numba": false}
+{"key": ["rot-d3", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 4.8359375, "c": 1.31640625, "d": 0.03125, "total": 35.36328125, "numba": false}
+{"key": ["rot-d3", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.85546875, "c": 3.078125, "d": 0.2890625, "total": 39.40234375, "numba": false}
+{"key": ["rot-d3", "dem_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 0.1171875, "c": 13.62109375, "d": 0.12890625, "total": 43.0703125, "numba": false}
+{"key": ["rot-d3", "dem_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 4.85546875, "c": 1.48046875, "d": 0.06640625, "total": 35.578125, "numba": false}
+{"key": ["rot-d3", "dem_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 6.80859375, "c": 4.0859375, "d": 0.30078125, "total": 40.3984375, "numba": false}
+{"key": ["rot-d3", "dem_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.234375, "b": 0.12109375, "c": 13.76171875, "d": 0.13671875, "total": 43.25390625, "numba": false}
+{"key": ["rot-d3", "dem_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 4.83203125, "c": 1.4140625, "d": 0.0625, "total": 35.47265625, "numba": false}
+{"key": ["rot-d3", "dem_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.359375, "b": 6.6796875, "c": 4.0625, "d": 0.296875, "total": 40.3984375, "numba": false}
+{"key": ["rot-d3", "dem_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 0.11328125, "c": 13.78125, "d": 0.6640625, "total": 43.73046875, "numba": false}
+{"key": ["rot-d3", "dem_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.33203125, "b": 4.82421875, "c": 1.37890625, "d": 4.09375, "total": 39.62890625, "numba": false}
+{"key": ["rot-d3", "dem_first", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3125, "b": 6.6953125, "c": 4.05859375, "d": 0.3671875, "total": 40.43359375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 13.546875, "d": 0.140625, "total": 42.98046875, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.8203125, "c": 1.37890625, "d": 0.06640625, "total": 35.45703125, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.34765625, "b": 0.109375, "c": 13.5546875, "d": 0.13671875, "total": 43.1484375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1328125, "b": 4.84765625, "c": 1.41015625, "d": 0.07421875, "total": 35.46484375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.33203125, "b": 6.71484375, "c": 4.05859375, "d": 0.28125, "total": 40.38671875, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 13.67578125, "d": 0.16796875, "total": 43.1484375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.8359375, "c": 1.2890625, "d": 0.07421875, "total": 35.34765625, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.21484375, "b": 0.11328125, "c": 13.66796875, "d": 0.1484375, "total": 43.14453125, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 4.86328125, "c": 1.3203125, "d": 0.0703125, "total": 35.43359375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 6.86328125, "c": 3.9453125, "d": 0.2890625, "total": 40.296875, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.1640625, "b": 0.12109375, "c": 13.59765625, "d": 4.62109375, "total": 47.50390625, "numba": false}
+{"key": ["rot-d3", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.1875, "b": 6.796875, "c": 4.0078125, "d": 4.20703125, "total": 44.19921875, "numba": false}
+{"key": ["rot-d3", "dem_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 13.62109375, "d": 0.15234375, "total": 43.078125, "numba": false}
+{"key": ["rot-d3", "dem_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.84765625, "c": 1.34375, "d": 0.0703125, "total": 35.40234375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.1171875, "c": 13.6640625, "d": 0.1484375, "total": 43.12890625, "numba": false}
+{"key": ["rot-d3", "dem_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.20703125, "b": 4.84765625, "c": 1.36328125, "d": 0.07421875, "total": 35.4921875, "numba": false}
+{"key": ["rot-d3", "dem_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.30078125, "b": 6.73046875, "c": 4.05859375, "d": 0.28515625, "total": 40.375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 13.64453125, "d": 1.9609375, "total": 44.9140625, "numba": false}
+{"key": ["rot-d3", "dem_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.8359375, "c": 1.42578125, "d": 5.43359375, "total": 40.85546875, "numba": false}
+{"key": ["rot-d3", "dem_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 0.1171875, "c": 13.78515625, "d": 0.65625, "total": 43.72265625, "numba": false}
+{"key": ["rot-d3", "dem_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 4.8359375, "c": 1.34375, "d": 4.125, "total": 39.484375, "numba": false}
+{"key": ["rot-d3", "dem_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.21484375, "b": 6.8515625, "c": 3.9296875, "d": 0.36328125, "total": 40.359375, "numba": false}
+{"key": ["rot-d3", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 0.12109375, "c": 13.76171875, "d": 0.12890625, "total": 43.20703125, "numba": false}
+{"key": ["rot-d3", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 4.828125, "c": 1.484375, "d": 0.05859375, "total": 35.5546875, "numba": false}
+{"key": ["rot-d3", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.83203125, "c": 4.06640625, "d": 0.296875, "total": 40.375, "numba": false}
+{"key": ["rot-d3", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 0.1171875, "c": 11.94921875, "d": 0.1015625, "total": 41.3515625, "numba": false}
+{"key": ["rot-d3", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 4.85546875, "c": 1.3359375, "d": 0.0, "total": 35.375, "numba": false}
+{"key": ["rot-d3", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.12890625, "b": 6.83203125, "c": 4.02734375, "d": 1.1171875, "total": 41.10546875, "numba": false}
+{"key": ["rot-d3", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.1171875, "c": 11.98828125, "d": 1.140625, "total": 42.4453125, "numba": false}
+{"key": ["rot-d3", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 4.85546875, "c": 1.32421875, "d": 0.046875, "total": 35.42578125, "numba": false}
+{"key": ["rot-d3", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 6.859375, "c": 3.94921875, "d": 1.24609375, "total": 41.23046875, "numba": false}
+{"key": ["rot-d3", "frame_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 0.1171875, "c": 11.984375, "d": 1.546875, "total": 42.81640625, "numba": false}
+{"key": ["rot-d3", "frame_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 4.83984375, "c": 1.33203125, "d": 5.17578125, "total": 40.52734375, "numba": false}
+{"key": ["rot-d3", "frame_first", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.328125, "b": 6.69140625, "c": 4.1015625, "d": 1.41796875, "total": 41.5390625, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.12109375, "c": 11.8984375, "d": 0.09375, "total": 41.32421875, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.85546875, "c": 1.328125, "d": 0.0, "total": 35.36328125, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 0.12109375, "c": 11.9921875, "d": 0.09375, "total": 41.3828125, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.13671875, "b": 4.8515625, "c": 1.31640625, "d": 0.0, "total": 35.3046875, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.13671875, "b": 6.80859375, "c": 4.046875, "d": 1.0859375, "total": 41.078125, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 12.0234375, "d": 1.12890625, "total": 42.4609375, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.8359375, "c": 1.30859375, "d": 0.08984375, "total": 35.4140625, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 0.1171875, "c": 12.125, "d": 1.1328125, "total": 42.55859375, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 4.82421875, "c": 1.375, "d": 0.0625, "total": 35.4296875, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.15625, "b": 6.828125, "c": 4.09765625, "d": 1.24609375, "total": 41.328125, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.2578125, "b": 0.12109375, "c": 12.09765625, "d": 5.28125, "total": 46.7578125, "numba": false}
+{"key": ["rot-d3", "frame_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.328125, "b": 6.6875, "c": 4.11328125, "d": 5.0625, "total": 45.19140625, "numba": false}
+{"key": ["rot-d3", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 12.12890625, "d": 0.15625, "total": 41.5859375, "numba": false}
+{"key": ["rot-d3", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.8203125, "c": 1.2890625, "d": 0.0, "total": 35.3046875, "numba": false}
+{"key": ["rot-d3", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 0.12109375, "c": 12.01953125, "d": 0.1640625, "total": 41.48828125, "numba": false}
+{"key": ["rot-d3", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 4.84375, "c": 1.3125, "d": 0.00390625, "total": 35.33203125, "numba": false}
+{"key": ["rot-d3", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.16015625, "b": 6.84765625, "c": 4.1484375, "d": 1.2421875, "total": 41.3984375, "numba": false}
+{"key": ["rot-d3", "frame_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.1171875, "c": 12.09765625, "d": 2.84765625, "total": 44.25390625, "numba": false}
+{"key": ["rot-d3", "frame_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.83984375, "c": 1.30078125, "d": 6.59765625, "total": 41.87890625, "numba": false}
+{"key": ["rot-d3", "frame_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.21875, "b": 0.1171875, "c": 12.1171875, "d": 1.5234375, "total": 42.9765625, "numba": false}
+{"key": ["rot-d3", "frame_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 4.83203125, "c": 1.26171875, "d": 5.26953125, "total": 40.56640625, "numba": false}
+{"key": ["rot-d3", "frame_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 6.8359375, "c": 3.97265625, "d": 1.3984375, "total": 41.390625, "numba": false}
+{"key": ["rot-d3", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.234375, "b": 0.1171875, "c": 11.984375, "d": 0.09375, "total": 41.4296875, "numba": false}
+{"key": ["rot-d3", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 4.8359375, "c": 1.328125, "d": 0.0, "total": 35.3515625, "numba": false}
+{"key": ["rot-d3", "frame_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3125, "b": 6.6953125, "c": 3.96875, "d": 1.08984375, "total": 41.06640625, "numba": false}
+{"key": ["rot-d3", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.34375, "b": 0.109375, "c": 12.5703125, "d": 0.109375, "total": 42.1328125, "numba": false}
+{"key": ["rot-d3", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.828125, "c": 1.4375, "d": 0.015625, "total": 35.44921875, "numba": false}
+{"key": ["rot-d3", "measure_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.6484375, "d": 0.11328125, "total": 42.06640625, "numba": false}
+{"key": ["rot-d3", "measure_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.83203125, "c": 1.3828125, "d": 0.0, "total": 35.4296875, "numba": false}
+{"key": ["rot-d3", "measure_first", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.1171875, "c": 12.5, "d": 0.98046875, "total": 42.8125, "numba": false}
+{"key": ["rot-d3", "measure_first", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.21875, "b": 4.84375, "c": 1.3515625, "d": 0.06640625, "total": 35.48046875, "numba": false}
+{"key": ["rot-d3", "measure_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1484375, "b": 0.1171875, "c": 12.6484375, "d": 0.90625, "total": 42.8203125, "numba": false}
+{"key": ["rot-d3", "measure_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.8359375, "c": 1.37890625, "d": 0.03125, "total": 35.4140625, "numba": false}
+{"key": ["rot-d3", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.11328125, "c": 12.55859375, "d": 0.1953125, "total": 42.07421875, "numba": false}
+{"key": ["rot-d3", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.21875, "b": 4.8359375, "c": 1.3203125, "d": 0.0, "total": 35.375, "numba": false}
+{"key": ["rot-d3", "measure_first", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 12.69921875, "d": 0.203125, "total": 42.22265625, "numba": false}
+{"key": ["rot-d3", "measure_first", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.8359375, "c": 1.31640625, "d": 0.00390625, "total": 35.37109375, "numba": false}
+{"key": ["rot-d3", "measure_first", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 12.64453125, "d": 5.55859375, "total": 47.52734375, "numba": false}
+{"key": ["rot-d3", "measure_first", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.84375, "c": 1.3125, "d": 3.91796875, "total": 39.28125, "numba": false}
+{"key": ["rot-d3", "measure_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.11328125, "c": 12.6171875, "d": 1.609375, "total": 43.5546875, "numba": false}
+{"key": ["rot-d3", "measure_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.83984375, "c": 1.40234375, "d": 3.85546875, "total": 39.27734375, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.359375, "b": 0.109375, "c": 12.578125, "d": 0.109375, "total": 42.15625, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.2109375, "b": 4.859375, "c": 1.3359375, "d": 0.0, "total": 35.40625, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.12109375, "c": 12.60546875, "d": 0.1015625, "total": 42.00390625, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.8515625, "c": 1.3125, "d": 0.015625, "total": 35.38671875, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.12109375, "c": 12.66015625, "d": 0.96875, "total": 42.96484375, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.84765625, "c": 1.37890625, "d": 0.06640625, "total": 35.484375, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.12109375, "c": 12.609375, "d": 0.9140625, "total": 42.83203125, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.84765625, "c": 1.36328125, "d": 0.0546875, "total": 35.42578125, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1048576, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.12109375, "c": 12.7109375, "d": 67.09375, "total": 109.12109375, "numba": false}
+{"key": ["rot-d3", "measure_sample", 1048576, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.82421875, "c": 1.4609375, "d": 64.4375, "total": 99.8828125, "numba": false}
+{"key": ["rot-d3", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.11328125, "c": 12.62890625, "d": 0.1875, "total": 42.1015625, "numba": false}
+{"key": ["rot-d3", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.83203125, "c": 1.390625, "d": 0.015625, "total": 35.43359375, "numba": false}
+{"key": ["rot-d3", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.11328125, "c": 12.62109375, "d": 0.20703125, "total": 42.1328125, "numba": false}
+{"key": ["rot-d3", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.85546875, "c": 1.22265625, "d": 0.0234375, "total": 35.2734375, "numba": false}
+{"key": ["rot-d3", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.1171875, "c": 12.609375, "d": 5.5546875, "total": 47.46484375, "numba": false}
+{"key": ["rot-d3", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.14453125, "b": 4.82421875, "c": 1.45703125, "d": 3.80078125, "total": 39.2265625, "numba": false}
+{"key": ["rot-d3", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2265625, "b": 0.1171875, "c": 12.61328125, "d": 1.6171875, "total": 43.57421875, "numba": false}
+{"key": ["rot-d3", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.8359375, "c": 1.3515625, "d": 3.90625, "total": 39.2734375, "numba": false}
+{"key": ["rot-d3", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.11328125, "c": 11.109375, "d": 0.08203125, "total": 40.4921875, "numba": false}
+{"key": ["rot-d3", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.83984375, "c": 1.29296875, "d": 0.03515625, "total": 35.35546875, "numba": false}
+{"key": ["rot-d3", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.14453125, "b": 0.1171875, "c": 11.2734375, "d": 0.0859375, "total": 40.62109375, "numba": false}
+{"key": ["rot-d3", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.8359375, "c": 1.28515625, "d": 0.03515625, "total": 35.34375, "numba": false}
+{"key": ["rot-d3-r5000", "dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 13.07421875, "d": 230.86328125, "total": 273.2578125, "numba": false}
+{"key": ["rot-d3-r5000", "dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.22265625, "b": 4.84765625, "c": 1.26171875, "d": 213.19921875, "total": 248.53125, "numba": false}
+{"key": ["rot-d3-r5000", "dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.15234375, "b": 6.83984375, "c": 2.94140625, "d": 412.60546875, "total": 451.5390625, "numba": false}
+{"key": ["rot-d3-r5000", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.11328125, "c": 12.01171875, "d": 63.76171875, "total": 105.09375, "numba": false}
+{"key": ["rot-d3-r5000", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.85546875, "c": 1.33984375, "d": 68.51953125, "total": 103.89453125, "numba": false}
+{"key": ["rot-d3-r5000", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 11.9921875, "d": 87.4921875, "total": 128.8046875, "numba": false}
+{"key": ["rot-d3-r5000", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.83984375, "c": 1.3515625, "d": 71.84375, "total": 107.23046875, "numba": false}
+{"key": ["rot-d3-r5000", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.30078125, "b": 6.734375, "c": 4.0859375, "d": 806.8359375, "total": 846.95703125, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.30859375, "b": 0.125, "c": 11.9296875, "d": 58.5859375, "total": 99.94921875, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.8359375, "c": 1.37890625, "d": 68.578125, "total": 103.98828125, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.30078125, "b": 0.125, "c": 11.96484375, "d": 56.92578125, "total": 98.31640625, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.8359375, "c": 1.33984375, "d": 68.6015625, "total": 103.94921875, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.18359375, "b": 0.12109375, "c": 12.015625, "d": 99.36328125, "total": 140.68359375, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.15625, "b": 4.84375, "c": 1.37109375, "d": 102.84375, "total": 138.21484375, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.12109375, "c": 12.078125, "d": 64.97265625, "total": 106.37890625, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.82421875, "c": 1.3359375, "d": 68.625, "total": 103.98046875, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.20703125, "b": 6.81640625, "c": 4.11328125, "d": 806.796875, "total": 846.93359375, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.0078125, "d": 58.65234375, "total": 99.97265625, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.203125, "b": 4.828125, "c": 1.35546875, "d": 68.54296875, "total": 103.9296875, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 12.046875, "d": 56.94140625, "total": 98.3125, "numba": false}
+{"key": ["rot-d3-r5000", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.83203125, "c": 1.3515625, "d": 68.55859375, "total": 103.9375, "numba": false}
+{"key": ["rot-d3-r5000", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1640625, "b": 0.11328125, "c": 12.05859375, "d": 65.0390625, "total": 106.375, "numba": false}
+{"key": ["rot-d3-r5000", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.828125, "c": 1.26171875, "d": 68.6171875, "total": 103.89453125, "numba": false}
+{"key": ["rot-d3-r5000", "loop_dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.12109375, "c": 13.7578125, "d": 108.95703125, "total": 152.02734375, "numba": false}
+{"key": ["rot-d3-r5000", "loop_dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.15625, "b": 4.83203125, "c": 1.3515625, "d": 108.28125, "total": 143.62109375, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 12.640625, "d": 56.70703125, "total": 98.66796875, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.84375, "c": 1.4296875, "d": 80.7890625, "total": 116.2421875, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.125, "c": 12.515625, "d": 56.6953125, "total": 98.5546875, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.22265625, "b": 4.83984375, "c": 1.3671875, "d": 80.8984375, "total": 116.328125, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2421875, "b": 0.12109375, "c": 12.74609375, "d": 154.4921875, "total": 196.6015625, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.83984375, "c": 1.31640625, "d": 90.953125, "total": 126.30859375, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.68359375, "d": 79.6171875, "total": 121.61328125, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.33203125, "b": 4.8359375, "c": 1.3125, "d": 79.76953125, "total": 115.25, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.22265625, "b": 0.11328125, "c": 12.640625, "d": 57.53125, "total": 99.5078125, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.84765625, "c": 1.453125, "d": 79.67578125, "total": 115.14453125, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 12.59375, "d": 56.6875, "total": 98.57421875, "numba": false}
+{"key": ["rot-d3-r5000", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.8359375, "c": 1.37890625, "d": 80.8828125, "total": 116.2734375, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.140625, "b": 0.12109375, "c": 11.2109375, "d": 81.20703125, "total": 121.6796875, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.81640625, "c": 1.234375, "d": 87.953125, "total": 123.1953125, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.12109375, "c": 11.18359375, "d": 79.5703125, "total": 120.05078125, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.86328125, "c": 1.24609375, "d": 87.96484375, "total": 123.22265625, "numba": false}
+{"key": ["rot-d3-r5000", "read", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.22265625, "b": 0.11328125, "c": 8.9921875, "d": 108.4296875, "total": 146.7578125, "numba": false}
+{"key": ["rot-d3-r5000", "read", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.82421875, "c": 1.19140625, "d": 108.171875, "total": 143.38671875, "numba": false}
+{"key": ["rot-d5", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 0.125, "c": 8.17578125, "d": 0.2421875, "total": 37.7109375, "numba": false}
+{"key": ["rot-d5", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.171875, "b": 4.85546875, "c": 1.16796875, "d": 0.1171875, "total": 35.3125, "numba": false}
+{"key": ["rot-d5", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3203125, "b": 6.7265625, "c": 1.0703125, "d": 0.45703125, "total": 37.57421875, "numba": false}
+{"key": ["rot-d5", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 29.203125, "b": 0.12109375, "c": 50.01171875, "d": 0.78125, "total": 80.1171875, "numba": false}
+{"key": ["rot-d5", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.25, "b": 45.70703125, "c": 0.53515625, "d": 0.71484375, "total": 76.20703125, "numba": false}
+{"key": ["rot-d5", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.21875, "b": 0.12109375, "c": 13.1328125, "d": 0.69921875, "total": 43.171875, "numba": false}
+{"key": ["rot-d5", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.140625, "b": 4.83984375, "c": 1.33984375, "d": 0.62109375, "total": 35.94140625, "numba": false}
+{"key": ["rot-d5", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.33203125, "b": 6.6640625, "c": 3.08203125, "d": 1.33984375, "total": 40.41796875, "numba": false}
+{"key": ["rot-d5", "dem_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.328125, "b": 0.109375, "c": 13.42578125, "d": 0.6953125, "total": 43.55859375, "numba": false}
+{"key": ["rot-d5", "dem_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.3515625, "b": 4.83984375, "c": 1.43359375, "d": 0.64453125, "total": 36.26953125, "numba": false}
+{"key": ["rot-d5", "dem_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.296875, "b": 6.765625, "c": 3.9296875, "d": 1.25, "total": 41.2421875, "numba": false}
+{"key": ["rot-d5", "dem_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 0.1171875, "c": 13.58984375, "d": 0.73046875, "total": 43.6328125, "numba": false}
+{"key": ["rot-d5", "dem_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 4.8359375, "c": 1.421875, "d": 0.71875, "total": 36.1796875, "numba": false}
+{"key": ["rot-d5", "dem_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.296875, "b": 6.6953125, "c": 4.12109375, "d": 1.35546875, "total": 41.46875, "numba": false}
+{"key": ["rot-d5", "dem_first", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.17578125, "b": 0.1171875, "c": 13.6953125, "d": 1.96484375, "total": 44.953125, "numba": false}
+{"key": ["rot-d5", "dem_first", 65536, "packed"], "tool": "stim", "lost_to": ["xtim"], "a": 29.171875, "b": 4.828125, "c": 1.44921875, "d": 17.55078125, "total": 53.0, "numba": false}
+{"key": ["rot-d5", "dem_first", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.296875, "b": 6.734375, "c": 4.0546875, "d": 1.890625, "total": 41.9765625, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.34765625, "b": 0.109375, "c": 13.45703125, "d": 0.6875, "total": 43.6015625, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.3046875, "b": 4.828125, "c": 1.3125, "d": 0.67578125, "total": 36.12109375, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.2109375, "b": 0.1171875, "c": 13.5546875, "d": 0.68359375, "total": 43.56640625, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 4.859375, "c": 1.296875, "d": 0.77734375, "total": 36.13671875, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 6.83203125, "c": 4.0859375, "d": 1.2578125, "total": 41.37109375, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.12109375, "c": 13.73046875, "d": 1.0703125, "total": 44.1171875, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.859375, "c": 1.28515625, "d": 0.82421875, "total": 36.18359375, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.11328125, "c": 13.67578125, "d": 0.70703125, "total": 43.6953125, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 4.85546875, "c": 1.30859375, "d": 0.6796875, "total": 36.03515625, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.296875, "b": 6.75390625, "c": 4.05859375, "d": 1.26953125, "total": 41.37890625, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.16796875, "b": 0.1171875, "c": 13.6640625, "d": 17.171875, "total": 60.12109375, "numba": false}
+{"key": ["rot-d5", "dem_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.3359375, "b": 6.6796875, "c": 4.0625, "d": 16.98828125, "total": 57.06640625, "numba": false}
+{"key": ["rot-d5", "dem_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.12109375, "c": 13.7109375, "d": 0.7109375, "total": 43.734375, "numba": false}
+{"key": ["rot-d5", "dem_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.83984375, "c": 1.3125, "d": 0.703125, "total": 36.046875, "numba": false}
+{"key": ["rot-d5", "dem_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 0.1171875, "c": 13.6171875, "d": 0.6953125, "total": 43.62109375, "numba": false}
+{"key": ["rot-d5", "dem_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 4.82421875, "c": 1.3125, "d": 0.80859375, "total": 36.14453125, "numba": false}
+{"key": ["rot-d5", "dem_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1796875, "b": 6.80859375, "c": 4.06640625, "d": 1.25, "total": 41.3046875, "numba": false}
+{"key": ["rot-d5", "dem_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.21484375, "b": 0.11328125, "c": 13.7421875, "d": 1.94140625, "total": 45.01171875, "numba": false}
+{"key": ["rot-d5", "dem_sample", 65536, "packed"], "tool": "stim", "lost_to": ["xtim"], "a": 29.1875, "b": 4.859375, "c": 1.3203125, "d": 17.45703125, "total": 52.82421875, "numba": false}
+{"key": ["rot-d5", "dem_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.19140625, "b": 6.8046875, "c": 4.0703125, "d": 1.90625, "total": 41.97265625, "numba": false}
+{"key": ["rot-d5", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19921875, "b": 0.1171875, "c": 13.66796875, "d": 0.70703125, "total": 43.69140625, "numba": false}
+{"key": ["rot-d5", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 4.82421875, "c": 1.53125, "d": 0.65625, "total": 36.1875, "numba": false}
+{"key": ["rot-d5", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.3046875, "b": 6.71875, "c": 3.9609375, "d": 1.22265625, "total": 41.20703125, "numba": false}
+{"key": ["rot-d5", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.34375, "b": 0.109375, "c": 11.921875, "d": 0.25, "total": 41.625, "numba": false}
+{"key": ["rot-d5", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.20703125, "b": 4.859375, "c": 1.25, "d": 0.1796875, "total": 35.49609375, "numba": false}
+{"key": ["rot-d5", "frame_first", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 6.82421875, "c": 4.16796875, "d": 3.26171875, "total": 43.41796875, "numba": false}
+{"key": ["rot-d5", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.21484375, "b": 0.1171875, "c": 12.01953125, "d": 1.453125, "total": 42.8046875, "numba": false}
+{"key": ["rot-d5", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.15234375, "b": 4.83203125, "c": 1.30078125, "d": 0.29296875, "total": 35.578125, "numba": false}
+{"key": ["rot-d5", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 6.828125, "c": 4.109375, "d": 3.45703125, "total": 43.5859375, "numba": false}
+{"key": ["rot-d5", "frame_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 0.1171875, "c": 12.01953125, "d": 2.515625, "total": 43.84375, "numba": false}
+{"key": ["rot-d5", "frame_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1640625, "b": 4.85546875, "c": 1.3125, "d": 8.0859375, "total": 43.41796875, "numba": false}
+{"key": ["rot-d5", "frame_first", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1875, "b": 6.8359375, "c": 3.97265625, "d": 4.3984375, "total": 44.39453125, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 11.9296875, "d": 0.2578125, "total": 41.484375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.8515625, "c": 1.24609375, "d": 0.171875, "total": 35.45703125, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.33203125, "b": 0.109375, "c": 11.9140625, "d": 0.24609375, "total": 41.6015625, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.38671875, "b": 4.84765625, "c": 1.2265625, "d": 0.15234375, "total": 35.61328125, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.20703125, "b": 6.859375, "c": 4.109375, "d": 3.26171875, "total": 43.4375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 11.97265625, "d": 1.51171875, "total": 42.8046875, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.8359375, "c": 1.265625, "d": 0.37890625, "total": 35.66015625, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.19140625, "b": 0.1171875, "c": 11.99609375, "d": 1.41015625, "total": 42.71484375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.18359375, "b": 4.82421875, "c": 1.34375, "d": 0.234375, "total": 35.5859375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.265625, "b": 6.76171875, "c": 3.94921875, "d": 3.44921875, "total": 43.42578125, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1048576, "packed"], "tool": "sdim", "lost_to": ["xtim"], "a": 29.20703125, "b": 0.11328125, "c": 12.04296875, "d": 17.4453125, "total": 58.80859375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 1048576, "packed"], "tool": "xtim", "lost_to": ["xtim"], "a": 29.16796875, "b": 6.8203125, "c": 4.11328125, "d": 19.203125, "total": 59.3046875, "numba": false}
+{"key": ["rot-d5", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.1171875, "c": 12.046875, "d": 0.3203125, "total": 41.68359375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.84765625, "c": 1.2890625, "d": 0.16796875, "total": 35.453125, "numba": false}
+{"key": ["rot-d5", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.24609375, "b": 0.1171875, "c": 11.9765625, "d": 0.32421875, "total": 41.6640625, "numba": false}
+{"key": ["rot-d5", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.359375, "b": 4.8359375, "c": 1.15625, "d": 0.1640625, "total": 35.515625, "numba": false}
+{"key": ["rot-d5", "frame_sample", 64, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.16796875, "b": 6.87109375, "c": 3.953125, "d": 3.46484375, "total": 43.45703125, "numba": false}
+{"key": ["rot-d5", "frame_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 11.921875, "d": 8.9921875, "total": 50.21875, "numba": false}
+{"key": ["rot-d5", "frame_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.328125, "b": 4.8359375, "c": 1.21484375, "d": 14.5859375, "total": 49.96484375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.15625, "b": 0.1171875, "c": 12.0546875, "d": 2.4453125, "total": 43.7734375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.390625, "b": 4.828125, "c": 1.21875, "d": 8.15625, "total": 43.59375, "numba": false}
+{"key": ["rot-d5", "frame_sample", 65536, "packed"], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.17578125, "b": 6.83984375, "c": 4.109375, "d": 4.39453125, "total": 44.51953125, "numba": false}
+{"key": ["rot-d5", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.203125, "b": 0.1171875, "c": 12.0, "d": 0.24609375, "total": 41.56640625, "numba": false}
+{"key": ["rot-d5", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1953125, "b": 4.82421875, "c": 1.328125, "d": 0.16015625, "total": 35.5078125, "numba": false}
+{"key": ["rot-d5", "frame_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.31640625, "b": 6.69921875, "c": 4.10546875, "d": 3.26171875, "total": 43.3828125, "numba": false}
+{"key": ["rot-d5", "measure_first", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2265625, "b": 0.1171875, "c": 12.40625, "d": 0.3203125, "total": 42.0703125, "numba": false}
+{"key": ["rot-d5", "measure_first", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.36328125, "b": 4.8515625, "c": 1.33984375, "d": 0.1875, "total": 35.7421875, "numba": false}
+{"key": ["rot-d5", "measure_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.31640625, "b": 0.109375, "c": 12.60546875, "d": 0.296875, "total": 42.328125, "numba": false}
+{"key": ["rot-d5", "measure_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.83203125, "c": 1.38671875, "d": 0.1796875, "total": 35.59375, "numba": false}
+{"key": ["rot-d5", "measure_first", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.23828125, "b": 0.12109375, "c": 12.7421875, "d": 1.42578125, "total": 43.52734375, "numba": false}
+{"key": ["rot-d5", "measure_first", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.82421875, "c": 1.40234375, "d": 0.2265625, "total": 35.65234375, "numba": false}
+{"key": ["rot-d5", "measure_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.1171875, "c": 12.6484375, "d": 1.1640625, "total": 43.109375, "numba": false}
+{"key": ["rot-d5", "measure_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.140625, "b": 4.8359375, "c": 1.390625, "d": 0.25, "total": 35.6171875, "numba": false}
+{"key": ["rot-d5", "measure_first", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 12.71875, "d": 0.38671875, "total": 42.42578125, "numba": false}
+{"key": ["rot-d5", "measure_first", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.83203125, "c": 1.39453125, "d": 0.1875, "total": 35.59765625, "numba": false}
+{"key": ["rot-d5", "measure_first", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 12.76953125, "d": 0.39453125, "total": 42.48828125, "numba": false}
+{"key": ["rot-d5", "measure_first", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.83984375, "c": 1.3984375, "d": 0.1953125, "total": 35.61328125, "numba": false}
+{"key": ["rot-d5", "measure_first", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.64453125, "d": 21.28125, "total": 63.23828125, "numba": false}
+{"key": ["rot-d5", "measure_first", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.84765625, "c": 1.375, "d": 12.11328125, "total": 47.51171875, "numba": false}
+{"key": ["rot-d5", "measure_first", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.12109375, "c": 12.765625, "d": 3.57421875, "total": 45.6796875, "numba": false}
+{"key": ["rot-d5", "measure_first", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.83984375, "c": 1.4140625, "d": 6.984375, "total": 42.41796875, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.1171875, "c": 12.609375, "d": 0.29296875, "total": 42.19140625, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.20703125, "b": 4.8359375, "c": 1.390625, "d": 0.19921875, "total": 35.6328125, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.33984375, "b": 0.109375, "c": 12.59765625, "d": 0.29296875, "total": 42.33984375, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.828125, "c": 1.44921875, "d": 0.1796875, "total": 35.64453125, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.234375, "b": 0.1171875, "c": 12.60546875, "d": 1.4296875, "total": 43.38671875, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.8359375, "c": 1.3359375, "d": 0.265625, "total": 35.5859375, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.80078125, "d": 1.171875, "total": 43.27734375, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.8359375, "c": 1.32421875, "d": 0.25390625, "total": 35.59375, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1048576, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 12.59765625, "d": 291.328125, "total": 333.23046875, "numba": false}
+{"key": ["rot-d5", "measure_sample", 1048576, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.828125, "c": 1.35546875, "d": 193.625, "total": 229.0, "numba": false}
+{"key": ["rot-d5", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 12.68359375, "d": 0.3828125, "total": 42.38671875, "numba": false}
+{"key": ["rot-d5", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.82421875, "c": 1.390625, "d": 0.1953125, "total": 35.609375, "numba": false}
+{"key": ["rot-d5", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.23828125, "b": 0.1171875, "c": 12.6015625, "d": 0.3828125, "total": 42.33984375, "numba": false}
+{"key": ["rot-d5", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.83984375, "c": 1.38671875, "d": 0.18359375, "total": 35.58203125, "numba": false}
+{"key": ["rot-d5", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.11328125, "c": 12.6328125, "d": 21.29296875, "total": 63.2421875, "numba": false}
+{"key": ["rot-d5", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.84765625, "c": 1.4296875, "d": 12.0390625, "total": 47.48046875, "numba": false}
+{"key": ["rot-d5", "measure_sample", 65536, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.1171875, "c": 12.59765625, "d": 3.58203125, "total": 45.4921875, "numba": false}
+{"key": ["rot-d5", "measure_sample", 65536, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.29296875, "b": 4.83203125, "c": 1.29296875, "d": 7.12890625, "total": 42.546875, "numba": false}
+{"key": ["rot-d5", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1796875, "b": 0.12109375, "c": 11.07421875, "d": 0.22265625, "total": 40.59765625, "numba": false}
+{"key": ["rot-d5", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1796875, "b": 4.8359375, "c": 1.3203125, "d": 0.18359375, "total": 35.51953125, "numba": false}
+{"key": ["rot-d5", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.21484375, "b": 0.1171875, "c": 11.1015625, "d": 0.22265625, "total": 40.65625, "numba": false}
+{"key": ["rot-d5", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.828125, "c": 1.27734375, "d": 0.18359375, "total": 35.48046875, "numba": false}
+{"key": ["rot-d5-r1000", "build", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 8.26953125, "d": 24.87109375, "total": 62.46484375, "numba": false}
+{"key": ["rot-d5-r1000", "build", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.16015625, "b": 4.8359375, "c": 1.21875, "d": 28.93359375, "total": 64.1484375, "numba": false}
+{"key": ["rot-d5-r1000", "dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 13.1171875, "d": 133.4921875, "total": 175.9140625, "numba": false}
+{"key": ["rot-d5-r1000", "dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.84375, "c": 1.32421875, "d": 131.40234375, "total": 166.734375, "numba": false}
+{"key": ["rot-d5-r1000", "dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.30859375, "b": 6.69140625, "c": 3.125, "d": 243.45703125, "total": 282.58203125, "numba": false}
+{"key": ["rot-d5-r1000", "frame_first", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.31640625, "b": 0.125, "c": 12.0390625, "d": 29.55078125, "total": 71.03125, "numba": false}
+{"key": ["rot-d5-r1000", "frame_first", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.17578125, "b": 4.81640625, "c": 1.34765625, "d": 27.5625, "total": 62.90234375, "numba": false}
+{"key": ["rot-d5-r1000", "frame_first", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.11328125, "c": 12.04296875, "d": 41.5078125, "total": 82.859375, "numba": false}
+{"key": ["rot-d5-r1000", "frame_first", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.30859375, "b": 4.82421875, "c": 1.2265625, "d": 37.93359375, "total": 73.29296875, "numba": false}
+{"key": ["rot-d5-r1000", "frame_first", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.1796875, "b": 6.8359375, "c": 3.99609375, "d": 504.61328125, "total": 544.625, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 11.99609375, "d": 25.59765625, "total": 66.91796875, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.16796875, "b": 4.828125, "c": 1.38671875, "d": 30.0234375, "total": 65.40625, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.27734375, "b": 0.125, "c": 11.9296875, "d": 25.60546875, "total": 66.9375, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.84765625, "c": 1.3359375, "d": 30.08203125, "total": 65.45703125, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1953125, "b": 0.11328125, "c": 12.109375, "d": 57.21875, "total": 98.63671875, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.86328125, "c": 1.296875, "d": 55.734375, "total": 91.06640625, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 12.07421875, "d": 35.84765625, "total": 77.2421875, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.30859375, "b": 4.8359375, "c": 1.2734375, "d": 32.28125, "total": 67.69921875, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 1024, "packed"], "tool": "xtim", "lost_to": ["stim"], "a": 29.33203125, "b": 6.71484375, "c": 4.08203125, "d": 504.67578125, "total": 544.8046875, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.2109375, "b": 0.11328125, "c": 12.00390625, "d": 25.70703125, "total": 67.03515625, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.15625, "b": 4.8515625, "c": 1.3125, "d": 30.09375, "total": 65.4140625, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.1875, "b": 0.1171875, "c": 11.83984375, "d": 25.66796875, "total": 66.8125, "numba": false}
+{"key": ["rot-d5-r1000", "frame_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.1640625, "b": 4.83203125, "c": 1.37890625, "d": 30.03515625, "total": 65.41015625, "numba": false}
+{"key": ["rot-d5-r1000", "frame_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.203125, "b": 0.1171875, "c": 11.90234375, "d": 29.69140625, "total": 70.9140625, "numba": false}
+{"key": ["rot-d5-r1000", "frame_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.15234375, "b": 4.86328125, "c": 1.30078125, "d": 27.51171875, "total": 62.828125, "numba": false}
+{"key": ["rot-d5-r1000", "loop_dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.19921875, "b": 0.12109375, "c": 13.6875, "d": 43.6875, "total": 86.6953125, "numba": false}
+{"key": ["rot-d5-r1000", "loop_dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1953125, "b": 4.86328125, "c": 1.3359375, "d": 43.68359375, "total": 79.078125, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.21875, "b": 0.1171875, "c": 12.6015625, "d": 26.8125, "total": 68.75, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.21484375, "b": 4.83984375, "c": 1.37109375, "d": 34.76171875, "total": 70.1875, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.11328125, "c": 12.77734375, "d": 26.9765625, "total": 69.07421875, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.8359375, "c": 1.41796875, "d": 34.65625, "total": 70.09375, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1024, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.12109375, "c": 12.56640625, "d": 89.828125, "total": 131.69140625, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1024, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.19140625, "b": 4.8359375, "c": 1.3125, "d": 50.1171875, "total": 85.45703125, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1024, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.19140625, "b": 0.11328125, "c": 12.69921875, "d": 44.89453125, "total": 86.8984375, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 1024, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.34375, "b": 4.8359375, "c": 1.28515625, "d": 34.73828125, "total": 70.203125, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 64, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.11328125, "c": 12.640625, "d": 31.09765625, "total": 73.02734375, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 64, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.18359375, "b": 4.828125, "c": 1.390625, "d": 34.69140625, "total": 70.09375, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 64, "packed"], "tool": "sdim", "lost_to": ["stim"], "a": 29.140625, "b": 0.1171875, "c": 12.7578125, "d": 28.203125, "total": 70.21875, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 64, "packed"], "tool": "stim", "lost_to": ["stim"], "a": 29.19921875, "b": 4.8359375, "c": 1.3125, "d": 34.734375, "total": 70.08203125, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 65536, "default"], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 12.58203125, "d": 3045.83984375, "total": 3087.74609375, "numba": false}
+{"key": ["rot-d5-r1000", "measure_sample", 65536, "default"], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.84375, "c": 1.44140625, "d": 1782.22265625, "total": 1817.6953125, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.171875, "b": 0.1171875, "c": 11.05859375, "d": 35.671875, "total": 76.01953125, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1875, "b": 4.83203125, "c": 1.2890625, "d": 37.9140625, "total": 73.22265625, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.17578125, "b": 0.1171875, "c": 11.08984375, "d": 35.47265625, "total": 75.85546875, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.12109375, "b": 4.8515625, "c": 1.265625, "d": 37.93359375, "total": 73.171875, "numba": false}
+{"key": ["rot-d5-r1000", "read", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.20703125, "b": 0.1171875, "c": 9.125, "d": 43.94140625, "total": 82.390625, "numba": false}
+{"key": ["rot-d5-r1000", "read", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.171875, "b": 4.84375, "c": 1.27734375, "d": 43.59375, "total": 78.88671875, "numba": false}

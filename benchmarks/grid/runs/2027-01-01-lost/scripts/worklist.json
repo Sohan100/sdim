@@ -1,0 +1,6748 @@
+[
+{
+"circuit": "fresh-rot-d11",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d11",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "check_won",
+"stim": "check_won"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "fresh-rot-d5",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "decode",
+"batch": "1024",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d81",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "check_won",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "check_won",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rep-d9",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "decode",
+"batch": "1024",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "decode",
+"batch": "1048576",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "decode",
+"batch": "1024",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "decode",
+"batch": "1048576",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "script",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-biased",
+"step": "script",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "decode",
+"batch": "1024",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "decode",
+"batch": "64",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "check_won",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d11-p0.01",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "decode",
+"batch": "65536",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d21",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "check_won",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "decode",
+"batch": "1",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "decode",
+"batch": "1024",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "loop_dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "loop_dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "read",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d3-r5000",
+"step": "read",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "decode",
+"batch": "1048576",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"xtim": "check_won",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "1048576",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1024",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "64",
+"output": "default",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_first",
+"batch": "64",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "records"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "1048576",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "measure_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "build",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "decode",
+"batch": "1",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "decode",
+"batch": "1024",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "decode",
+"batch": "64",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "decode",
+"batch": "65536",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "decoder_setup",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"pymatching": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_sample",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "dem_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_first",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_first",
+"batch": "1024",
+"output": "packed",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won",
+"xtim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_first",
+"batch": "65536",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level",
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"xtim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "frame_setup",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "loop_dem",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "loop_dem",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "measure_sample",
+"batch": "1",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "measure_sample",
+"batch": "1",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "measure_sample",
+"batch": "1024",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "measure_sample",
+"batch": "1024",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "measure_sample",
+"batch": "64",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "measure_sample",
+"batch": "64",
+"output": "packed",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "measure_sample",
+"batch": "65536",
+"output": "default",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "one_shot",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "one_shot_again",
+"batch": "",
+"output": "",
+"runmode": "warm",
+"rivals": {
+"stim": "check_won"
+}
+},
+{
+"circuit": "rot-d5-r1000",
+"step": "read",
+"batch": "",
+"output": "",
+"runmode": "first",
+"rivals": {
+"stim": "lost_or_level"
+}
+}
+]

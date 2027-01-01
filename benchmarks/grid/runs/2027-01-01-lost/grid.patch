@@ -1,0 +1,101 @@
+diff --git a/benchmarks/grid/run.py b/benchmarks/grid/run.py
+index 03cc54bb..41e36487 100644
+--- a/benchmarks/grid/run.py
++++ b/benchmarks/grid/run.py
+@@ -88,6 +88,8 @@ def drop_page_cache(control: str = "/proc/sys/vm/drop_caches") -> str:
+     how the cache holds the libraries it loads: two copies of the same numpy were 10 MiB apart
+     until the cache was dropped. It needs root on Linux, and changes nothing on disk.
+     """
++    if os.environ.get("GRID_KEEP_CACHE"):
++        return "kept: GRID_KEEP_CACHE"
+     try:
+         os.sync()
+         with open(control, "w") as f:
+diff --git a/benchmarks/grid/shots.py b/benchmarks/grid/shots.py
+index f4686402..55dc62be 100644
+--- a/benchmarks/grid/shots.py
++++ b/benchmarks/grid/shots.py
+@@ -27,7 +27,7 @@ def stim_rows(ir, batch: int, seed: int):
+     try:
+         import stim
+     except ImportError:
+-        return None
++        return _rows_of_stims_python(ir, batch, seed)
+     from circuits import to_stim_text
+ 
+     dem = stim.Circuit(to_stim_text(ir)).detector_error_model()
+@@ -35,6 +35,26 @@ def stim_rows(ir, batch: int, seed: int):
+     return rows.astype("uint8")
+ 
+ 
++def _rows_of_stims_python(ir, batch: int, seed: int):
++    """The same rows, drawn once by GRID_PYTHON_STIM and kept in a file, for a Python without Stim."""
++    python = os.environ.get("GRID_PYTHON_STIM")
++    if not python:
++        return None
++    import numpy as np
++
++    from circuits import to_stim_text
++    text = to_stim_text(ir)
++    key = hashlib.sha1(repr((text, batch, seed)).encode()).hexdigest()[:16]
++    path = Path(os.environ["GRID_ROWS_DIR"]) / f"stim-{key}.npy"
++    if not path.exists():
++        shots = POOL if batch == 1 else batch
++        code = ("import sys, numpy, stim; dem = stim.Circuit(sys.stdin.read()).detector_error_model(); "
++                f"numpy.save({str(path)!r}, dem.compile_sampler(seed={seed}).sample({shots})[0].astype('uint8'))")
++        path.parent.mkdir(parents=True, exist_ok=True)
++        subprocess.run([python, "-c", code], input=text, text=True, check=True)
++    return np.load(path)
++
++
+ def rows_file(spec, batch: int, seed: int) -> Path:
+     """Where the rows of a cell are kept: GRID_ROWS_DIR, or a folder of the machine's temporary one."""
+     import circuits
+diff --git a/benchmarks/grid/worker.py b/benchmarks/grid/worker.py
+index 12b70768..b4825d49 100644
+--- a/benchmarks/grid/worker.py
++++ b/benchmarks/grid/worker.py
+@@ -111,6 +111,10 @@ def _timed(run, args):
+ 
+ def _once(case):
+     args = () if case.prepare is None else (case.prepare(),)
++    # Garbage of the preparation schedules a collection, which CPython 3.12 runs at the next call
++    # boundary: right after the clock is read. A young collection here takes it out of the call
++    # without emptying the caches, as a full one would.
++    gc.collect(0)
+     return _timed(case.run, args)
+ 
+ 
+@@ -213,7 +217,13 @@ def main() -> None:
+         emit({"event": "done"})
+         return
+ 
+-    import numpy  # noqa: F401
++    # As the grid of the December run did: the version query runs in the timed process too, so the
++    # package and what it reports on (sdim's backend and compiled part) are loaded before the clock.
++    if not (os.environ.get("GRID_NO_NUMPY") and not tool.REFERENCE and not tool.NAME.startswith("sdim")):
++        tool.versions(args)
++    # GRID_NO_NUMPY=1 leaves NumPy out of a rival's process, unless the step loads it itself.
++    if not (os.environ.get("GRID_NO_NUMPY") and not tool.REFERENCE and not tool.NAME.startswith("sdim")):
++        import numpy  # noqa: F401
+     from circuits import Spec, build
+     spec = Spec.from_dict(job["spec"])
+     ir = build(spec)
+@@ -249,11 +259,17 @@ def main() -> None:
+             def note(seconds):
+                 emit({"event": "last", "seconds": seconds})
+ 
++            before = set(sys.modules) if job["mode"] == "first" else None
+             if size == 1 and job["mode"] == "warm" and case.prepare is None:
+                 values, middle, calls = measure_each(case, job["one_shot_calls"], rep_s, note)
+                 record["call_median"] = middle
+             else:
+                 values, calls = measure(case, job["repeats"], job["mode"] == "first", rep_s, cell_s, note)
++            if before is not None:
++                new = set(sys.modules) - before
++                record["imported_in_call"] = sorted({m if m.startswith("sdim.") else m.split(".")[0] for m in new})[:60]
++                record["numpy_loaded"] = "numpy" in sys.modules
++                record["numba_loaded"] = "numba" in sys.modules
+             record.update(case.info or {})
+             memory = case.memory
+             del case
