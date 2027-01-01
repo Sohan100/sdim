@@ -397,7 +397,10 @@ shot[0, [3, 700, 701, 9000]] = 1
 name = sys.argv[1]
 def run():
     return Decoder.create(name).compile_decoder_for_dem(dem).decode_shots(shot)
-want = run()
+# Keep the reference graph live. Otherwise its freed buffers can fit
+# the next graph even when no additional address space is available.
+reference = Decoder.create(name).compile_decoder_for_dem(dem)
+want = reference.decode_shots(shot)
 hard = resource.getrlimit(resource.RLIMIT_AS)[1]
 failed = 0
 for room in range(0, 24 << 20, 1 << 19):
