@@ -41,10 +41,6 @@ class XdemError(ValueError):
     """A file that is not an xdem file, with the cause and the line."""
 
 
-class _NoExactSplit(ValueError):
-    """An exact channel table cannot be represented by independent xtim lines."""
-
-
 @dataclass
 class XdemAxis:
     """One axis: (-1)**sign Z[img | gauge | hidden], each a set of indices."""
@@ -4049,8 +4045,8 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             lines = solve_channel(shifts, 2)
             if lines is None:
                 if not approximate_disjoint_errors:
-                    raise _NoExactSplit(f"the channel {model.source(m)} has no exact split into independent lines. Pass "
-                                        "approximate_disjoint_errors=True for its first-order lines, as in Stim")
+                    raise ValueError(f"the channel {model.source(m)} has no exact split into independent lines. Pass "
+                                     "approximate_disjoint_errors=True for its first-order lines, as in Stim")
                 lines = first_order_lines(shifts, 2)
                 approximate = True
         for v, pl in lines:
