@@ -1074,7 +1074,9 @@ def _has_noise_gate(operations, two: bool = False) -> bool:
         found = bool(((gate_ids == 17) | (gate_ids == 18)).any())
         operations._derived["has_noise_gate"] = (arrays, found)
         return found
-    return any(instruction.gate_id == 18 or instruction.gate_id == 17 and not two for instruction in operations)
+    if two:
+        return any(instruction.gate_id == 18 for instruction in operations)
+    return any(instruction.gate_id in (17, 18) for instruction in operations)
 
 
 def _circuit_fields(parts):
