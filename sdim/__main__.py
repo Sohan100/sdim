@@ -306,7 +306,9 @@ def _analyze(args) -> None:
     circuit, info = _read(args.in_file, args.stim, args.dimension)
     limit = 2 if args.clifford_cutoff is None else args.clifford_cutoff
     cutoff = None if limit == "inf" else limit
-    if args.format != "dem" and (args.erasure or args.clifford_cutoff is not None):
+    # Scripts that write out the default cutoff have always been able to use extended output.
+    # Accept 2 as a no-op there. Other cutoffs and erasure are DEM options.
+    if args.format != "dem" and (args.erasure or limit != 2):
         raise _Exit(_USAGE, f"--clifford-cutoff and --erasure are options of --format dem, not of --format "
                             f"{args.format}: " + ("the exact model cuts nothing" if args.format == "qxdem" else
                                                   "an xdem file keeps every Clifford fault as it is"))
@@ -317,7 +319,7 @@ def _analyze(args) -> None:
                             "--format dem and neither --erasure nor --clifford-cutoff")
     composite = not gatedata._is_prime_dimension(int(circuit.dimension))
     compact = exact or composite
-    if composite and (args.erasure or args.clifford_cutoff is not None):
+    if composite and args.format == "dem" and (args.erasure or args.clifford_cutoff is not None):
         raise _Exit(_USAGE, f"--erasure and --clifford-cutoff need a prime dimension. At q = {circuit.dimension} "
                             "omit both to write the compact detector error model")
     try:

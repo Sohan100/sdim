@@ -38,6 +38,8 @@ The file encoding depends on the circuit and dimension. For xDEM at q = 2 the co
 xtim's `xdem 1` format when extended fields are needed and plain Stim DEM text otherwise.
 Above two it writes the exact SDIM model, compact for Clifford circuits.
 Existing scripts using `--format qxdem` still select the exact SDIM encoding even at q = 2.
+Explicit `--clifford-cutoff 2` is accepted for compatibility and has no effect on extended
+files. Other cutoffs and erasure apply only to standard models at prime q.
 At composite q both choices write the compact Clifford model. Read that model with
 `DetectorErrorModel.read_from_file(path, check_dimension_prime=False)` or use `sample_dem`.
 Pattern and generator lines require a prime dimension.

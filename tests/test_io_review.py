@@ -130,13 +130,19 @@ def test_extended_qudit_spelling_keeps_the_exact_file(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ("xdem", "qxdem"))
-def test_explicit_cutoff_is_a_dem_option_only(tmp_path, capsys, fmt):
-    out = tmp_path / "kept"
+@pytest.mark.parametrize("q", (2, 3, 6, 2**31 - 2))
+def test_explicit_default_cutoff_keeps_the_extended_file(tmp_path, capsys, fmt, q):
+    out, path = tmp_path / "kept", tmp_path / "c.stim"
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\n")
+    args = ["analyze_errors", "--in", str(path), "--dimension", str(q), "--out", str(out), "--format", fmt]
+    assert main(args) == 0
+    expected = out.read_bytes()
     out.write_bytes(b"saved")
-    args = ["analyze_errors", "--in", _q3_magic_file(), "--out", str(out), "--format", fmt]
-    code, err = _run(capsys, [*args, "--clifford-cutoff", "2"])
-    assert code == 1 and "--clifford-cutoff" in err
-    assert out.read_bytes() == b"saved"
+    assert main([*args, "--clifford-cutoff", "2"]) == 0 and out.read_bytes() == expected
+    for value in ("1", "3", "inf"):
+        code, err = _run(capsys, [*args, "--clifford-cutoff", value])
+        assert code == 1 and "--clifford-cutoff" in err
+        assert out.read_bytes() == expected
 
 
 def test_analyze_errors_offers_two_formats(capsys):
