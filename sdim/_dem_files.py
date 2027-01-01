@@ -102,7 +102,8 @@ def _read_sdim(text: str) -> ModelText:
         # A TAG "..." prefix (sdim._tags.TaggedModel) is dropped: a sampler has no use for it.
         with open(path, "w", encoding="utf-8", newline="\n") as file:
             file.write("\n".join(re.sub(r'^TAG "(?:[^"\\]|\\.)*" ', "", line) for line in text.split("\n")))
-        model = DetectorErrorModel.read_from_file(path)
+        # Reading and sampling the compact model use no field operations.
+        model = DetectorErrorModel.read_from_file(path, check_dimension_prime=False)
     count = len(model.mechanisms)
     return ModelText(model, np.zeros(count, dtype=bool), [None] * count, {}, {})
 

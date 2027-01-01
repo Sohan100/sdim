@@ -116,7 +116,7 @@ def test_files_do_not_depend_on_the_pieces(q, tmp_path, monkeypatch):
         write_circuit(c, str(path))
     formats = ("01", "b8", "r8", "hits", "dets", "ptb64") if q == 2 else ("01", "dets")
     calls = [["sample", "--in", path, "--shots", 3200, "--seed", 5, "--out_format", fmt] for fmt in formats]
-    for fmt in ("01", "b8", "r8", "hits", "dets", "ptb64") if q == 2 else () if q in (4, 6) else ("txt", "dets"):   # detect refuses composite q
+    for fmt in ("01", "b8", "r8", "hits", "dets", "ptb64") if q == 2 else ("txt", "dets"):
         calls.append(["detect", "--in", path, "--shots", 3200, "--seed", 5, "--out_format", fmt, "--obs_out", tmp_path / "obs"])
 
     def files():
@@ -151,7 +151,10 @@ def test_lines_of_bits():
 
 
 @pytest.mark.parametrize("q", (4, 6, 9, 2147483646))
-def test_composite_stim_records(q, tmp_path, capsys):
+def test_composite_stim_records(q, tmp_path):
+    from sdim.dem import DetectorErrorModel
+    from sdim.stim_io import from_stim
+
     path = tmp_path / "c.stim"
     path.write_text("X 0\nH 0\nS 0\nS_DAG 0\nMX 0\nH 0\nM 0\nDETECTOR rec[-1]\n")
     raw, out, ref = tmp_path / "records", tmp_path / "out", tmp_path / "expected"
@@ -170,8 +173,94 @@ def test_composite_stim_records(q, tmp_path, capsys):
     assert main(["m2d", *files, "--skip_reference_sample"]) == 0
     write_shots(ref, np.full((5, 1), q - 1), "01", num_detectors=1, dimension=q)
     assert out.read_bytes() == ref.read_bytes()
-    for verb, args in (("detect", ["--shots", "5"]), ("analyze_errors", [])):
-        assert main([verb, "--in", str(path), *dimension, *args, "--out", str(out)]) == 1
-        message = capsys.readouterr().err
-        assert verb in message and "prime" in message and f"q = {q}" in message
-        assert out.read_bytes() == ref.read_bytes()
+    args = ["--in", str(path), *dimension, "--out", str(out)]
+    circuit = from_stim(path.read_text(), q)
+    assert main(["detect", *args, "--shots", "5"]) == 0
+    assert np.array_equal(np.loadtxt(out, dtype=np.int64, ndmin=2), Program(circuit).sample_detectors(5)[0])
+    assert main(["analyze_errors", *args]) == 0
+    model = DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False)
+    assert out.read_text().rstrip("\n") == str(model).rstrip("\n")
+
+
+@pytest.mark.parametrize("q", (4, 6, 9, 2**31 - 2))
+def test_composite_detect_and_analyze_feed_the_sampler(tmp_path, q):
+    from sdim._shots import read_shots
+    from sdim.dem import DetectorErrorModel
+    from sdim.stim_io import from_stim
+
+    path, out, obs = tmp_path / "c.stim", tmp_path / "det", tmp_path / "obs"
+    path.write_text("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    args = ["--in", str(path), "--dimension", str(q)]
+    circuit = from_stim(path.read_text(), q)
+    with _cli_shots._seeded(8151):
+        expected = Program(circuit).sample_detectors(128, dtype="auto")
+    for fmt in ("txt", "dets"):
+        assert main(["detect", *args, "--out", str(out), "--obs_out", str(obs), "--out_format", fmt,
+                     "--seed", "8151", "--shots", "128"]) == 0
+        for file, tag, want in zip((out, obs), "DL", expected):
+            lines = file.read_text().splitlines()
+            if fmt == "txt":
+                assert lines == [str(int(v)) for v in want[:, 0]]
+            else:
+                assert lines == [f"shot {tag}0={v}" if v else "shot" for v in want[:, 0]]
+    model = DetectorErrorModel.from_circuit(circuit, check_dimension_prime=False)
+    for fmt in ("dem", "qxdem"):
+        model_file = tmp_path / ("c." + fmt)
+        assert main(["analyze_errors", *args, "--format", fmt, "--out", str(model_file)]) == 0
+        got = DetectorErrorModel.read_from_file(str(model_file), check_dimension_prime=False)
+        assert str(got) == str(model)
+        assert main(["sample_dem", "--in", str(model_file), "--out", str(out), "--obs_out", str(obs),
+                     "--shots", "128", "--seed", "71"]) == 0
+        det, logical, dropped = model.compile_sampler(seed=71, dtype="auto").sample(128, postselect=())
+        assert not dropped and np.any(det)
+        assert np.array_equal(read_shots(out, "01", dimension=q, num_detectors=1), det)
+        assert np.array_equal(read_shots(obs, "01", dimension=q, num_observables=1), logical)
+
+
+def test_composite_errors_keep_tags_and_refuse_unsupported_options_before_open(tmp_path, capsys):
+    from sdim._tags import TaggedModel
+
+    path, out = tmp_path / "c.stim", tmp_path / "out"
+    args = ["--in", str(path), "--dimension", "6", "--out", str(out)]
+    path.write_text("X_ERROR[fault](0.25) 0\nM 0\nDETECTOR[check] rec[-1]\n")
+    assert main(["analyze_errors", *args, "--keep_tags"]) == 0
+    tagged = TaggedModel.read_from_file(out)
+    assert "fault" in tagged.parts and tagged.detector_tags == {0: "check"}
+    saved = out.read_bytes()
+    for option in (["--erasure"], ["--clifford-cutoff", "inf"], ["--clifford-cutoff", "2"]):
+        assert main(["analyze_errors", *args, *option]) == 1
+        assert "prime" in capsys.readouterr().err
+        assert out.read_bytes() == saved
+    assert main(["detect", *args, "--shots", "3", "--out_format", "b8"]) == 1
+    assert "q = 2" in capsys.readouterr().err and out.read_bytes() == saved
+    path.write_text("H 0\nM 0\nDETECTOR rec[-1]\n")
+    for verb, more in (("detect", ["--shots", "3"]), ("analyze_errors", [])):
+        assert main([verb, *args, *more]) == 4
+        assert "not deterministic" in capsys.readouterr().err
+        assert out.read_bytes() == saved
+
+
+@pytest.mark.parametrize("fmt", ([], ["--keep_tags"], ["--format", "qxdem"]))
+def test_expectations_are_never_silently_omitted_from_composite_files(tmp_path, capsys, fmt):
+    path, out = tmp_path / "c.chp", tmp_path / "out"
+    circuit = Circuit(1, 6)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("PAULI_EXPECTATION", index=0, pauli="Z0")
+    write_circuit(circuit, str(path))
+    out.write_text("keep")
+    args = ["analyze_errors", "--in", str(path), "--out", str(out), *fmt]
+    assert main(args) == 4
+    assert "--no-expectations" in capsys.readouterr().err and out.read_text() == "keep"
+    assert main([*args, "--no-expectations"]) == 0
+    assert out.read_text().startswith("DIMENSION 6\n")
+
+
+@pytest.mark.parametrize("verb, options", [("analyze_errors", []), ("detect", ["--shots", "2"])])
+def test_non_clifford_composite_circuits_do_not_replace_files(tmp_path, capsys, verb, options):
+    path, out = tmp_path / "t.stim", tmp_path / "out"
+    path.write_text("T 0\nM 0\nDETECTOR rec[-1]\n")
+    out.write_text("keep")
+    assert main([verb, "--in", str(path), "--dimension", "6", "--out", str(out), *options]) in (2, 3)
+    assert "prime" in capsys.readouterr().err
+    assert out.read_text() == "keep"
