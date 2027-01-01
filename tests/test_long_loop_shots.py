@@ -2,6 +2,7 @@
 import copy
 import pickle
 import random
+import signal
 import subprocess
 import sys
 from time import perf_counter
@@ -248,3 +249,27 @@ def test_written_out_parity_checks(kind, n):
     # With that many rounds a text never goes by columns.
     _, other, left_other = _shot(from_stim("REPEAT 200000 {\nX 0\nX 0\n}\n" + text), 9)
     assert np.array_equal(row, other) and left == left_other
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
+@pytest.mark.parametrize("body", ["X 0\nM 0 70", "X 0\nMR 0 70\nX 1\nM 1"])
+def test_ctrl_c_ends_a_long_loop_on_few_qudits(body):
+    # The idle qudit 70 is left out, and the steps on the few others have to count as work too.
+    core = _backend._native()._CircuitCore.from_text(f"REPEAT 8000000 {{\n{body}\n}}\n", 2147483647, 1 << 26)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    def seconds(wait):
+        before, handler = perf_counter(), signal.signal(signal.SIGALRM, stop)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, wait)
+            core.noiseless_records(1, _backend.native_isa())
+        except KeyboardInterrupt:
+            assert wait
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, handler)
+        return perf_counter() - before
+    whole = seconds(0)
+    assert any(seconds(.02) < whole / 2 for _ in range(3)), whole

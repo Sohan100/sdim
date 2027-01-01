@@ -1949,7 +1949,7 @@ private:
 
     // Leaves the outcome in outcome() and constant_.
     void measure(U32 z, U32 x, bool keep, bool numbered) {
-        updates_ += static_cast<std::size_t>(n_) / 4;      // for the forms
+        updates_ += static_cast<std::size_t>(n_) / 4 + 1;      // for the forms, and on few qudits for the measurement itself
         const U32 d = slot_[z];
         touch(d);
         I64 p = columns_.first(alpha(d));

@@ -13,6 +13,9 @@ using I32 = std::int32_t;
 using I64 = std::int64_t;
 
 constexpr I64 kLeastQudits = 64;        // smaller circuits don't take much memory
+// Writing a row again takes as long as about 600 of the n * n entries that a state of n qudits needs, so a long text on few qudits
+// stays as it is. From kManyQudits on it is for the memory, which is 128 MB there.
+constexpr I64 kEntriesPerRow = 600, kManyQudits = 16384;
 
 // Whether the gate leaves a |0> as it is, up to a phase: I, Z, Z_INV, P, P_INV, M and RESET.
 bool keeps_zero(I32 gate) {
@@ -27,6 +30,7 @@ bool is_left_out(I32 gate) {
 std::shared_ptr<const CircuitCore> without_idle_qudits(const CircuitCore& core) {
     const I64 n = core.qudits();
     if (n < kLeastQudits || core.in_loop()) return {};
+    if (n < kManyQudits && n * n < kEntriesPerRow * core.rows() && core.totals().operations <= 12 * core.word_count()) return {};
     const I64 most = 3 * n / 4 - 1;             // the qudits in use, or it isn't worth it
     std::vector<I32> place(static_cast<std::size_t>(n), 0);
     I64 used = 0;
