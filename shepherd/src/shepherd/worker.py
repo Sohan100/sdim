@@ -302,6 +302,39 @@ def decode_exact(decoder: Any, corrector: Any, detections: np.ndarray) -> np.nda
     return corrector.correct(detections, hypothesis, first_order).predictions
 
 
+def _distinct_rows(detections: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Distinct integer rows in numeric lexicographic order, and the row of each shot."""
+    shots, width = detections.shape
+    dtype = detections.dtype
+    if width == 1:
+        values, inverse = np.unique(detections[:, 0], return_inverse=True)
+        return values.reshape(-1, 1), inverse
+    # Columns with only zero values cannot break a tie. At low noise a long record has few
+    # other columns. Keep the original rows for the decoder, even in this case.
+    columns = detections
+    if width >= 256 and shots >= 8:
+        active = np.flatnonzero(np.bitwise_or.reduce(detections, axis=0))
+        if active.size == 0:
+            return detections[:1].copy(), np.zeros(shots, dtype=np.intp)
+        if 4 * active.size < width:
+            columns = detections[:, active]
+    # The high byte decides first, then the next most significant byte. For signed integers,
+    # flip the sign bit as well, so negative numbers sort before all non-negative ones.
+    data = columns.astype(dtype.newbyteorder(">"), order="C", copy=dtype.kind == "i")
+    if dtype.kind == "i":
+        data.view(np.uint8)[:, ::dtype.itemsize] ^= 128
+    keys = data.view(np.dtype((np.void, data.shape[1] * dtype.itemsize))).reshape(-1)
+    order = keys.argsort(kind="stable")
+    sorted_keys = keys[order]
+    first = np.empty(shots, dtype=bool)
+    first[0] = True
+    first[1:] = sorted_keys[:-1] != sorted_keys[1:]
+    del sorted_keys, keys, data, columns
+    inverse = np.empty(shots, dtype=np.intp)
+    inverse[order] = np.cumsum(first) - 1
+    return detections[order[first]], inverse
+
+
 def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables: int,
                           corrector: Any = None) -> tuple[np.ndarray, int]:
     """
@@ -340,6 +373,8 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables:
             rows = np.ascontiguousarray(detections).view(np.dtype((np.void, width))).reshape(-1)
             distinct, inverse = np.unique(rows, return_inverse=True)
             unique = distinct.view(np.uint8).reshape(-1, width)
+        elif detections.dtype.itemsize > 1 and detections.dtype.kind in "iu":
+            unique, inverse = _distinct_rows(detections)
         else:
             unique, inverse = np.unique(detections, axis=0, return_inverse=True)
         predictions = decode(for_decoder(unique))
