@@ -2864,6 +2864,22 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
     }
 }
 
+// Copies n >= 8 bytes. The last step overlaps the one before it, so that short rows need no loop over single bytes.
+SDIM_FF_INLINE void copy_bytes(uint8_t* to, const uint8_t* from, size_t n) {
+    if (n >= 256) {
+        std::memcpy(to, from, n);
+    } else if (n >= 16) {
+        for (size_t at = 0; at + 16 < n; at += 16) std::memcpy(to + at, from + at, 16);
+        std::memcpy(to + n - 16, from + n - 16, 16);
+    } else {
+        uint64_t first, last;
+        std::memcpy(&first, from, 8);
+        std::memcpy(&last, from + n - 8, 8);
+        std::memcpy(to, &first, 8);
+        std::memcpy(to + n - 8, &last, 8);
+    }
+}
+
 // Rows of residues as values of type T. A row of N values, or of `width` with N = 0.
 template <int N, class T, class Value>
 SDIM_FF_INLINE void widen_rows(const Value* rows, int64_t stride, int64_t count, int64_t width, T* out) {
@@ -2871,7 +2887,11 @@ SDIM_FF_INLINE void widen_rows(const Value* rows, int64_t stride, int64_t count,
     for (int64_t s = 0; s < count; ++s) {
         const Value* row = rows + s * stride;
         T* to = out + s * n;
-        for (int64_t c = 0; c < n; ++c) to[c] = static_cast<T>(row[c]);
+        if constexpr (N == 0 && sizeof(T) == sizeof(Value)) {       // at least 9 values, see widen()
+            copy_bytes(reinterpret_cast<uint8_t*>(to), reinterpret_cast<const uint8_t*>(row), static_cast<size_t>(n) * sizeof(T));
+        } else {
+            for (int64_t c = 0; c < n; ++c) to[c] = static_cast<T>(row[c]);
+        }
     }
 }
 
