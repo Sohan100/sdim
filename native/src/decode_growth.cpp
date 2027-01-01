@@ -110,6 +110,7 @@ void unread_parts(GrowthTables& t) {
     auto result = parts.finish();
     if (result.skip.empty()) return;
     if (t.q != 2) {
+        bool pruned = false;
         std::vector<uint32_t> y(t.detectors, 0);
         std::vector<int32_t> group;
         for (int32_t root = 0; root < t.detectors; ++root) {
@@ -134,10 +135,17 @@ void unread_parts(GrowthTables& t) {
                     }
                 }
             }
-            if (!compatible)
-                for (const int32_t u : group) result.skip[u] = 0;
+            if (!compatible) {
+                parts.keep(root);
+                pruned = true;
+            }
         }
-        if (std::find(result.skip.begin(), result.skip.end(), 1) == result.skip.end()) return;
+        if (pruned) {
+            // The largest component may now have to stay. Bound the work of
+            // the omitted components alone when deciding whether to save rows.
+            result = parts.finish();
+            if (result.skip.empty()) return;
+        }
         t.unread_factor = std::move(y);
     }
     t.unread = std::move(result.skip);
@@ -290,7 +298,8 @@ class UnreadCounter {
     }
 
 public:
-    bool large(const GrowthTables& t, const std::vector<std::pair<int32_t, uint32_t>>& fired, int64_t budget) {
+    bool large(const GrowthTables& t, const std::vector<std::pair<int32_t, uint32_t>>& fired, int64_t budget,
+               sdim_native::Interrupt* interrupt = nullptr) {
         if (height_.empty()) {
             det_.resize(static_cast<std::size_t>(t.detectors));
             height_.resize(det_.size() + 1);
@@ -309,10 +318,18 @@ public:
 
         // Each detector grows at most twice. Freeze the roots at the start
         // of a round, as all the invalid clusters grow simultaneously.
+        std::size_t done = 0, rounds = 0;
         for (;;) {
+            if (interrupt && (rounds++ & 63) == 0) (*interrupt)(touched_.size());
             work_.clear();
-            for (const int32_t u : touched_) {
-                if (height_[u] == kDone) continue;
+            for (std::size_t i = done; i < touched_.size(); ++i) {
+                const int32_t u = touched_[i];
+                if (height_[u] == kDone) {
+                    // Keep these vertices for the next row's reset, but never
+                    // scan them again on this row. A long path grows one end at a time.
+                    std::swap(touched_[done++], touched_[i]);
+                    continue;
+                }
                 if (height_[u] == kFresh) height_[u] = kOnce;
                 const int32_t a = root(u);
                 Vertex& r = det_[a];
@@ -1258,6 +1275,7 @@ int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect
         // only the events omitted from those rows, stopping at the first
         // cluster whose augmented matrix would need a sparse solve.
         UnreadCounter counter;
+        sdim_native::Interrupt interrupt;
         std::vector<std::pair<int32_t, uint32_t>> fired;
         for (int64_t s = 0; s < shots; ++s) {
             fired.clear();
@@ -1270,7 +1288,7 @@ int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect
                     if (v != 0) fired.emplace_back(t, static_cast<uint32_t>(v));
                 }
             }
-            large.data()[s] = !fired.empty() && counter.large(tables, fired, max_cells);
+            large.data()[s] = !fired.empty() && counter.large(tables, fired, max_cells, &interrupt);
         }
         return 0;
     }
@@ -1460,7 +1478,8 @@ class GrowthRows {
         // and the budget covers at least one cell per detector. Use the
         // ordinary reader there, including its refusal of large clusters.
         constexpr int64_t small = (16 * 1024) / sizeof(int64_t);
-        const bool defer = kDefer && !(rows.shots == 1 && T.detectors <= small && T.detectors <= max_cells);
+        const bool defer = kDefer && T.unread_cells > max_cells && T.unread_cells <= limit &&
+                           !(rows.shots == 1 && T.detectors <= small && T.detectors <= max_cells);
         work->grower.set_limits(max_cells, limit, cap, defer);
         const auto run = [&] {
             return defer ? solve<true>(rows, *work) : solve<false>(rows, *work);
@@ -1483,10 +1502,8 @@ class GrowthRows {
             nb::object sparse = nb::steal(np.empty(np.boolean, 1, shots, 0, data));
             if (!sparse.is_valid()) throw nb::python_error();
             std::fill_n(static_cast<uint8_t*>(data), shots, uint8_t{0});
-            if constexpr (kDefer) {
-                nb::object held = nb::none();
-                if (defer && !work->pending.empty())
-                    held = nb::cast(PendingGrowth(work->pending, work->saved), nb::rv_policy::move);
+            if (defer && !work->pending.empty()) {
+                auto held = nb::cast(PendingGrowth(work->pending, work->saved), nb::rv_policy::move);
                 out = nb::make_tuple(predictions, sparse, held);
             } else {
                 out = nb::make_tuple(predictions, sparse);
@@ -2072,7 +2089,7 @@ void bind_decode_growth(nb::module_& m) {
     nb::class_<GrowthRows>(m, "GrowthRows")
         .def(nb::init<const GrowthTables&>(), nb::keep_alive<1, 2>(), "tables"_a)
         .def("_deferred", &GrowthRows::decode<true>, "detections"_a.none(), "max_cells"_a, "limit"_a, "cap"_a,
-             "As for __call__, with a third result holding all pending rows in CSR form or None.")
+             "As for __call__, with a third result in CSR form only if some flags are pending.")
         .def("__call__", &GrowthRows::decode<false>, "detections"_a.none(), "max_cells"_a, "limit"_a, "cap"_a,
              "(predictions, sparse rows) of a few shots from their dense detector values, or None when Python must "
              "decode them.");
