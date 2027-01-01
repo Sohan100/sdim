@@ -3114,8 +3114,27 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     }
 }
 
+// Shot 0 of the stream alone. Only its events depend on the instruction set, and with strong noise they take most of the time.
+template <class R>
+void sample_one(const Plan& p, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, const Target& out, [[maybe_unused]] Isa isa) {
+    Run<R> run(p, ring, start, gamma, slow_count, kept_counts);
+#ifdef SDIM_FF_X86
+    const Isa kernel = kernel_of(isa, x86_words());
+    if (kernel == Isa::avx512) {
+        run.fill_block = Run<R>::make_avx512;
+        run.collect = Run<R>::collect_avx512;
+    } else if (kernel == Isa::avx2) {
+        run.fill_block = Run<R>::make_avx2;
+        run.collect = Run<R>::collect_avx2;
+    }
+#endif
+    run.first_row(out);
+}
+
 // Keep the instantiations out of the reader and bindings. A thread shares the
 // scratch of runs with the same unit type across all of these translation units.
+extern template void sample_one<Bits>(const Plan&, Bits, uint64_t, uint64_t, nb::handle, bool, const Target&, Isa);
+extern template void sample_one<Residues<uint32_t>>(const Plan&, Residues<uint32_t>, uint64_t, uint64_t, nb::handle, bool, const Target&, Isa);
 extern template void sample_as<Bits>(const Plan&, const Table*, Bits, uint64_t, uint64_t, nb::handle, bool,
                                      int64_t, int64_t, Target, Isa, const SmallFrame::ColumnReader*);
 extern template void sample_as<Trits>(const Plan&, const Table*, Trits, uint64_t, uint64_t, nb::handle, bool,

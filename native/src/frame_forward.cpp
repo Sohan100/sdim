@@ -2211,11 +2211,9 @@ private:
             (q == 2 || (out.item && plan_.fill_width % kLanes == 0))) {
             nb::gil_scoped_release unlocked;
             if (q == 2) {
-                Run<Bits> single(plan_, {}, start, gamma, slow_count_, kept_counts);
-                single.first_row(out);
+                sample_one(plan_, Bits{}, start, gamma, slow_count_, kept_counts, out, isa);
             } else {
-                Run<Residues<uint32_t>> single(plan_, {static_cast<uint64_t>(q), isa}, start, gamma, slow_count_, kept_counts);
-                single.first_row(out);
+                sample_one(plan_, Residues<uint32_t>{static_cast<uint64_t>(q), isa}, start, gamma, slow_count_, kept_counts, out, isa);
             }
             if (out.how != Write::all) write_fence();
             return;
