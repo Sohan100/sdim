@@ -654,3 +654,28 @@ assert sparse(d, shot).item() == 1
 assert d.decode_shots(np.repeat(shot, 128, axis=0)).all()
 assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 1
 """)
+
+
+def test_no_matching_graph_for_a_model_without_edges():
+    _run("""
+import copy
+for q in (2, 3, 65537, 2147483647):
+    for nd, no in ((0, 1), (11, 1), (8, 0)):
+        d = compiled(DetectorErrorModel(q, nd, no, []))
+        for other in (d, copy.copy(d), pickle.loads(pickle.dumps(d))):
+            rows = np.ones((3, nd), dtype=np.int64)
+            want = np.zeros((3, no), dtype=np.int64)
+            assert np.array_equal(other.decode_shots(rows), want)
+            assert np.array_equal(sparse(other, rows), want)
+            assert np.array_equal(other.decode_shots_with_lines(rows)[0], want)
+            try:
+                other.decode_shots(np.zeros((1, nd + 1), dtype=np.uint8))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("wrong number of detectors was accepted")
+            assert not loaded()
+import pymatching
+assert isinstance(d._matching, pymatching.Matching)
+assert d._matching.num_detectors == 0
+""")

@@ -330,6 +330,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         if found is None:
             found = self._native_columns()
+            # A model without edges has no matching nodes, even when it
+            # has detectors. Neither solver needs loading to predict zeros.
+            if (found is None and type(self) is CompiledMatchingDecoder
+                    and type(self.num_detectors) is int and self.num_detectors >= 0
+                    and type(self.num_observables) is int and self.num_observables >= 0
+                    and all(type(a) is np.ndarray and a.shape == (0,) for a in (
+                        self.edge_u, self.edge_v, self.edge_cu, self.edge_cv, self.edge_weight))
+                    and type(self.edge_obs) is np.ndarray and self.edge_obs.shape == (0, self.num_observables)):
+                found = False, 0, np.empty(0, dtype=bool)
         return found is not None and self._load_native(found)
 
     def _native_columns(self):
@@ -921,6 +930,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if (key is not None and not large and lift is not None and key[0] is self.__dict__.get("_matching")
                 and key[1] is getattr(key[0], "_matching_graph", None)):
             return lift(detections, self.matching_passes)
+        if not self._num_nodes:
+            if detections.shape[1] != self.num_detectors:
+                return None
+            return np.zeros((len(detections), self.num_observables), dtype=np.int64)
         if key is None and not large and "_matching" in self.__dict__:
             # Before making the solver, a loaded graph can see many entirely empty batches.
             # With no key, the cached function only tests for zeros, on any graph.
