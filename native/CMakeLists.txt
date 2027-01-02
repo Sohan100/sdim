@@ -92,7 +92,7 @@ set(SDIM_SOURCES src/record_search_bits.cpp src/module.cpp src/cpu.cpp src/axpy_
     src/frame_forward_u16.cpp
     src/frame_forward_u8.cpp
     src/frame_events.cpp src/frame_events_q.cpp src/frame_packed.cpp src/dem_build.cpp src/dem_core.cpp
-    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/circuit_store.cpp src/dem_fused.cpp src/dem_sampler.cpp
+    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/circuit_store.cpp src/dem_fused.cpp src/dem_tables.cpp src/dem_sampler.cpp
     src/frame_fused.cpp
     src/frame_detectors.cpp
     src/frame_packed_setup.cpp

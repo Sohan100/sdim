@@ -348,7 +348,7 @@ struct IrKeys {
 // is read (probability_mode is Python code).  It raises nothing of its own,
 // so the Python build then raises its errors in its order.  With `tables_unread` (a caller that
 // reads neither the noise columns nor the noise rows, and has checked the noise params itself:
-// sdim.dem's dem_compile_store), a pauli_probs noise gate gives its row with kind -1 and mode 0.
+// sdim.dem's dem_compile_store), a pauli_probs or prob_dist noise gate gives its row with kind -1 and mode 0.
 // With a `table_row` callback (sdim.program._TableRows), a pauli_probs noise gate gives the row
 // that table_row(table, 1 for N1 or 2 for N2) returns as (kind, mode, log_q, table offset, table
 // size); a result of another form (None where the Python build would raise) gives None.
@@ -544,12 +544,13 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
                 if (value == nullptr || !exact_float(value, probability)) return false;
             } else {
                 PyObject* distribution = dict_get(block_params, keys->prob_dist.ptr());
-                if (distribution != nullptr && distribution != Py_None) return false;
-                row_kind = 3;
-                PyObject* value = dict_get(block_params, keys->prob.ptr());
+                const bool listed = distribution != nullptr && distribution != Py_None;
+                if (listed && !tables_unread) return false;
+                row_kind = listed ? -1 : 3;
+                PyObject* value = listed ? nullptr : dict_get(block_params, keys->prob.ptr());
                 if (value != nullptr && !exact_float(value, probability)) return false;
             }
-            if (!mode_of(probability, row_mode, row_log_q)) return false;
+            if (row_kind >= 0 && !mode_of(probability, row_mode, row_log_q)) return false;
         } else if (g == 22) {
             PyObject* value = dict_get(block_params, keys->a.ptr());
             if (value == nullptr) value = dict_get(block_params, keys->scalar.ptr());

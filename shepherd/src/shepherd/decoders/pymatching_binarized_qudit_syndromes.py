@@ -101,7 +101,7 @@ from shepherd.decoders.edges import resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
 from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, _masks, certify, coboundary
 from shepherd.decoders._certify import integer_weights, presolve, tables
-from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
+from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges, table_matching_edges
 from sdim._signals import raised_by_signal_handler, whole_tuple
 
 if TYPE_CHECKING:
@@ -3109,22 +3109,24 @@ class MatchingDecoder(Decoder, name="pymatching"):
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledMatchingDecoder:
         d = dem.dimension
         nd, no = dem.num_detectors, dem.num_observables
-        # The edges in one native call for a model on "lines" without table mechanisms, else from
+        # The edges in one native call, or two for a model with table mechanisms, else from
         # arrays in numba where it can (see decoders/_matching_edges.py), else from the line
         # mechanisms in Python. All three give the same edges bit for bit.
         check_edges(self.edges)
         columns = None
         edges = native_matching_edges(dem, self.edges, self.hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM,
                                       _MAX_EDGE_WEIGHT)
+        tables = edges is None and has_tables(dem)
+        if tables:
+            edges = table_matching_edges(dem, self.edges, self.hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM,
+                                         _MAX_EDGE_WEIGHT)
         if edges is not None:
             edges, columns, resolved = edges
-            tables = False
         else:
             resolved = resolve_edges(self.edges, dem)
             edges = matching_edge_arrays(dem, resolved, self.hyperedges, _MIN_Q)
             if edges is None:
                 edges = self._edges_from_lines(edge_model(dem, resolved), d, nd, no)
-            tables = has_tables(dem)
         edge_u, edge_cu, edge_v, edge_cv, edge_obs, edge_weight, dropped = edges
 
         compiled = CompiledMatchingDecoder(

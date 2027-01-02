@@ -179,10 +179,10 @@ def _faults_part(m) -> dict:
 
 def _dem_part(dem) -> dict:
     from ._model_store import ModelStore
-    from .dem import _held_mechanisms
-    held = _held_mechanisms(dem)
-    if type(held) is ModelStore:
-        mechanisms, tables, generators, entries = len(held), 0, len(held.offset) - 1, len(held.target)
+    from .dem import _held_arrays
+    held = _held_arrays(dem)
+    if isinstance(held, ModelStore):
+        mechanisms, tables, generators, entries = len(held), held.num_tabled(), len(held.offset) - 1, len(held.target)
     else:
         gens = [g for mech in held for g in mech.generators]
         mechanisms, generators, entries = len(held), len(gens), sum(len(g) for g in gens)

@@ -185,7 +185,7 @@ from shepherd import gf_q
 from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, sdim_native
 from shepherd.decoder import CompiledDecoder, Decoder, _aligned_contiguous, _reduce_uint64, checked_sparse_rows
-from shepherd.decoders.edges import check_edges, edge_model, has_tables, native_input
+from shepherd.decoders.edges import check_edges, edge_model, has_tables, native_input, table_lines_input
 from shepherd.decoders.edges import edge_sources
 from sdim._signals import whole_tuple
 
@@ -2120,8 +2120,8 @@ def _native_edges(dem: DetectorErrorModel, resolved: str):
     """
     The edges of `dem` from sdim._native.union_find_edges (native/src/dem_edges.cpp): those of the
     loop in `compile_decoder_for_dem`, bit for bit. None where that loop must run: no native
-    module, a subclass of DetectorErrorModel, a table mechanism, or anything else that the native
-    code leaves to it.
+    module, a subclass of DetectorErrorModel, or anything else that the native code leaves to it.
+    For a model with a table mechanism, True follows the edges.
     """
     find = getattr(sdim_native(), "union_find_edges", None)
     if find is None:
@@ -2136,8 +2136,14 @@ def _native_edges(dem: DetectorErrorModel, resolved: str):
     if not (2 <= q < 2 ** 31 and 0 <= nd < 2 ** 31 and 0 <= no < 2 ** 31):
         return None
     # 10**6 is the cap of DetectorErrorModel._line_arrays on the lines of one mechanism.
-    return find(native_input(dem), q, nd, no, 10 ** 6, _line_probability, resolved == "generators",
-                _FEWEST_ONE_PASS)
+    found = find(native_input(dem), q, nd, no, 10 ** 6, _line_probability, resolved == "generators",
+                 _FEWEST_ONE_PASS)
+    if found is None and has_tables(dem):
+        lines = table_lines_input(dem, resolved)
+        if lines is not None:
+            found = find(lines, q, nd, no, 10 ** 6, _line_probability, resolved == "generators", _FEWEST_ONE_PASS)
+        return None if found is None else (*found, True)
+    return found
 
 
 class QuditUnionFindDecoder(Decoder, name="union_find"):
@@ -2277,10 +2283,10 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         # The private options read the model that the loop below makes the edges from.
         found = None if self._options else _native_edges(dem, resolved)
         if found is not None:
-            compiled = CompiledUnionFind._from_arrays(found, dimension=q, num_detectors=nd, num_observables=no,
+            compiled = CompiledUnionFind._from_arrays(found[:6], dimension=q, num_detectors=nd, num_observables=no,
                                                       max_cluster_cells=self.params["max_cluster_cells"])
             compiled.edges = resolved
-            compiled.approximate_tables = False
+            compiled.approximate_tables = len(found) > 6
             compiled._lines_model = dem
             return compiled
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}

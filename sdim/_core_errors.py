@@ -192,10 +192,9 @@ class FoldedErrorModel:
 
             store = model.__dict__["mechanisms"]
             # A store can't make the list of a model with targets from 2**26 on, so such a section is a list from here.
-            if type(store) is _ModelStore and detectors + observables <= 2 ** 26:
+            if isinstance(store, _ModelStore) and detectors + observables <= 2 ** 26:
                 target = np.where(store.target < written, store.target + shift, store.target - written + detectors)
-                model.mechanisms = _ModelStore(store.probability, store.first, store.offset, target, store.coefficient,
-                                               store.sources)
+                model.mechanisms = store.with_targets(target)
             else:
                 for mechanism in model.mechanisms:
                     mechanism.generators = [{moved(t): c for t, c in g.items()} for g in mechanism.generators]

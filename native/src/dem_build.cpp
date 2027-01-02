@@ -474,11 +474,30 @@ std::vector<double> group_rank_one(MechScratch& w, Probability probability, cons
     return prob;
 }
 
+// Whether gate i changes a detector or observable, and its number of generators. A gate of a table has one for each of its
+// coordinates, the empty ones included, so it is never taken for a line. It changes nothing if its rows are zero wherever the
+// response is not empty.
+bool count_responses(const int64_t* start, const int64_t* ptr, Py_ssize_t i, const RowTables* tables, int64_t& rank) {
+    int64_t responses = 0;
+    unsigned filled = 0;
+    for (int64_t k = start[i]; k < start[i + 1]; ++k) {
+        const bool some = ptr[k + 1] > ptr[k];
+        responses += some;
+        filled |= static_cast<unsigned>(some) << ((k - start[i]) & 31);
+    }
+    if (tables == nullptr || tables->table[i] < 0) {
+        rank = responses;
+        return responses > 0;
+    }
+    rank = start[i + 1] - start[i];
+    return (filled & (*tables->support)[static_cast<std::size_t>(tables->table[i])]) != 0;
+}
+
 // Reads the n gates of dem_mechanisms' lists (codes, channels, ir_index, q0, q1, prob, pi) into w:
 // code, IR index, qudits, rank, and whether the gate gives a mechanism; holds each pi in pi_of.
 // False for a gate left to Python.
 bool read_gates(PyObject* const* lists, PyObject* names, Py_ssize_t n_codes, Py_ssize_t n, const int64_t* start,
-                const int64_t* ptr, MechScratch& w, std::vector<nb::object>& pi_of) {
+                const int64_t* ptr, const RowTables* tables, MechScratch& w, std::vector<nb::object>& pi_of) {
     std::vector<int64_t>&code = w.code, &ir = w.ir, &q0 = w.q0, &q1 = w.q1, &rank = w.rank;
     std::vector<char>& keep = w.keep;
     for (Py_ssize_t i = 0; i < n; ++i) {
@@ -487,17 +506,17 @@ bool read_gates(PyObject* const* lists, PyObject* names, Py_ssize_t n_codes, Py_
             return false;
         if (code[i] < 0 || code[i] >= n_codes) return false;
         PyObject* name = PyList_GET_ITEM(names, code[i]);
-        // Table gates (codes 4 and 5) are left to Python, and so are codes without a known name.
-        if (name == Py_None ? code[i] > 3 : !PyUnicode_CheckExact(name)) return false;
-        if (name == Py_None && code[i] != 3 && !PyUnicode_CheckExact(PyList_GET_ITEM(lists[1], i)))
+        // Table gates (codes 4 and 5) are left to Python without `tables`, and so are codes without a known name.
+        const bool tabled = code[i] == 4 || code[i] == 5;
+        if (tables != nullptr && tabled != (tables->table[i] >= 0)) return false;
+        if (name == Py_None ? code[i] > 3 && !(tabled && tables != nullptr) : !PyUnicode_CheckExact(name)) return false;
+        if (name == Py_None && code[i] < 3 && !PyUnicode_CheckExact(PyList_GET_ITEM(lists[1], i)))
             return false;
         PyObject* p = PyList_GET_ITEM(lists[5], i);
         if (!PyFloat_CheckExact(p) || !PyFloat_CheckExact(PyList_GET_ITEM(lists[6], i))) return false;
         pi_of[static_cast<std::size_t>(i)] = nb::borrow(PyList_GET_ITEM(lists[6], i));
-        int64_t r = 0;
-        for (int64_t k = start[i]; k < start[i + 1]; ++k) r += ptr[k + 1] > ptr[k];
-        rank[i] = r;
-        keep[i] = r > 0 && !(PyFloat_AS_DOUBLE(p) <= 0.0);
+        const bool seen = count_responses(start, ptr, i, tables, rank[i]);
+        keep[i] = seen && !(PyFloat_AS_DOUBLE(p) <= 0.0);
     }
     return true;
 }
@@ -509,10 +528,10 @@ bool read_source_texts(PyObject* const* lists, PyObject* names, Py_ssize_t n, co
                        std::vector<char>& two_of, std::vector<nb::object>& text_of) {
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject* name = PyList_GET_ITEM(names, code[i]);
-        PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
+        PyObject* text = name != Py_None ? name : code[i] >= 3 && code[i] <= 5 ? nullptr : PyList_GET_ITEM(lists[1], i);
         Py_ssize_t size = 0;
         if (text != nullptr && (ascii_chars(text, size) == nullptr || size > 64)) return false;
-        two_of[static_cast<std::size_t>(i)] = name != Py_None ? code[i] > 8 : code[i] == 3;
+        two_of[static_cast<std::size_t>(i)] = name != Py_None ? code[i] > 8 : code[i] == 3 || code[i] == 5;
         text_of[static_cast<std::size_t>(i)] = nb::borrow(text);
     }
     return true;
@@ -586,10 +605,11 @@ struct ModelColumns {
 };
 
 // mechanisms_core's result as columns: the same mechanisms in the same order. Gate i has the
-// probability pi[i] and its source starts with names[name[i]].
+// probability pi[i] and its source starts with names[name[i]]. With `tables`, its `of_mechanism` and `used` are filled.
 nb::object model_columns(MechScratch& w, Py_ssize_t n, int64_t d, bool merge, const int64_t* start, const int64_t* ptr,
                          const int64_t* tgt, const int64_t* val, const double* pi, const int64_t* ir, const int64_t* q0,
-                         const int64_t* q1, const int64_t* name, std::vector<std::string>&& names) {
+                         const int64_t* q1, const int64_t* name, std::vector<std::string>&& names,
+                         RowTables* tables = nullptr) {
     // The sizes: a merged line has one generator, and any other gate its non-empty responses.
     std::vector<double> lines;
     const int64_t* sv = nullptr;
@@ -619,11 +639,28 @@ nb::object model_columns(MechScratch& w, Py_ssize_t n, int64_t d, bool merge, co
         for (std::size_t m = j; m != kNoLine; m = w.next[m]) add_source(w.ones[m]);
         out.close(lines[g]);
     }
+    std::vector<int64_t> number;        // of each table among those used
+    if (tables != nullptr) {
+        number.assign(tables->support->size(), -1);
+        tables->of_mechanism.assign(mechanisms, -1);
+        tables->used.clear();
+    }
+    std::size_t made = lines.size();
     for (Py_ssize_t i = 0; i < n; ++i) {
         const auto at = static_cast<std::size_t>(i);
         if (!w.keep[at] || (merge && w.rank[at] == 1)) continue;
+        const bool all = tables != nullptr && tables->table[i] >= 0;
+        if (all) {
+            int64_t& t = number[static_cast<std::size_t>(tables->table[i])];
+            if (t < 0) {
+                t = static_cast<int64_t>(tables->used.size());
+                tables->used.push_back(tables->table[i]);
+            }
+            tables->of_mechanism[made] = t;
+        }
+        ++made;
         for (int64_t k = start[i]; k < start[i + 1]; ++k)
-            if (ptr[k + 1] != ptr[k]) out.add_generator(tgt + ptr[k], val + ptr[k], ptr[k + 1] - ptr[k]);
+            if (all || ptr[k + 1] != ptr[k]) out.add_generator(tgt + ptr[k], val + ptr[k], ptr[k + 1] - ptr[k]);
         add_source(i);
         out.close(pi[i]);
     }
@@ -646,7 +683,7 @@ std::string source_start(bool two, PyObject* text) {
 nb::object model_columns_of_lists(MechScratch& w, Py_ssize_t n, int64_t d, bool merge, const int64_t* start,
                                   const int64_t* ptr, const int64_t* tgt, const int64_t* val,
                                   const std::vector<nb::object>& pi_of, const std::vector<char>& two_of,
-                                  const std::vector<nb::object>& text_of) {
+                                  const std::vector<nb::object>& text_of, RowTables* tables) {
     std::vector<double> pi(static_cast<std::size_t>(n));
     std::vector<int64_t> name(static_cast<std::size_t>(n));
     std::vector<std::string> names;
@@ -663,7 +700,7 @@ nb::object model_columns_of_lists(MechScratch& w, Py_ssize_t n, int64_t d, bool 
         name[i] = at->second;
     }
     return model_columns(w, n, d, merge, start, ptr, tgt, val, pi.data(), w.ir.data(), w.q0.data(), w.q1.data(),
-                         name.data(), std::move(names));
+                         name.data(), std::move(names), tables);
 }
 
 // The str of every mechanism's source (see SourceTexts). A mechanism of one pick shares its str with
@@ -863,7 +900,22 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                           nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, ConstInt64Vector probe_start,
                           ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr,
-                          bool arrays) {
+                          bool arrays, std::optional<ConstInt64Vector> table, std::optional<ConstInt64Vector> support) {
+    if (table && support) {
+        const auto* of = support->data();
+        const std::vector<uint8_t> bits(of, of + support->shape(0));
+        if (!PyList_CheckExact(codes_obj.ptr()) || !arrays ||
+            table->shape(0) != static_cast<std::size_t>(PyList_GET_SIZE(codes_obj.ptr()))) return nb::none();
+        for (std::size_t i = 0; i < table->shape(0); ++i)
+            if (table->data()[i] >= static_cast<int64_t>(bits.size())) return nb::none();
+        RowTables rows{table->data(), &bits, {}, {}};
+        nb::object columns = mechanisms_core(cls, class_names, d, merge, codes_obj, channels_obj, ir_obj, q0_obj, q1_obj,
+                                             prob_obj, pi_obj, span(probe_start), span(ptr_arr), span(tgt_arr),
+                                             span(val_arr), true, &rows);
+        if (columns.is_none()) return columns;
+        return nb::make_tuple(columns, numpy_array<int64_t>(std::move(rows.of_mechanism)),
+                              numpy_array<int64_t>(std::move(rows.used)));
+    }
     if (arrays)     // no Python code runs before the arrays are made
         return mechanisms_core(cls, class_names, d, merge, codes_obj, channels_obj, ir_obj, q0_obj, q1_obj, prob_obj,
                                pi_obj, span(probe_start), span(ptr_arr), span(tgt_arr), span(val_arr), true);
@@ -900,6 +952,16 @@ nb::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyO
     w.keep.resize(n);
     w.ir.resize(n);
     w.code.resize(n);
+    // The table of each row, if there is any.
+    RowTables tables;
+    std::vector<uint8_t> support;
+    const bool tabled = !rows.table.empty();
+    if (tabled) {
+        if (rows.table.size() != n || rows.tables == nullptr) return nb::none();
+        for (int64_t t = 0; t < rows.tables->size(); ++t) support.push_back(static_cast<uint8_t>(rows.tables->support(t)));
+        tables.table = rows.table.data();
+        tables.support = &support;
+    }
     // The number of each code's name, and the names, in the order they are met.
     const Py_ssize_t n_codes = PyList_GET_SIZE(class_names);
     std::vector<int64_t> name_of(static_cast<std::size_t>(n_codes), -1);
@@ -915,21 +977,22 @@ nb::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyO
                 if (!PyUnicode_CheckExact(text) || ascii_chars(text, size) == nullptr || size > 64) return nb::none();
                 names.push_back(source_start(code > 8, text));
             } else {
-                // The channels d, f and p of N1, and a depolarizing N2.
-                if (code > 3) return nb::none();
-                names.push_back(code == 0 ? "N1[d]@" : code == 1 ? "N1[f]@" : code == 2 ? "N1[p]@" : "N2@");
+                // The channels d, f and p of N1, a depolarizing N2, and the tables of both.
+                if (code > 3 && !(tabled && code <= 5)) return nb::none();
+                names.push_back(code == 0 ? "N1[d]@" : code == 1 ? "N1[f]@" : code == 2 ? "N1[p]@" : code == 4 ? "N1@" : "N2@");
             }
             name = static_cast<int64_t>(names.size()) - 1;
         }
         w.code[i] = name;
         w.ir[i] = ir_index.p[gate];
-        int64_t rank = 0;
-        for (int64_t k = start[i]; k < start[i + 1]; ++k) rank += ptr[k + 1] > ptr[k];
-        w.rank[i] = rank;
-        w.keep[i] = rank > 0 && !(rows.prob[i] <= 0.0);
+        const bool seen = count_responses(start, ptr, static_cast<Py_ssize_t>(i), tabled ? &tables : nullptr, w.rank[i]);
+        w.keep[i] = seen && !(rows.prob[i] <= 0.0);
     }
-    return model_columns(w, count, d, merge, start, ptr, tgt, val, rows.pi.data(), w.ir.data(), rows.q0.data(),
-                         rows.q1.data(), w.code.data(), std::move(names));
+    nb::object columns = model_columns(w, count, d, merge, start, ptr, tgt, val, rows.pi.data(), w.ir.data(), rows.q0.data(),
+                                       rows.q1.data(), w.code.data(), std::move(names), tabled ? &tables : nullptr);
+    if (tables.used.empty()) return columns;
+    return columns + nb::make_tuple(nb::make_tuple(numpy_array<int64_t>(std::move(tables.of_mechanism)),
+                                                   rows.tables->arrays(tables.used)));
 }
 
 double merge_probabilities(double a, double b) { return merge_pair_exact(a, b); }
@@ -937,7 +1000,7 @@ double merge_probabilities(double a, double b) { return merge_pair_exact(a, b); 
 nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                            nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                            nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, I64Span probe_start,
-                           I64Span ptr_arr, I64Span tgt_arr, I64Span val_arr, bool arrays) {
+                           I64Span ptr_arr, I64Span tgt_arr, I64Span val_arr, bool arrays, RowTables* tables) {
     if (!PyType_Check(cls.ptr()) || d < 2 || d >= (int64_t{1} << 31)) return nb::none();
     auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
     if (type->tp_new == nullptr) return nb::none();
@@ -974,7 +1037,7 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     // runs, and the lists are not read again.
     std::vector<nb::object> pi_of(static_cast<std::size_t>(n)), text_of(static_cast<std::size_t>(n));
     std::vector<char> two_of(static_cast<std::size_t>(n));
-    if (!read_gates(lists, names, n_codes, n, start, ptr, w, pi_of)) return nb::none();
+    if (!read_gates(lists, names, n_codes, n, start, ptr, tables, w, pi_of)) return nb::none();
     if (!read_source_texts(lists, names, n, w.code, two_of, text_of)) return nb::none();
     char buffer[160];
     auto format_source = [&](Py_ssize_t i) {
@@ -985,7 +1048,7 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     int64_t max_target = -1;
     if (!max_target_of(tgt, ptr[n_probes], max_target)) return nb::none();
     if (max_target >= (int64_t{1} << 26)) return nb::none();
-    if (arrays) return model_columns_of_lists(w, n, d, merge, start, ptr, tgt, val, pi_of, two_of, text_of);
+    if (arrays) return model_columns_of_lists(w, n, d, merge, start, ptr, tgt, val, pi_of, two_of, text_of, tables);
     TargetInts targets(max_target);
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
@@ -1050,13 +1113,13 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
 
 namespace {
 // The keys noise_rows reads.
-enum Key { PARAMS, GATE_ID, QUDIT, TARGET, PAULI_PROBS, NOISE_CHANNEL, CHANNEL, PROB, PROB_DIST, N_KEYS };
+enum Key { PARAMS, GATE_ID, QUDIT, TARGET, PAULI_PROBS, NOISE_CHANNEL, CHANNEL, PROB, PROB_DIST, TAG, N_KEYS };
 
 PyObject* key(int k) {
     static PyObject* keys[N_KEYS] = {nullptr};
     if (keys[0] == nullptr) {
         const char* raw[N_KEYS] = {"params", "gate_id", "qudit_index", "target_index", "pauli_probs",
-                                   "noise_channel", "channel", "prob", "prob_dist"};
+                                   "noise_channel", "channel", "prob", "prob_dist", "tag"};
         for (int f = 0; f < N_KEYS; ++f) keys[f] = interned(raw[f]);
     }
     return keys[k];
@@ -1073,12 +1136,14 @@ PyObject* key(int k) {
 // pi) per subgroup, which gives the gate one row per subgroup with prob and pi both pi, as
 // _noise_rows reads a table of class keys (sdim.dem._class_rows).  It returns None for a table of
 // Pauli keys, and raises where _noise_rows raises; either way the result is None, so _noise_rows
-// takes its own path and raises the same error.  An N2 gate of class keys on one qudit twice also
+// takes its own path and raises the same error.  With ints->only, class_rows is also called for a
+// table that NoiseTables does not read and, with 0 qudits, for a prob_dist, and it returns a PauliTable
+// without class keys.  An N2 gate of class keys on one qudit twice also
 // gives None.  The last column holds each row's gate, or None when `ints` is given (which holds the
 // gates then).  With ints->only the result is an empty tuple, and ints holds the rows' numbers.
 template <class Gate>
 nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4,
-                   NoiseRowInts* ints = nullptr, PyObject* class_rows = nullptr) {
+                   NoiseRowInts* ints = nullptr, PyObject* class_rows = nullptr, int64_t d = 0) {
     static PyObject* channel_names[4] = {nullptr};
     if (channel_names[0] == nullptr) {
         const char* raw[4] = {"d", "f", "p", "d2"};
@@ -1105,6 +1170,8 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
     };
     std::vector<SplitRow> parsed_split;
     bool parsed_is_class = false;
+    int64_t parsed_table = -1;      // the number of its table, if the gate has one without class keys
+    double parsed_total = 0.0;
     const double limit = 1.0 + 1e-12;
     PyObject* parsed_params = nullptr;
     int64_t parsed_gate = 0;
@@ -1123,6 +1190,8 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         ints->prob.clear();
         ints->pi.clear();
         ints->classes = false;
+        ints->table.clear();
+        ints->tables.reset();
         if (ints->only) {
             ints->prob.reserve(static_cast<size_t>(n));
             ints->pi.reserve(static_cast<size_t>(n));
@@ -1173,17 +1242,56 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                 return nb::none();
             }
             parsed_is_class = false;
-            if (table != nullptr && table != Py_None) {
-                if (class_rows == nullptr || PyDict_GET_SIZE(params) != 1) return nb::none();
-                nb::object num_qudits = nb::steal(PyLong_FromLong(n1 ? 1 : 2));
-                if (!num_qudits.is_valid()) throw nb::python_error();
-                nb::object split =
-                    nb::steal(PyObject_CallFunctionObjArgs(class_rows, table, num_qudits.ptr(), nullptr));
-                if (!split.is_valid()) {
-                    if (!sdim_native::drop_expected_error()) throw nb::python_error();
-                    return nb::none();
+            parsed_table = -1;
+            bool listed = table != nullptr && table != Py_None;
+            nb::object split_ref;       // the split of a table of class keys
+            int64_t sites = n1 ? 1 : 2;
+            if (!listed && numbers && !n1) {
+                table = PyDict_GetItemWithError(params, key(PROB_DIST));
+                listed = table != nullptr && table != Py_None;
+                sites = 0;
+            } else if (listed && PyDict_GET_SIZE(params) != 1 &&
+                       (PyDict_GET_SIZE(params) != 2 || PyDict_GetItemWithError(params, key(TAG)) == nullptr)) {
+                return nb::none();
+            }
+            if (listed) {
+                if (class_rows == nullptr) return nb::none();
+                const nb::object held = nb::borrow(table);
+                if (numbers) {
+                    if (ints->tables == nullptr) ints->tables = std::make_shared<NoiseTables>(d);
+                    NoiseTables& tables = *ints->tables;
+                    parsed_table = tables.known(table, sites);
+                    if (parsed_table < 0 && sites != 0) {
+                        parsed_table = tables.read(table, 2 * sites);
+                        if (parsed_table >= 0 && tables.rows(parsed_table) > 64) tables.keep(table, sites, parsed_table);
+                    }
+                    if (parsed_table < 0 && ints->careful && !plain_table(table)) return nb::none();
                 }
-                if (!PyTuple_CheckExact(split.ptr())) return nb::none();
+                if (parsed_table < 0) {
+                    nb::object num_qudits = nb::steal(PyLong_FromLongLong(sites));
+                    if (!num_qudits.is_valid()) throw nb::python_error();
+                    nb::object split = nb::steal(PyObject_CallFunctionObjArgs(class_rows, table, num_qudits.ptr(), nullptr));
+                    if (!split.is_valid()) {
+                        if (!sdim_native::drop_expected_error()) throw nb::python_error();
+                        return nb::none();
+                    }
+                    if (!PyTuple_CheckExact(split.ptr())) {
+                        if (!numbers || split.is_none()) return nb::none();
+                        parsed_table = ints->tables->adopt(split.ptr(), n1 ? 2 : 4);
+                        if (parsed_table < 0) return nb::none();
+                        ints->tables->keep(table, sites, parsed_table);
+                    }
+                    split_ref = std::move(split);
+                }
+                if (parsed_table >= 0) {
+                    parsed_total = ints->tables->total(parsed_table);
+                    params_ref = nb::borrow(params);
+                    parsed_params = params;
+                    parsed_gate = g;
+                }
+            }
+            if (listed && parsed_table < 0) {
+                const nb::object split = std::move(split_ref);
                 parsed_split.clear();
                 const Py_ssize_t k = PyTuple_GET_SIZE(split.ptr());
                 for (Py_ssize_t r = 0; r < k; ++r) {
@@ -1205,6 +1313,19 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                 parsed_params = params;
                 parsed_gate = g;
             }
+        }
+        if (parsed_table >= 0) {
+            if (!n1 && q1 < 0 && q1 >= -n_qudits) q1 += n_qudits;
+            if (q0 < 0 && q0 >= -n_qudits) q0 += n_qudits;
+            ints->table.resize(ints->codes.size(), -1);
+            ints->table.push_back(parsed_table);
+            ints->codes.push_back(n1 ? 4 : 5);
+            ints->q0.push_back(q0);
+            ints->q1.push_back(q1);
+            ints->gate.push_back(static_cast<int64_t>(i));
+            ints->prob.push_back(parsed_total);
+            ints->pi.push_back(parsed_total < 1.0 ? parsed_total : 1.0);
+            continue;
         }
         if (parsed_is_class) {
             if (!n1 && q1 < 0 && q1 >= -n_qudits) q1 += n_qudits;
@@ -1322,7 +1443,10 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         }
         ++n_rows;
     }
-    if (numbers) return nb::steal(PyTuple_New(0));
+    if (numbers) {
+        if (!ints->table.empty()) ints->table.resize(ints->codes.size(), -1);
+        return nb::steal(PyTuple_New(0));
+    }
     nb::object lists[10];
     for (int c = 0; c < 10; ++c) {
         if (c == 9 && ints != nullptr) {
@@ -1380,7 +1504,7 @@ nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, dou
 
 nb::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* params_list,
                            I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
-                           double den4, NoiseRowInts* ints, PyObject* class_rows) {
+                           double den4, NoiseRowInts* ints, PyObject* class_rows, int64_t d) {
     const auto n = static_cast<Py_ssize_t>(gid.n);
     if (!PyList_CheckExact(params_list) || q0s.n != gid.n || q1s.n != gid.n || block_of.n != gid.n ||
         ir_indices.n != gid.n)
@@ -1403,7 +1527,7 @@ nb::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_
         if (ir_index == nullptr) throw nb::python_error();
         return true;
     };
-    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4, ints, class_rows);
+    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4, ints, class_rows, d);
 }
 
 nb::object noise_rows_arrays(ConstInt64Vector gid, ConstInt64Vector q0s, ConstInt64Vector q1s,
@@ -1431,11 +1555,15 @@ void bind_dem_build(nb::module_& m) {
     m.def("dem_mechanisms", &dem_mechanisms, "cls"_a, "class_names"_a, "d"_a, "merge"_a,
           "codes"_a, "channels"_a, "ir_index"_a, "q0"_a, "q1"_a, "prob"_a, "pi"_a,
           "probe_start"_a.noconvert(), "ptr"_a.noconvert(), "tgt"_a.noconvert(), "val"_a.noconvert(), "arrays"_a = false,
+          "table"_a = nb::none(), "support"_a = nb::none(),
           "The mechanisms of sdim.dem._Compiled.mechanisms for gates without a table, made as instances of "
           "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging as "
           "sdim.dem._merge_pair does (merge_pair below). Response arrays are read before the first constructor "
           "runs. None, with nothing made, for anything else. With `arrays`, the columns of a "
-          "sdim._model_store.ModelStore instead of the list.");
+          "sdim._model_store.ModelStore instead of the list. With `table` and `support` too, a gate can have a table: "
+          "the number in table[i], with bit j of support[table[i]] set if a row of it is not 0 at coordinate j, and "
+          "-1 for none. The result is then (the columns, the table of each mechanism or -1, the tables that these "
+          "numbers stand for).");
     m.def("merge_pair", &merge_pair_exact, "a"_a, "b"_a,
           "sdim.dem._merge_pair: a + b - a * b of two floats in [0, 1] rounded once (ties to even), in integer "
           "arithmetic, with the same ValueError outside [0, 1].");

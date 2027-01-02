@@ -176,8 +176,13 @@ struct Mechanisms {
     // What the arrays above point into, where that is not a ModelStore's columns.
     std::vector<int64_t> gen_ptr_held, ent_ptr_held, tgt_held, val_held;
     std::vector<double> prob_held;
+    mutable sdim_native::Signals signals;    // for the work on these mechanisms, without the GIL
 
     Mechanisms() = default;
+    // Says that the work is at the i-th mechanism, detector or edge.
+    void step(int64_t i) const {
+        if ((i & 255) == 0) signals.work(std::size_t{1} << 15);
+    }
     Mechanisms(const Mechanisms&) = delete;
     Mechanisms& operator=(const Mechanisms&) = delete;
 };
@@ -479,6 +484,7 @@ Status expand_and_merge(const Mechanisms& mm, const Field& field, Lines& lines, 
             return end;
         };
         for (int64_t i = 0; i < n_mech; ++i) {
+            mm.step(i);
             const int64_t g = mm.gen_ptr[i];
             const double pl = mm.line_prob[i];
             auto start = targets.begin();
@@ -497,6 +503,7 @@ Status expand_and_merge(const Mechanisms& mm, const Field& field, Lines& lines, 
     std::vector<int64_t> coeff(static_cast<std::size_t>(max_k)), vals(static_cast<std::size_t>(max_e));
     std::vector<int64_t> ltgt(static_cast<std::size_t>(max_e)), lval(static_cast<std::size_t>(max_e));
     for (int64_t i = 0; i < n_mech; ++i) {
+        mm.step(i);
         const int64_t g0 = mm.gen_ptr[i];
         const int64_t k = mm.gen_ptr[i + 1] - g0;
         if (k == 0) continue;
@@ -517,6 +524,7 @@ Status expand_and_merge(const Mechanisms& mm, const Field& field, Lines& lines, 
         for (int64_t lead = 0; lead < k; ++lead) {
             int64_t n_tail = 1;
             for (int64_t r = 0; r < k - lead - 1; ++r) n_tail *= d;
+            if (n_tail > 1024) mm.signals.work(static_cast<std::size_t>(n_tail) * static_cast<std::size_t>(8 * m + 8));
             for (int64_t tail = 0; tail < n_tail; ++tail) {
                 std::fill(coeff.begin(), coeff.begin() + k, 0);
                 coeff[lead] = 1;
@@ -611,6 +619,7 @@ Status generator_lines(const Mechanisms& mm, const Field& field, int64_t nd, int
     lines.tgt.reserve(mm.tgt.size());
     lines.val.reserve(mm.tgt.size());
     for (int64_t i = 0; i < n_mech; ++i) {
+        mm.step(i);
         const int64_t g0 = mm.gen_ptr[i];
         const int64_t k = mm.gen_ptr[i + 1] - g0;
         if (k == 0) continue;
@@ -884,7 +893,7 @@ bool subtract_edge_key(const Lines& L, int64_t line, int64_t d, int64_t nd, cons
     return true;
 }
 
-Status split_hyperedges(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, EdgeKeys& keys,
+Status split_hyperedges(const Mechanisms& mm, const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, EdgeKeys& keys,
                         int64_t& dropped_count) {
     const int64_t* lptr = L.ptr.data();
     const int64_t* ltgt = L.tgt.data();
@@ -931,6 +940,7 @@ Status split_hyperedges(const Lines& L, int64_t d, int64_t nd, int64_t no, int h
             int64_t depth = 0;
             bool found = false;
             while (depth >= 0) {
+                mm.signals.work(256);
                 int64_t* row = vecs.data() + depth * width;
                 if (pos[depth] < 0) {
                     int64_t first = 0;
@@ -1041,11 +1051,11 @@ void append_pair_edges(const Lines& L, const EdgeKeys& keys, int64_t d, int64_t 
     }
 }
 
-Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, double min_q, Edges& out,
+Status edges_of_lines(const Mechanisms& mm, const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, double min_q, Edges& out,
                       bool distinct = true) {
     EdgeKeys keys;
     if (collect_edge_keys(L, d, nd, distinct, keys) != kOk) return kRefuse;
-    if (split_hyperedges(L, d, nd, no, hyper_mode, keys, out.dropped) != kOk) return kRefuse;
+    if (split_hyperedges(mm, L, d, nd, no, hyper_mode, keys, out.dropped) != kOk) return kRefuse;
     append_pair_edges(L, keys, d, nd, no, min_q, out);
     return kOk;
 }
@@ -1060,6 +1070,18 @@ nb::object to_array(std::vector<T>&& data, std::initializer_list<std::size_t> sh
 nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, const int64_t* pcv, const double* pw,
                       const int64_t* po, int64_t m, int64_t nd, int64_t no, bool binary, double max_weight);
 
+// Runs work() without the GIL. No Python object is made or released in it: None is returned once the GIL is back. It raises
+// what a signal handler raised.
+template <typename Work>
+void without_gil(Work&& work) {
+    try {
+        nb::gil_scoped_release release;
+        work();
+    } catch (const sdim_native::Raised&) {
+        throw nb::python_error();
+    }
+}
+
 nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight) {
     if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
@@ -1070,14 +1092,12 @@ nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     Lines lines;
     Edges edges;
     bool ok = false;
-    {
-        // No Python object is made or released here: None is returned once the GIL is back.
-        nb::gil_scoped_release release;
+    without_gil([&] {
         ok = expand_and_merge(mm, Field(d), lines) == kOk;
         for (std::size_t e = 0; ok && e < lines.tgt.size(); ++e)
             ok = lines.tgt[e] >= 0 && lines.tgt[e] < nd + no;
-        ok = ok && edges_of_lines(lines, d, nd, no, hyper_mode, min_q, edges) == kOk;
-    }
+        ok = ok && edges_of_lines(mm, lines, d, nd, no, hyper_mode, min_q, edges) == kOk;
+    });
     if (!ok) return nb::none();
     const std::size_t m = edges.u.size();
     // With a max_weight, also `graph_columns` of these edges (None where it refuses them).
@@ -1091,6 +1111,38 @@ nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
                           to_array(std::move(edges.weight), {m}), edges.dropped);
     if (max_weight < 0) return result;
     return nb::make_tuple(result, columns);
+}
+
+// See line_arrays below.
+nb::object line_arrays(nb::handle columns, int64_t d, int64_t nd, int64_t n_targets, bool generators) {
+    if (d < 2 || d > 2147483647 || !is_prime(d) || !PyTuple_CheckExact(columns.ptr())) return nb::none();
+    Mechanisms mm;
+    // This form asks for no line probability.
+    if (!read_mechanisms(columns.ptr(), d, 1, nullptr, mm, kGeneratorsForm)) return nb::none();
+    Lines lines;
+    std::vector<int64_t> origin;
+    bool ok = false, split = false;
+    without_gil([&] {
+        // Lines that are not merged carry the number of their mechanism in the place of its probability.
+        const std::size_t n = mm.prob.size();
+        mm.line_prob.resize(n);
+        for (std::size_t i = 0; i < n; ++i) mm.line_prob[i] = static_cast<double>(i);
+        mm.prob = Span<double>(mm.line_prob);
+        const Field field(d);
+        ok = (generators ? generator_lines(mm, field, nd, n_targets, lines) : expand_and_merge(mm, field, lines, false)) == kOk;
+        if (ok) {
+            origin.resize(lines.prob.size());
+            for (std::size_t l = 0; l < origin.size(); ++l) {
+                origin[l] = static_cast<int64_t>(lines.prob[l]);
+                split = split || (l > 0 && origin[l] == origin[l - 1]);
+            }
+            for (auto* v : {&lines.ptr, &lines.tgt, &lines.val})
+                if (v->capacity() > v->size() + v->size() / 4) v->shrink_to_fit();
+        }
+    });
+    if (!ok) return nb::none();
+    return nb::make_tuple(sdim_native::numpy_array(std::move(origin)), sdim_native::numpy_array(std::move(lines.ptr)),
+                          sdim_native::numpy_array(std::move(lines.tgt)), sdim_native::numpy_array(std::move(lines.val)), split);
 }
 
 // The edges of shepherd's union-find decoder: the loop over the lines in
@@ -1601,6 +1653,7 @@ Status flat_union_find(const Mechanisms& mm, const Field& field, int64_t nd, int
     const std::vector<Tail>& tails = patterns.tails.all;
     int64_t entries = 0;
     for (int64_t i = 0; i < n_mech; ++i) {
+        mm.step(i);
         const auto* found = patterns.lines(i);
         if (found == nullptr) return kRefuse;
         const double p = mm.prob[i];
@@ -1660,6 +1713,7 @@ Status flat_union_find(const Mechanisms& mm, const Field& field, int64_t nd, int
     UnionFindArrays to(ints, prob, m, entries, nd, no);
     std::size_t h = 0;
     for (std::size_t k = 0; k <= keys.size(); ++k) {
+        mm.step(static_cast<int64_t>(k));
         for (; h < wide.size() && wide[h].before == k; ++h) {
             for (int64_t x = wide_keys.ptr[h]; x < wide_keys.ptr[h + 1]; ++x) to.entry(wide_keys.tgt[x], wide_keys.val[x]);
             for (uint32_t x = wide[h].begin + wide[h].n_det; x < wide[h].end; ++x)
@@ -1697,9 +1751,7 @@ nb::object union_find_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_
     std::vector<int64_t> ints;
     std::vector<double> prob;
     bool ok = false;
-    {
-        // No Python object is made or released here: None is returned once the GIL is back.
-        nb::gil_scoped_release release;
+    without_gil([&] {
         const Field field(d);
         const bool many = static_cast<int64_t>(mm.gen_ptr.size()) > fewest;
         ok = generators && many && flat_union_find(mm, field, nd, no, edges, ints, prob) == kOk;
@@ -1707,7 +1759,7 @@ nb::object union_find_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_
             edges = {};
             ok = listed_union_find(mm, field, nd, no, generators, edges, ints, prob) == kOk;
         }
-    }
+    });
     if (!ok) return nb::none();
     const std::size_t m = prob.size();
     return nb::make_tuple(sdim_native::numpy_array(std::move(ints)), sdim_native::numpy_array(std::move(prob)), m,
@@ -1729,6 +1781,7 @@ Status flat_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t 
     LineTable wide_found;                                    // on "lines", where equal ones merge
     bool good = true;
     for (int64_t i = 0; i < n_mech; ++i) {
+        mm.step(i);
         const auto* found = patterns.lines(i);
         if (found == nullptr) return kRefuse;
         const double p = generators ? mm.prob[i] : mm.line_prob[i];
@@ -1795,7 +1848,7 @@ Status flat_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t 
             all.append(wide.tgt.data() + wide.ptr[h], wide.val.data() + wide.ptr[h], wide.ptr[h + 1] - wide.ptr[h],
                        wide.prob[h]);
         }
-        if (split_hyperedges(all, d, nd, no, hyper_mode, split, out.dropped) != kOk) return kRefuse;
+        if (split_hyperedges(mm, all, d, nd, no, hyper_mode, split, out.dropped) != kOk) return kRefuse;
         for (std::size_t k = 0; k < keys.size(); ++k) keys[k].p = split.merged[k];
     }
 
@@ -1812,6 +1865,7 @@ Status flat_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t 
     };
     int64_t m = 0;
     for (int64_t u = 0; u < nd; ++u) {
+        mm.step(u);
         sorted_keys(u);
         for (std::size_t i = 0; i < order.size(); ++i) m += i == 0 || keys[order[i]].v != keys[order[i - 1]].v;
     }
@@ -1832,6 +1886,7 @@ Status flat_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t 
     std::array<Seen, 256> seen;
     int64_t at = 0;
     for (int64_t u = 0; u < nd; ++u) {
+        mm.step(u);
         sorted_keys(u);
         for (std::size_t i = 0; i < order.size();) {
             const uint32_t v = keys[order[i]].v;
@@ -1880,7 +1935,7 @@ Status listed_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_
         for (const int64_t t : lines.tgt)
             if (t < 0 || t >= nd + no) return kRefuse;
     }
-    return edges_of_lines(lines, field.d, nd, no, hyper_mode, min_q, edges, !generators);
+    return edges_of_lines(mm, lines, field.d, nd, no, hyper_mode, min_q, edges, !generators);
 }
 
 // The same edges as `flat_edges` gives them.
@@ -1933,8 +1988,7 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     bool ok = false, cols = false, in_lists = false;
     std::vector<int64_t> ints;
     std::vector<uint8_t> bytes;
-    {
-        nb::gil_scoped_release release;
+    without_gil([&] {
         const Field field(d);
         const bool many = static_cast<int64_t>(mm.gen_ptr.size()) > fewest;
         ok = many && flat_edges(mm, field, nd, no, hyper_mode, min_q, max_weight, generators, flat) == kOk;
@@ -1968,7 +2022,7 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
                 bytes.insert(bytes.end(), c.has_edge.begin(), c.has_edge.end());
             }
         }
-    }
+    });
     if (!ok) return nb::none();
     nb::object packed, info = nb::none();
     if (flat.m <= most_columns) {
@@ -2023,6 +2077,10 @@ void bind_dem_edges(nb::module_& m) {
           "line_probability"_a, "generators"_a, "fewest"_a = 0,
           "The edges of shepherd's union-find decoder for a model's mechanisms, packed into one array (see "
           "dem_edges.cpp), or None.");
+    m.def("line_arrays", &line_arrays, "columns"_a, "d"_a, "nd"_a, "n_targets"_a, "generators"_a,
+          "(the mechanism of each line, lptr, ltgt, lval, whether a mechanism has two lines): what sdim.dem._expanded_lines, or "
+          "with `generators` _generator_line_arrays, computes for the columns of a ModelStore, in the same order. None where "
+          "those have to do it.");
     m.def("graph_columns", &graph_columns, "u"_a.noconvert(), "cu"_a.noconvert(), "v"_a.noconvert(),
           "cv"_a.noconvert(), "w"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a, "binary"_a, "max_weight"_a,
           "The batch flag, check-matrix columns and matchable detectors of shepherd's matching decoder, or None.");

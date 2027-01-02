@@ -1437,6 +1437,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The first shots of a circuit with T gates come from the compiled circuit at every q. At q > 2 the first shot of a compiled sampler takes 0.17 ms instead of 0.5 to 0.6.
 - shepherd: `pymatching` at q > 2 decodes shots whose errors are all equally likely without a whole matching when their events pair up in only one way. 1,000 shots of a repetition code of distance 9 with 100 rounds take 2.5 ms instead of 8.6 at q = 3 and 3.3 instead of 9.1 at q = 2147483647.
 - The C++ extension builds in less time with several jobs, since the code for frames has a file for each number type.
+- Error models of circuits with `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, `E` with `ELSE_CORRELATED_ERROR`, explicit Paulis in `pauli_probs` or a `prob_dist` are made in the native extension at every q, and so are their lines and the set-up of the `pymatching` and `union_find` decoders. For a rotated surface code of distance 7 with `PAULI_CHANNEL_1` the error model takes about 0.8 instead of 50 ms and the matching decoder about 1.7 instead of 48 ms. The first set-up in a process needs no numba. Models, lines, edges and predictions are the same.
 
 ### Fixed
 

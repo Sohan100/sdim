@@ -7,7 +7,10 @@
 #include <nanobind/ndarray.h>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+#include "dem_tables.hpp"
 
 namespace sdim_native {
 
@@ -56,10 +59,12 @@ double numpy_sum(const std::vector<double>& x);
 // log(1 - p) of each bin from sdim.dem._cached_log_keep's dict and function.
 std::vector<double> bins_keep(const double* pmax, size_t n_bins, nanobind::handle cache, nanobind::handle log_keep);
 
+// With `rows`, the gates of a table (codes 4 and 5) are taken too, for `arrays` only, and the result has the columns alone.
 nanobind::object mechanisms_core(nanobind::handle cls, nanobind::handle class_names, int64_t d, bool merge,
                                  nanobind::handle codes, nanobind::handle channels, nanobind::handle ir,
                                  nanobind::handle q0, nanobind::handle q1, nanobind::handle prob, nanobind::handle pi,
-                                 I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val, bool arrays);
+                                 I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val, bool arrays,
+                                 RowTables* rows = nullptr);
 
 // store_ir's results (see first_call.cpp): IR rows (4 per row), noise columns, detector positions.
 struct StoreIr {
@@ -126,15 +131,21 @@ struct NoiseRowInts {
     bool only = false;
     std::vector<double> prob, pi;
     bool classes = false;   // whether a gate had class keys, set with `only`
+    // With `only`, a gate can also have a table without class keys. Its prob and pi are the table's total. `table` is empty
+    // without such a gate, else it has the number of each row's table in `tables`, or -1.
+    std::vector<int64_t> table;
+    std::shared_ptr<NoiseTables> tables;
+    bool careful = false;   // no gate is read whose params could run Python code
 };
 // The columns of a sdim._model_store.ModelStore (as mechanisms_core gives them with `arrays`) from rows
 // read with `only`, whose gate k has the IR index ir_index[k]. None where mechanisms_core gives None.
 nanobind::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyObject* class_names, int64_t d,
                                        bool merge, I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val);
-// class_rows: None, or sdim.dem._class_rows(d) to read gates of class keys as well (see rows_of).
+// class_rows: None, or sdim.dem._class_rows(d) to read gates of class keys as well, and with `only` all tables (see rows_of).
 nanobind::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* block_params,
                                  I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
-                                 double den4, NoiseRowInts* ints, PyObject* class_rows = nullptr);
+                                 double den4, NoiseRowInts* ints, PyObject* class_rows = nullptr,
+                                 int64_t d = 0);
 
 nanobind::object store_ir(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, nanobind::list params, DemInt64 qudits,
                           DemInt64 targets, int64_t num_qudits, nanobind::handle dimension,

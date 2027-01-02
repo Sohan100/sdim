@@ -18,7 +18,7 @@ a + b - a * b once with no libm, and where it cannot be certain it hands the mer
 It returns None wherever the Python walk must run instead, which then gives its usual result or
 error:
 
-- a model with a table mechanism, a probability that is not a Python float, or entries that
+- a model with a table mechanism (`table_matching_edges` takes it), a probability that is not a Python float, or entries that
   sdim's array paths do not take (see `_generator_line_arrays` and `_line_arrays`).
 - a line that touches three detectors or more and has no split into edges, when `hyperedges` is
   "raise".
@@ -41,7 +41,7 @@ from sdim.dem import _merge_certified, _mod_inverse
 
 from shepherd.decoders._jit import _kernel, njit
 
-from shepherd.decoders.edges import _has_tables, model_store, native_input
+from shepherd.decoders.edges import _has_tables, model_store, native_input, resolve_edges, table_lines_input
 from sdim._signals import whole_tuple
 
 _OK = 0
@@ -415,6 +415,22 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
     with an edge), and the decoder makes the rest when it needs PyMatching. There `edges`
     may also resolve to "generators": the edges of `matching_edge_arrays(dem, "generators", ...)`.
     """
+    return _from_native(dem, None, edges, hyperedges, min_q, auto_max_lines, max_weight)
+
+
+def table_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_max_lines: int, max_weight: float):
+    """
+    What `native_matching_edges` with a `max_weight` returns, for a model with a table mechanism: the edges of
+    `edges.edge_model(dem, resolved)`. None where the walk over those lines in Python has to run. Raises the error of
+    `edge_model` for a table that is wrong.
+    """
+    resolved = resolve_edges(edges, dem, auto_max_lines)
+    lines = table_lines_input(dem, resolved)
+    return None if lines is None else _from_native(dem, lines, resolved, hyperedges, min_q, auto_max_lines, max_weight)
+
+
+def _from_native(dem, lines, edges, hyperedges, min_q, auto_max_lines, max_weight):
+    """`native_matching_edges`, with the columns `lines` in the place of the model's mechanisms if they are not None."""
     global _SDIM
     if _SDIM is None:
         from sdim._backend import _native
@@ -439,17 +455,18 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
         return None
     if not (2 <= d < 2 ** 31 and 0 <= nd < 2 ** 62 and 0 <= no < 2 ** 62):
         return None
+    given = native_input(dem) if lines is None else lines
     if max_weight is None:
-        return native.matching_edges(native_input(dem), d, nd, no, max_lines, _line_probability,
+        return native.matching_edges(given, d, nd, no, max_lines, _line_probability,
                                      _HYPER_MODE[hyperedges], min_q)
     packed = getattr(native, "matching_graph", None)
     if packed is None:
         if edges == "generators":
             return None
-        found = native.matching_edges(native_input(dem), d, nd, no, max_lines, _line_probability,
+        found = native.matching_edges(given, d, nd, no, max_lines, _line_probability,
                                       _HYPER_MODE[hyperedges], min_q, max_weight)
         return None if found is None else (*found, "lines")
-    found = packed(native_input(dem), d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
+    found = packed(given, d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
                    max_weight, _FORM[edges], _MOST_COLUMNS, _FEWEST_ONE_PASS)
     if found is None:
         return None

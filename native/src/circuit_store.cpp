@@ -1103,14 +1103,9 @@ static nb::object texts_and_params(nb::handle store) {
     return params;
 }
 
-// Whether a value can be a table of class keys, such as {("*", 0): p}, going by its first key.
-static bool like_class_table(PyObject* value) {
-    Py_ssize_t pos = 0;
-    PyObject *key, *prob;
-    if (!PyDict_CheckExact(value) || !PyDict_Next(value, &pos, &key, &prob) || !PyTuple_CheckExact(key)) return false;
-    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(key); ++i)
-        if (PyUnicode_CheckExact(PyTuple_GET_ITEM(key, i))) return true;
-    return false;
+// Whether a value can be the table of a noise gate, which the reader of the columns looks at.
+static bool like_table(PyObject* value) {
+    return PyDict_CheckExact(value) || std::strcmp(Py_TYPE(value)->tp_name, "numpy.ndarray") == 0;
 }
 
 bool plain_rows(nb::handle store, const bool* forbidden, std::size_t n_gates) {
@@ -1127,10 +1122,10 @@ bool plain_rows(nb::handle store, const bool* forbidden, std::size_t n_gates) {
             Py_ssize_t pos = 0;
             PyObject *key, *value;
             while (PyDict_Next(held, &pos, &key, &value))
-                if (!plain_value(value) && !like_class_table(value)) return false;
+                if (!plain_value(value) && !like_table(value)) return false;
         } else if (PyTuple_CheckExact(held)) {
             for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(held); ++i)
-                if (!plain_value(PyTuple_GET_ITEM(held, i)) && !like_class_table(PyTuple_GET_ITEM(held, i))) return false;
+                if (!plain_value(PyTuple_GET_ITEM(held, i)) && !like_table(PyTuple_GET_ITEM(held, i))) return false;
         } else if (!plain_value(held)) {
             return false;
         }

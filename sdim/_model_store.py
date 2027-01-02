@@ -99,7 +99,7 @@ class ModelStore:
 
     Mechanism i has probability[i] and the generators first[i] .. first[i + 1] - 1. Generator g has
     the entries offset[g] .. offset[g + 1] - 1 of target and coefficient, in the order of its dict.
-    No mechanism has a table.
+    No mechanism has a table, except in a TableStore.
 
     The first six have no value in a store of `folded` until one of them is read.
     """
@@ -143,7 +143,7 @@ class ModelStore:
 
     @classmethod
     def built(cls, probability, first, offset, target, coefficient, source_first, source_rows, names) -> ModelStore:
-        """The store of what sdim._native's dem_mechanisms and dem_from_blocks return."""
+        """The store of what sdim._native's dem_mechanisms and, without tables, dem_from_blocks return."""
         return cls(probability, first, offset, target, coefficient, ModelSources(source_first, source_rows, names))
 
     @classmethod
@@ -182,6 +182,14 @@ class ModelStore:
         from . import _native
         _native.replace_held(fields, "mechanisms", self, made)
         return made
+
+    def num_tabled(self) -> int:
+        """How many mechanisms have a table."""
+        return 0
+
+    def with_targets(self, target: np.ndarray) -> ModelStore:
+        """This model with other targets."""
+        return ModelStore(self.probability, self.first, self.offset, target, self.coefficient, self.sources)
 
     def text(self, num_detectors: int) -> str | None:
         """The ERROR lines of `str` of the model, each ending in a line break."""
@@ -224,6 +232,117 @@ class ModelStore:
                 found = -1, 0, 0
             self._ranges = found
         return found
+
+
+class PauliTables:
+    """
+    The tables of a TableStore. Table t has the rows first[t] .. first[t + 1] - 1, each with its probability and width[t]
+    coefficients (2 for one qudit, 4 for two), which follow one another in `coefficient`.
+
+    The `sdim.dem.PauliTable` objects are made when somebody asks for the list of mechanisms.
+    """
+
+    __slots__ = ("width", "first", "coefficient", "probability", "made")
+
+    def __init__(self, width, first, coefficient, probability, made: list | None = None):
+        _read_only(width, first, coefficient, probability)
+        self.width = width
+        self.first = first
+        self.coefficient = coefficient
+        self.probability = probability
+        self.made = {} if made is None else {"list": made}
+
+    @classmethod
+    def of(cls, tables: list) -> PauliTables:
+        """The arrays of a list of PauliTable objects, which it keeps. None of them holds `*`."""
+        first = np.zeros(len(tables) + 1, dtype=np.int64)
+        np.cumsum([len(table.probabilities) for table in tables], out=first[1:])
+        none = np.zeros(0, dtype=np.int64)
+        return cls(np.array([table.num_coords for table in tables], dtype=np.int64), first,
+                   np.concatenate([none, *(table.coefficients.reshape(-1) for table in tables)]),
+                   np.concatenate([none.astype(np.float64), *(table.probabilities for table in tables)]), tables)
+
+    def objects(self) -> list:
+        """The PauliTable objects, the same ones for every caller (see `ModelStore.materialize`)."""
+        made = self.made.get("list")
+        if made is None:
+            from .dem import PauliTable
+            width, first = self.width.tolist(), self.first.tolist()
+            made, at = [], 0
+            for t, each in enumerate(width):
+                rows = first[t + 1] - first[t]
+                made.append(PauliTable(each, self.coefficient[at:at + rows * each].reshape(rows, each),
+                                       self.probability[first[t]:first[t + 1]]))
+                at += rows * each
+            made = self.made.setdefault("list", made)
+        return made
+
+
+class TableStore(ModelStore):
+    """
+    The mechanisms of a model in which some have a table. Mechanism i has the table table[i] of `tables`, or none for -1. One
+    with a table has a generator for each coordinate of it, the empty ones included, and the table's total as probability.
+
+    The tables have passed `PauliTable.check` at the dimension q. It is a class of its own so that code which asks for a
+    ModelStore, and so for a model without tables, reads the list of mechanisms instead.
+    """
+
+    __slots__ = ("table", "tables", "q")
+
+    def __init__(self, probability, first, offset, target, coefficient, sources: ModelSources, table, tables: PauliTables,
+                 q: int):
+        super().__init__(probability, first, offset, target, coefficient, sources)
+        _read_only(table)
+        self.table = table
+        self.tables = tables
+        self.q = q
+
+    def _list(self, cls: type) -> list:
+        made = super()._list(cls)
+        tables = self.tables.objects()
+        at = np.flatnonzero(self.table >= 0)
+        for i, t in zip(at.tolist(), self.table[at].tolist()):
+            made[i].table = tables[t]
+        return made
+
+    def line_columns(self, d: int, limit: int = -1) -> tuple | None:
+        """
+        (columns, mechanism) of the model at the prime dimension q (`d`) with the first-order lines of `sdim.dem._table_lines` in
+        place of each mechanism that has a table: the arrays of a ModelStore, and the mechanism of this store that each of its
+        mechanisms comes from. None where sdim._native does not make them, which is also so if the tables are not known to
+        fit this dimension and if a table gives more than `limit` lines (-1 for no limit).
+        """
+        native = _backend._native()
+        if native is None or d != self.q:
+            return None
+        tables = self.tables
+        return native.table_lines(self.columns(), self.table, tables.width, tables.first, tables.coefficient,
+                                  tables.probability, d, limit)
+
+    def num_tabled(self) -> int:
+        return int(np.count_nonzero(self.table >= 0))
+
+    def with_targets(self, target: np.ndarray) -> TableStore:
+        return TableStore(self.probability, self.first, self.offset, target, self.coefficient, self.sources, self.table,
+                          self.tables, self.q)
+
+    def merged(self, d: int) -> TableStore | None:
+        native = _backend._native()
+        out = None if native is None else native.model_merge_lines(d, *self.columns())
+        if out is None:
+            return None
+        # A mechanism with a table has two generators or more, so it is none of those that are merged.
+        *columns, pick_first, pick = out
+        return TableStore(*columns, self.sources.picked(pick_first, pick), self.table[pick[pick_first[:-1]]], self.tables,
+                          self.q)
+
+
+def built_store(columns: tuple, q: int) -> ModelStore:
+    """The store of what sdim._native's dem_from_blocks returns, a TableStore if a mechanism has a table."""
+    if len(columns) == 8:
+        return ModelStore.built(*columns)
+    *arrays, source_first, source_rows, names, (table, tables) = columns
+    return TableStore(*arrays, ModelSources(source_first, source_rows, names), table, PauliTables(*tables), q)
 
 
 _FOLDED_FIELDS = frozenset(("probability", "first", "offset", "target", "coefficient", "sources"))

@@ -79,8 +79,8 @@ void fill_gate_table(PyObject* gate_data, PyObject* gate_type, PyObject* templat
 nanobind::object flat_columns(nanobind::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
                               std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
                               bool texts = false, bool sums = true);
-// Whether no gate of a store is forbidden and no parameter is another object or a table, found without a copy. A table that
-// can have class keys passes, and the reader of the columns looks at all of it.
+// Whether no gate of a store is forbidden and no parameter is an object that no gate takes, found without a copy. A table
+// passes, and the reader of the columns looks at all of it.
 bool plain_rows(nanobind::handle store, const bool* forbidden, std::size_t n_gates);
 void bind_circuit_store(nanobind::module_& m);  // circuit_store.cpp
 void bind_circuit_loops(nanobind::module_& m);  // circuit_loops.cpp
@@ -90,6 +90,7 @@ void bind_loop_prep(nanobind::module_& m);  // loop_prep.cpp
 // The params of a row as the compile passes read them (see store_params_list): circuit_store.cpp.
 nanobind::object row_params_to_read(nanobind::handle store, std::int64_t row);
 void bind_dem_fused(nanobind::module_& m);  // dem_fused.cpp
+void bind_dem_tables(nanobind::module_& m);  // dem_tables.cpp
 void bind_dem_sampler(nanobind::module_& m);  // dem_sampler.cpp
 void bind_frame_fused(nanobind::module_& m);  // frame_fused.cpp
 void bind_frame_detectors(nanobind::module_& m);  // frame_detectors.cpp

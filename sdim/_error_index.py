@@ -146,7 +146,7 @@ class ExplainedErrors(Sequence):
 def _generators(model) -> tuple:
     """(offset, target, coefficient) of the generators of a model, those of generator g from offset[g] on."""
     held = model.__dict__.get("mechanisms")
-    if type(held) is _ModelStore:
+    if isinstance(held, _ModelStore):
         return held.offset, held.target, held.coefficient
     q = int(model.dimension)
     generators = [generator for mechanism in model.mechanisms for generator in mechanism.generators]

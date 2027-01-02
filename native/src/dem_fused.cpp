@@ -34,7 +34,7 @@ struct FusedScratch {
     void trim() {
         trim_vectors(kScratchBound, ir_index, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar,
                      rptr, rtgt, rcoef, gate_op, recs, tgts, coefs,
-                     row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate, row_ints.prob, row_ints.pi, ir.ir,
+                     row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate, row_ints.prob, row_ints.pi, row_ints.table, ir.ir,
                      ir.noise_kind, ir.noise_mode, ir.detector_at, ir.detector_seen, ir.noise_log_q, prep.qb,
                      prep.mul_a, prep.mul_inv, prep.rec_of_op);
     }
@@ -61,7 +61,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                              int64_t n1_id, double den1,
                              double den2, double den4, DemInt64 probe_count, DemInt64 probe_qudit,
                              DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
-                             nb::handle names, bool merge) {
+                             nb::handle names, bool merge, bool careful) {
     const size_t blocks = ends.size();
     const size_t count = qudits.size();
     if (gate_ids.size() != blocks || kinds.size() != blocks || targets.size() != count ||
@@ -122,9 +122,15 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
     if (next != n_noise) return nb::none();
     NoiseRowInts& row_ints = sc.row_ints;
     row_ints.only = !names.is_none();
+    row_ints.careful = careful;
+    // The tables hold on to objects of the circuit, which this thread's vectors must not.
+    struct Dropped {
+        std::shared_ptr<NoiseTables>& tables;
+        ~Dropped() { tables.reset(); }
+    } dropped{row_ints.tables};
     nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
                                       span(ir_index), n1_id, n_qudits, den1, den2, den4, &row_ints,
-                                      class_rows.ptr());
+                                      class_rows.ptr(), d);
     // One row per gate, or per subgroup of a gate of class keys (row_ints.gate holds each row's gate).
     if (rows.is_none() || row_ints.gate.size() != row_ints.codes.size()) return nb::none();
     // From here on nothing depends on `names`, so a refusal is one for the call without it as well.
@@ -289,38 +295,20 @@ nb::object dem_class_cache_key(nb::handle table, nb::handle dimension, nb::handl
 }
 #endif
 
-// For a fresh DEM only. A class table can expand a noise gate into several
-// independent rows. The existing split still performs all validation and the
-// expansion. Restrict the probe to bounded dictionaries that cannot run user
-// callbacks during hashing, equality checks or probability conversion.
-bool plain_class_table(PyObject* params, PyObject* key, PyObject* value, int width) {
-    if (!PyDict_CheckExact(value) || PyDict_GET_SIZE(params) != 1 || !PyDict_GET_SIZE(value) ||
-        PyDict_GET_SIZE(value) >= (1 << width) ||
-        PyUnicode_CompareWithASCIIString(key, "pauli_probs") != 0) return false;
-    Py_ssize_t pos = 0;
-    PyObject *name, *prob;
-    while (PyDict_Next(value, &pos, &name, &prob)) {
-        if (!PyTuple_CheckExact(name) || PyTuple_GET_SIZE(name) != width || !PyFloat_CheckExact(prob)) return false;
-        bool starred = false;
-        for (int i = 0; i < width; ++i) {
-            PyObject* digit = PyTuple_GET_ITEM(name, i);
-            if (PyLong_CheckExact(digit) && !PyObject_IsTrue(digit)) continue;
-            if (!PyUnicode_CheckExact(digit) || PyUnicode_GET_LENGTH(digit) != 1 ||
-                PyUnicode_CompareWithASCIIString(digit, "*") != 0) return false;
-            starred = true;
-        }
-        if (!starred) return false;
-    }
-    return true;
+// Whether `value` can be the table of a noise gate under this key. noise_rows_core looks at what it holds before any Python
+// code reads it.
+bool like_table(PyObject* key, PyObject* value) {
+    return PyDict_CheckExact(value) ? PyUnicode_CompareWithASCIIString(key, "pauli_probs") == 0
+                                    : PyUnicode_CompareWithASCIIString(key, "prob_dist") == 0 && plain_table(value);
 }
 
 // Whether the keys of a dict are strings and its values plain. Another object is not looked into.
-bool plain_params(PyObject* params, bool indices, int width = 0) {
+bool plain_params(PyObject* params, bool indices, bool tables = false) {
     Py_ssize_t pos = 0;
     PyObject *key, *value;
     while (PyDict_CheckExact(params) && PyDict_Next(params, &pos, &key, &value))
         if (!PyUnicode_CheckExact(key) || !(plain_value(value) || (indices && plain_items(value)) ||
-                                           (width && plain_class_table(params, key, value, width)))) return false;
+                                           (tables && like_table(key, value)))) return false;
     return true;
 }
 
@@ -328,11 +316,11 @@ bool plain_params(PyObject* params, bool indices, int width = 0) {
 // plain_only: params lookup and table conversion can run user code, which a try must not. Else None.
 nb::object plain_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
                          std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
-                         bool indices, bool classes = false) {
+                         bool indices, bool tables = false) {
     nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets, true);
     for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b) {
-        const int width = !classes ? 0 : ids[b] == 17 ? 2 : ids[b] == 18 ? 4 : 0;
-        if (!plain_params(PyList_GET_ITEM(params.ptr(), b), indices, width)) return nb::none();
+        const bool noise = ids[b] == 17 || ids[b] == 18;
+        if (!plain_params(PyList_GET_ITEM(params.ptr(), b), indices, tables && noise)) return nb::none();
     }
     return params;
 }
@@ -420,7 +408,7 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
                            int64_t n1_id, double den1, double den2, double den4, DemInt64 probe_count,
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
                            nb::handle names, bool merge, DemBool forbidden) {
-    // Most refusals are a T gate or a table without class keys, so look for them before the columns are copied.
+    // Most refusals are a T gate, so look for them before the columns are copied.
     if (!PyList_CheckExact(blocks.ptr()) && !plain_rows(blocks, forbidden.data(), forbidden.shape(0)))
         return nb::none();
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
@@ -432,7 +420,7 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
         if (static_cast<size_t>(id) >= forbidden.shape(0) || forbidden.data()[id]) return nb::none();
     return dem_compile_store(ends, ids, kinds, nb::borrow<nb::list>(params), qudits, targets, n_qudits, dimension,
                              d, resolve, n1_id, den1, den2, den4, probe_count, probe_qudit, probe_kind, code_two_qudit,
-                             class_rows, names, merge);
+                             class_rows, names, merge, true);
 }
 
 }  // namespace
@@ -449,7 +437,7 @@ void bind_dem_fused(nb::module_& m) {
           "dimension"_a, "d"_a, "resolve"_a, "n1_id"_a, "den1"_a, "den2"_a, "den4"_a,
           "probe_count"_a.noconvert(), "probe_qudit"_a.noconvert(), "probe_kind"_a.noconvert(),
           "code_two_qudit"_a.noconvert(), "class_rows"_a = nb::none(),
-          "names"_a = nb::none(), "merge"_a = true,
+          "names"_a = nb::none(), "merge"_a = true, "careful"_a = false,
           "The arguments of sdim.dem._Compiled after the dimension for a circuit held as a store, from its block "
           "arrays in one call, or None where sdim.dem._compile takes another path or raises.");
 }
