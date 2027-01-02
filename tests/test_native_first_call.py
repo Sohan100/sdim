@@ -1274,7 +1274,9 @@ def test_what_the_direct_build_refuses_for_good_the_build_with_arrays_refuses_to
         lambda c: (c.add_gate("M", 0), c.add_gate("DETECTOR", expr="rec[-1] + 1")))]
     direct, arrays = ([dem._store_compiled(_open_store(c), c, 2, q, *merge) for c in circuits] for merge in ((True,), ()))
     assert direct[0] and arrays[0] is not None
-    assert direct[1] is False and direct[5] is False and direct[2] is None and direct[3] is None
+    assert direct[1] is False and direct[5] is False and (direct[2] is None) == (q != 6)
+    # A table of explicit Paulis comes with its rows behind the eight columns of the mechanisms.
+    assert len(direct[3][4]) == 9 and len(direct[4][4]) == 8
     for got, wanted in zip(direct, arrays):
         assert got is not False or wanted is None
 
@@ -1302,13 +1304,14 @@ def test_the_direct_build_takes_tables_of_class_keys(q):
     for merge in (False, True):
         assert len(direct(build(), merge)) == 5
         assert len(direct(build(noise_channel="f", prob=0.01), merge)) == 5
-        assert direct(build(pauli_probs={"X": 0.1}), merge) is None
+        assert len(direct(build(pauli_probs={"X": 0.1}), merge)[4]) == 9
         assert direct(build(random_detector=True), merge) is False
     assert direct(build(random_detector=True)) is None
-    model = dem.DetectorErrorModel.from_circuit(build())
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(dem, "_store_compiled", lambda *args: None)
-        assert str(dem.DetectorErrorModel.from_circuit(build())) == str(model)
+    for more in ({}, {"pauli_probs": {"X": 0.1}}):
+        model = dem.DetectorErrorModel.from_circuit(build(**more))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(dem, "_store_compiled", lambda *args: None)
+            assert str(dem.DetectorErrorModel.from_circuit(build(**more))) == str(model)
 
 
 def test_fresh_dem_refuses_magic_before_noise_errors(monkeypatch):

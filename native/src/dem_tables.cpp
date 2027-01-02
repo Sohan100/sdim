@@ -441,6 +441,62 @@ private:
     ExactSum sum_;
 };
 
+// See alias_tables below. This is sdim.dem._vose_alias on probabilities / math.fsum(probabilities), with the same operations in
+// the same order.
+nb::object alias_tables(ConstInt64Vector first, ConstDoubleVector probability) {
+    const std::size_t tables = first.shape(0) ? first.shape(0) - 1 : 0, size = probability.shape(0);
+    const int64_t* at = first.data();
+    if (first.shape(0) == 0 || at[0] != 0 || at[tables] != static_cast<int64_t>(size) || !std::is_sorted(at, at + tables + 1)) {
+        return nb::none();
+    }
+    RawArray<uint64_t> keep(size);
+    RawArray<int64_t> alias(size);
+    std::vector<double> scaled, accept;
+    std::vector<int64_t> small, large;
+    std::size_t done = 0;
+    for (std::size_t t = 0; t < tables; ++t) {
+        const auto from = static_cast<std::size_t>(at[t]), n = static_cast<std::size_t>(at[t + 1]) - from;
+        const double* p = probability.data() + from;
+        ExactSum sum;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!(p[i] >= 0.0 && p[i] <= 1.0)) return nb::none();
+            sum.add(p[i]);
+        }
+        const double total = sum.round();
+        if (n && !(total > 0.0)) return nb::none();
+        scaled.resize(n);
+        accept.assign(n, 1.0);
+        small.clear();
+        large.clear();
+        uint64_t* const k = keep.data.get() + from;
+        int64_t* const a = alias.data.get() + from;
+        for (std::size_t i = 0; i < n; ++i) {
+            scaled[i] = p[i] / total * static_cast<double>(n);
+            a[i] = static_cast<int64_t>(i);
+            (scaled[i] < 1.0 ? small : large).push_back(static_cast<int64_t>(i));
+            if (++done % kLook == 0) look_for_signals();
+        }
+        while (!small.empty() && !large.empty()) {
+            const auto s = static_cast<std::size_t>(small.back()), g = static_cast<std::size_t>(large.back());
+            small.pop_back();
+            accept[s] = scaled[s];
+            a[s] = static_cast<int64_t>(g);
+            const double both = scaled[g] + scaled[s];
+            scaled[g] = both - 1.0;
+            if (scaled[g] < 1.0) {
+                large.pop_back();
+                small.push_back(static_cast<int64_t>(g));
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            k[i] = a[i] == static_cast<int64_t>(i)
+                       ? UINT64_MAX
+                       : std::max(static_cast<uint64_t>(accept[i] * 18446744073709551616.0), uint64_t{p[i] > 0.0});
+        }
+    }
+    return nb::make_tuple(numpy_array<uint64_t>(std::move(keep), size), numpy_array<int64_t>(std::move(alias), size));
+}
+
 // See table_lines below.
 nb::object table_lines(nb::handle columns, ConstInt64Vector table, ConstInt64Vector width, ConstInt64Vector first,
                        ConstInt64Vector coefficient, ConstDoubleVector probability, int64_t d, int64_t limit) {
@@ -501,6 +557,9 @@ nb::object table_lines(nb::handle columns, ConstInt64Vector table, ConstInt64Vec
 }  // namespace
 
 void bind_dem_tables(nb::module_& m) {
+    m.def("alias_tables", &alias_tables, "first"_a.noconvert(), "probability"_a.noconvert(),
+          "(keep, alias) of sdim.dem.PauliTable.alias_table for each table of a sdim._model_store.PauliTables, one table after the "
+          "other. None for arrays that do not fit together and for probabilities without such a table.");
     m.def("table_lines", &table_lines, "columns"_a, "table"_a.noconvert(), "width"_a.noconvert(), "first"_a.noconvert(),
           "coefficient"_a.noconvert(), "probability"_a.noconvert(), "d"_a, "limit"_a = -1,
           "(the columns of a sdim._model_store.ModelStore, the mechanism that each of its mechanisms comes from) for the "

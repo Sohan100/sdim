@@ -60,7 +60,7 @@ def test_custom_table_entries_remain_on_the_existing_path():
     class Value(float):
         pass
 
-    for table in ({Key("X*"): 0.1}, {("*", 0): Value(0.01)}, {(1, 0): 0.01},
+    for table in ({Key("X*"): 0.1}, {("*", 0): Value(0.01)}, {(1, 0): Value(0.01)}, {(True, 0): 0.01},
                   {(Key("*"), 0): 0.01}, {("*", False): 0.01}):
         # Replace the entries after the gate has been accepted.
         held = {("*", 0): 0.01}

@@ -416,11 +416,10 @@ bool exact_rate(double p, Three& out, uint64_t doubt) {
     return long_rate(p, y, whole, unsure) && floor_of(y, whole, unsure, doubt, out);
 }
 
-bool exact_rate(uint64_t hi, uint64_t lo, Three& out, uint64_t doubt) {
-    out = {};
-    if (!(hi | lo)) {
-        return true;
-    }
+namespace {
+
+// long_rate for x = hi / 2**64 + lo / 2**128 > 0.
+bool long_rate(uint64_t hi, uint64_t lo, Three& y, uint64_t& whole, uint64_t& unsure) {
     // x = p + z, where p has the first 53 bits of x. Then 1 - x = (1 - p)(1 - t) with t = z / (1 - p).
     const int zeros = hi ? std::countl_zero(hi) : 64 + std::countl_zero(lo);
     const uint64_t top = zeros >= 64 ? lo << (zeros - 64) : zeros ? hi << zeros | lo >> (64 - zeros) : hi;
@@ -429,8 +428,6 @@ bool exact_rate(uint64_t hi, uint64_t lo, Three& out, uint64_t doubt) {
     const uint64_t p_hi = zeros >= 64 ? 0 : kept >> zeros;
     const uint64_t p_lo = zeros >= 64 ? kept >> (zeros - 64) : zeros ? kept << (64 - zeros) : 0;
     uint64_t z_hi = hi - p_hi - (lo < p_lo), z_lo = lo - p_lo;
-    Three y;
-    uint64_t whole, unsure;
     if (!long_rate(p, y, whole, unsure)) {
         return false;
     }
@@ -464,7 +461,42 @@ bool exact_rate(uint64_t hi, uint64_t lo, Three& out, uint64_t doubt) {
         whole += carry;
         unsure += 8;
     }
-    return floor_of(y, whole, unsure, doubt, out);
+    return true;
+}
+
+}  // namespace
+
+bool exact_rate(uint64_t hi, uint64_t lo, Three& out, uint64_t doubt) {
+    out = {};
+    if (!(hi | lo)) {
+        return true;
+    }
+    Three y;
+    uint64_t whole, unsure;
+    return long_rate(hi, lo, y, whole, unsure) && floor_of(y, whole, unsure, doubt, out);
+}
+
+bool exact_rate_between(uint64_t a_hi, uint64_t a_lo, uint64_t b_hi, uint64_t b_lo, Three& out) {
+    if (!(b_hi | b_lo)) {
+        return exact_rate(a_hi, a_lo, out);
+    }
+    out = {};
+    Three y, less;
+    uint64_t whole, unsure, less_whole, less_unsure;
+    if (!long_rate(a_hi, a_lo, y, whole, unsure) || !long_rate(b_hi, b_lo, less, less_whole, less_unsure)) {
+        return false;
+    }
+    // The least that the difference can be: y - less - less_unsure.
+    uint64_t borrow = less_unsure;
+    for (int j = 0; j < 3; ++j) {
+        const uint64_t x = y.w[j], part = x - less.w[j];
+        y.w[j] = part - borrow;
+        borrow = (x < less.w[j]) + (part < borrow);
+    }
+    if (whole < less_whole + borrow) {
+        return false;
+    }
+    return floor_of(y, whole - less_whole - borrow, unsure + less_unsure, 0, out);
 }
 
 Three without_zero(const Three& x, uint64_t q) {

@@ -191,6 +191,10 @@ class ModelStore:
         """This model with other targets."""
         return ModelStore(self.probability, self.first, self.offset, target, self.coefficient, self.sources)
 
+    def copy(self) -> ModelStore:
+        """A store on the same arrays that makes a list of its own."""
+        return ModelStore(*self.columns(), self.sources)
+
     def text(self, num_detectors: int) -> str | None:
         """The ERROR lines of `str` of the model, each ending in a line break."""
         sources = self.sources
@@ -319,12 +323,36 @@ class TableStore(ModelStore):
         return native.table_lines(self.columns(), self.table, tables.width, tables.first, tables.coefficient,
                                   tables.probability, d, limit)
 
+    def table_arrays(self) -> tuple:
+        """The table of each mechanism and the arrays of the tables, as sdim._native's TableArrays reads them."""
+        tables = self.tables
+        return self.table, tables.width, tables.first, tables.coefficient, tables.probability
+
+    def alias_arrays(self) -> tuple | None:
+        """What `DetectorErrorModel._table_arrays` returns, or None where sdim._native does not make it."""
+        native = _backend._native()
+        tables = self.tables
+        rows = np.diff(tables.first)
+        made = None if native is None or rows.max(initial=0) >= 1 << 32 else native.alias_tables(tables.first, tables.probability)
+        if made is None:
+            return None
+        info = np.zeros((len(rows), 5), dtype=np.int64)
+        info[:, 0] = tables.first[:-1]
+        info[:, 1] = rows
+        info[1:, 2] = np.cumsum(rows * tables.width)[:-1]
+        info[:, 3] = tables.width
+        info[:, 4] = (1 << 32) % np.maximum(rows, 1)
+        return self.table.copy(), info, *made, tables.coefficient.astype(np.uint64)
+
     def num_tabled(self) -> int:
         return int(np.count_nonzero(self.table >= 0))
 
     def with_targets(self, target: np.ndarray) -> TableStore:
         return TableStore(self.probability, self.first, self.offset, target, self.coefficient, self.sources, self.table,
                           self.tables, self.q)
+
+    def copy(self) -> TableStore:
+        return self.with_targets(self.target)
 
     def merged(self, d: int) -> TableStore | None:
         native = _backend._native()

@@ -209,6 +209,14 @@ Wide quotient(const Wide& n, const Wide& d) {
     return out;
 }
 
+}  // namespace
+}  // namespace sdim_native
+
+#include "poisson_tables.hpp"
+
+namespace sdim_native {
+namespace {
+
 // --------------------------------------------------------------------------
 // The rates of a probability, and the sources.
 
@@ -271,6 +279,7 @@ struct Source {
     bool listed = false;    // its entries are terms, not masks
     bool tabled = false;
     int32_t origin = 0;     // the mechanism, for poisson_fired_plan.hpp only
+    int32_t element = 0;    // of a part of a table, also for it
 };
 
 // What a mechanism with a table adds, for each source: the kind, the sum of rows of a FIXED source as bits, and the
@@ -280,6 +289,13 @@ struct Part {
     bool every;
     uint64_t element;
     int32_t rate, set;
+};
+
+// The table of a mechanism: a PauliTable, or the number of one in a TableArrays, or none.
+struct Tabled {
+    nb::handle object{};
+    int64_t number = -1;
+    bool any() const { return object.is_valid() || number >= 0; }
 };
 
 // An array of numbers that grows. A large one moves to a larger place without a copy where realloc can do that.
@@ -590,6 +606,12 @@ public:
     Grow<int32_t>& row_end = buffers_.row_end;  // of each row of the listed sources, in `terms`
     Probabilities& probabilities = buffers_.probabilities;
     std::vector<Three>& table_rates = buffers_.rates;
+    TableSources tables;        // of a model that has TableArrays
+    using Recipe = std::pair<const std::vector<uint64_t>, std::vector<Part>>;
+    // With keep_recipes, what each mechanism with such a table adds: null for one without a visible entry. The key is the number
+    // of the table, the number of generators, the rank and the coordinates.
+    bool keep_recipes = false;
+    std::vector<const Recipe*> recipes;
 
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
@@ -610,11 +632,12 @@ public:
     // offset[g] .. offset[g + 1] - 1.
     template <class T>
     bool read(size_t n, const double* probability, const T* first, const T* offset, const T* target, const T* value,
-              const int64_t* table, const std::vector<nb::object>& tables) {
+              const int64_t* table, const std::vector<nb::object>& objects, const TableArrays* arrays = nullptr) {
         if (!start(n)) {
             return false;
         }
-        if (q_ == 2 && table == nullptr) {
+        arrays_ = arrays;
+        if (q_ == 2 && table == nullptr && arrays == nullptr) {
             return read_bits(n, probability, first, offset, target, value);
         }
         ReadingResidues reading(residues_, q_, prime_);
@@ -622,9 +645,14 @@ public:
         [[maybe_unused]] const T end = offset[first[n]];
         for (size_t i = 0; i < n; ++i) {
             const auto r = static_cast<size_t>(first[i + 1] - first[i]);
-            nb::handle of;
+            Tabled of;
             if (table && table[i] >= 0) {
-                of = tables[static_cast<size_t>(table[i])];
+                of.object = objects[static_cast<size_t>(table[i])];
+            } else if (arrays) {
+                of.number = arrays->table[i];
+                if (keep_recipes && of.number >= 0) {
+                    recipes.push_back(nullptr);
+                }
             }
             const T* row = offset + first[i];
             const auto entries = static_cast<size_t>(row[r] - row[0]);
@@ -715,7 +743,7 @@ public:
                 offset[g + 1] = static_cast<int64_t>(end);
             }
             if (!add(PyFloat_AS_DOUBLE(p.ptr()), r, offset.data(), target.data(), value.data(),
-                     table.is_none() ? nb::handle() : nb::handle(table), small)) {
+                     table.is_none() ? Tabled{} : Tabled{table}, small)) {
                 return false;
             }
         }
@@ -738,11 +766,11 @@ private:
 
     template <class T>
     bool add(double probability, size_t r, const T* offset, const T* target, const T* value,
-             nb::handle table, const Small& small) {
+             Tabled table, const Small& small) {
         if (terms.n > INT32_MAX - 24 || row_end.n > INT32_MAX - kFieldRows) {
             return false;
         }
-        if (table.is_valid()) {
+        if (table.any()) {
             return add_any(-1, r, offset, target, value, table);
         }
         if (!(probability >= 0.0 && probability <= 1.0)) {
@@ -821,7 +849,7 @@ private:
             }
             if (!(r <= static_cast<T>(kFieldRows)
                       ? add_qubit(which, static_cast<size_t>(r), row, target, value)
-                      : add(p, static_cast<size_t>(r), row, target, value, nb::handle(), Small()))) {
+                      : add(p, static_cast<size_t>(r), row, target, value, Tabled{}, Small()))) {
                 return false;
             }
         }
@@ -905,7 +933,7 @@ private:
         constexpr size_t kEntries = Residues::kEntries;
         const auto general = [&] {
             return add_reduced(which, r, offset, target, value) ||
-                   add_any(which, r, offset, target, value, nb::handle());
+                   add_any(which, r, offset, target, value, Tabled{});
         };
         if (!small.has_shape(static_cast<size_t>(offset[r] - offset[0]))) {
             return general();
@@ -1049,7 +1077,7 @@ private:
     // generators that are not 0, with and without a table.
     template <class T>
     bool add_any(int32_t which, size_t r, const T* offset, const T* target, const T* value,
-                 nb::handle table) {
+                 Tabled table) {
         const auto q = static_cast<int64_t>(q_);
         read_.clear();
         for (size_t g = 0; g < r; ++g) {
@@ -1102,9 +1130,11 @@ private:
             c += columns_[c] != x.target;
             matrix_[static_cast<size_t>(x.row) * w + c] = x.value;
         }
-        if (table.is_valid()) {
+        if (table.any()) {
             original_ = matrix_;
-            return add_parts(parts(table, r, w, rows_of(r, w)), w);
+            const size_t rank = rows_of(r, w);
+            const std::vector<Part>& all = table.number >= 0 ? own_parts(table.number, r, w, rank) : parts(table, r, w, rank);
+            return !refused_ && add_parts(all, w);
         }
         const size_t rank = q_ == 2 ? independent(r, w) : rows_of(r, w);
         if (q_ == 2 && rank <= kFieldRows) {
@@ -1155,23 +1185,53 @@ private:
         return sources.back();
     }
 
-    // The parts of a mechanism whose matrix is reduced to `rank` rows with the pivots pivot_.
-    const std::vector<Part>& parts(nb::handle table, size_t r, size_t w, size_t rank) {
+    // `parts` for a table of arrays_. Sets refused_ for a model that the Python builder takes.
+    const std::vector<Part>& own_parts(int64_t table, size_t r, size_t w, size_t rank) {
         rank_ = rank;
-        auto known = std::find_if(tables_.rbegin(), tables_.rend(),
-                                  [&](const auto& t) { return t.first.ptr() == table.ptr(); });
-        if (known == tables_.rend()) {
-            tables_.emplace_back(nb::borrow(table), nb::cast<uint64_t>(table_index_(table)));
-            known = tables_.rbegin();
+        set_key(static_cast<uint64_t>(table), r, w, rank);
+        auto found = recipes_.find(key_);
+        if (found != recipes_.end()) {
+            if (keep_recipes) {
+                recipes.back() = &*found;
+            }
+            return found->second;
         }
-        // The value of a generator at the pivot of a row is its coefficient of that row. At composite q the pivots are the
-        // generators of the rows.
-        key_.assign({known->second, r, rank});
+        std::vector<TablePart> all;
+        refused_ = !tables.parts(*arrays_, static_cast<size_t>(table), r, rank, key_.data() + 3, q_, !prime_, all);
+        std::vector<Part> made;
+        for (const TablePart& part : all) {
+            made.push_back({static_cast<uint8_t>(part.once ? kOnce : kFixed), part.every, part.element,
+                            static_cast<int32_t>(table_rates.size()), part.set});
+            table_rates.push_back(part.rate);
+        }
+        found = recipes_.emplace(key_, std::move(made)).first;
+        if (keep_recipes) {
+            recipes.back() = &*found;
+        }
+        return found->second;
+    }
+
+    // Sets key_ to what the parts of a mechanism depend on. The value of a generator at the pivot of a row is its coefficient
+    // of that row. At composite q the pivots are the generators of the rows.
+    void set_key(uint64_t table, size_t r, size_t w, size_t rank) {
+        key_.assign({table, r, rank});
         for (size_t g = 0; g < r; ++g) {
             for (size_t p = 0; p < rank; ++p) {
                 key_.push_back(prime_ ? original_[g * w + pivot_[p]] : pivot_[p] == g);
             }
         }
+    }
+
+    // The parts of a mechanism whose matrix is reduced to `rank` rows with the pivots pivot_.
+    const std::vector<Part>& parts(Tabled table, size_t r, size_t w, size_t rank) {
+        rank_ = rank;
+        auto known = std::find_if(tables_.rbegin(), tables_.rend(),
+                                  [&](const auto& t) { return t.first.ptr() == table.object.ptr(); });
+        if (known == tables_.rend()) {
+            tables_.emplace_back(nb::borrow(table.object), nb::cast<uint64_t>(table_index_(table.object)));
+            known = tables_.rbegin();
+        }
+        set_key(known->second, r, w, rank);
         const auto found = recipes_.find(key_);
         if (found != recipes_.end()) {
             return found->second;
@@ -1201,6 +1261,7 @@ private:
             made.kind = part.kind;
             made.every = part.every;
             made.set = part.set;
+            made.element = part.kind == kFixed ? static_cast<int32_t>(part.element) : 0;
             made.tabled = true;
         }
         return true;
@@ -1319,6 +1380,8 @@ private:
     nb::handle table_index_, table_parts_;
     std::vector<std::pair<nb::object, uint64_t>> tables_;   // by identity, with their numbers
     std::vector<uint64_t> key_;
+    const TableArrays* arrays_ = nullptr;
+    bool refused_ = false;      // by own_parts
     std::map<std::vector<uint64_t>, std::vector<Part>> recipes_;
 };
 
@@ -2188,7 +2251,8 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
         }
     }
     parts.starts[nb_] = {at, row};
-    out.cells = std::unique_ptr<uint64_t[]>(new uint64_t[static_cast<size_t>(std::max<int64_t>(1, cells))]);
+    const size_t set_cells = model.tables.cells();
+    out.cells = std::unique_ptr<uint64_t[]>(new uint64_t[static_cast<size_t>(std::max<int64_t>(1, cells)) + 2 * set_cells]);
     out.n_entry = static_cast<size_t>(at);
     out.n_entries = static_cast<size_t>(row) + 1;
     if (q == 2) {
@@ -2216,7 +2280,9 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
             choice[i] = source(static_cast<int64_t>(i)).set;
         }
     }
-    out.n_cells = static_cast<size_t>(cells / 2);
+    model.tables.write(cells / 2, out.cells.get() + cells, out.choices, out.factors);
+    model.tables = TableSources{};
+    out.n_cells = static_cast<size_t>(cells / 2) + set_cells;
     parts.point(out);
     return true;
 }
@@ -2229,10 +2295,11 @@ RawArray<T> raw(std::unique_ptr<T[]>&& data) {
 }
 
 // The arrays blocks, cells, counts, guide, entries, entry, choice and mean of build_plan, without the cells of the sets,
-// or None for a model that the Python builder takes. `mechanisms` is the list of a model, or its flat arrays as a tuple: the probability of each mechanism,
+// or None for a model that the Python builder takes. For TableArrays the cells of the sets are there, and the arrays choices and
+// factors follow. `mechanisms` is the list of a model, or its flat arrays as a tuple: the probability of each mechanism,
 // its first generator, the first entry of each generator, both with the end of the last one, the target and the
 // coefficient, any integer, of each entry, then the table of each mechanism, negative for none, or None for a model
-// without tables, and the list of tables. rates(p) gives (one event in every shot,
+// without tables, and the list of tables, or the arrays of TableArrays in place of these two. rates(p) gives (one event in every shot,
 // three limbs of the rate, three of the share of a source of one row), and slow_counts(low, middle, high) the first count and the thresholds of a mean in limbs.
 nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_t q, int64_t width, int64_t shots,
                         int64_t block_sources, uint64_t limit, int rate_span, int64_t class_cells, int64_t per_word,
@@ -2247,7 +2314,16 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
     }
     PlanParts parts(q, width, table_index, table_parts);
     Model& model = parts.model;
-    if (PyTuple_CheckExact(mechanisms.ptr())) {
+    const bool arrays = PyTuple_CheckExact(mechanisms.ptr()) && PyTuple_GET_SIZE(mechanisms.ptr()) == 2;
+    if (arrays) {
+        const nb::handle columns = PyTuple_GET_ITEM(mechanisms.ptr(), 0), tabled = PyTuple_GET_ITEM(mechanisms.ptr(), 1);
+        ModelColumnsView m;
+        TableArrays tables;
+        if (!m.read(columns.ptr()) || !tables.read(tabled, m.n_mech) ||
+            !model.read(m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, nullptr, {}, &tables)) {
+            return nb::none();
+        }
+    } else if (PyTuple_CheckExact(mechanisms.ptr())) {
         const auto [probability, first, offset, target, value, table, listed] =
             nb::cast<std::tuple<Doubles, Integers, Integers, Integers, Integers, std::optional<Integers>, nb::list>>(
                 mechanisms, false);
@@ -2291,11 +2367,17 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
         entries = numpy_array<int64_t>(raw(std::move(a.entries)), a.n_entries);
         entry = numpy_array<uint64_t>(raw(std::move(a.wide_entry)), a.n_entry);
     }
-    return nb::make_tuple(numpy_array<int64_t>(std::move(a.blocks), blocks, kBlockFields),
+    nb::tuple plan = nb::make_tuple(numpy_array<int64_t>(std::move(a.blocks), blocks, kBlockFields),
                           numpy_array<uint64_t>(raw(std::move(a.cells)), a.n_cells, 2),
                           numpy_array<uint64_t>(std::move(a.counts)), numpy_array<int32_t>(std::move(a.guide)), entries,
                           entry, numpy_array<int64_t>(std::move(a.choice)),
                           numpy_array<uint64_t>(raw(std::move(a.mean)), blocks, 3));
+    if (!arrays) {
+        return plan;
+    }
+    const size_t sets = a.choices.size() / 4;
+    return plan + nb::make_tuple(numpy_array<int64_t>(std::move(a.choices), sets, 4),
+                                 numpy_array<uint64_t>(std::move(a.factors)));
 }
 
 }  // namespace
@@ -2481,15 +2563,49 @@ public:
 
 }  // namespace
 
-bool plan_of_columns(const ModelColumnsView& m, const EventRules& rules, EventArrays& out) {
+bool TableArrays::read(nb::handle arrays, size_t mechanisms) {
+    if (!PyTuple_CheckExact(arrays.ptr()) || PyTuple_GET_SIZE(arrays.ptr()) != 5) {
+        return false;
+    }
+    Integers a[4];
+    Doubles p;
+    for (Py_ssize_t i = 0; i < 4; ++i) {
+        if (!nb::try_cast(nb::handle(PyTuple_GET_ITEM(arrays.ptr(), i)), a[i], false)) {
+            return false;
+        }
+    }
+    if (!nb::try_cast(nb::handle(PyTuple_GET_ITEM(arrays.ptr(), 4)), p, false)) {
+        return false;
+    }
+    const size_t n = a[1].shape(0);
+    if (a[0].shape(0) != mechanisms || a[2].shape(0) != n + 1 || !offsets(a[2], n, p.shape(0))) {
+        return false;
+    }
+    table = a[0].data();
+    width = a[1].data();
+    first = a[2].data();
+    coefficient = a[3].data();
+    probability = p.data();
+    size_t at = 0;
+    for (size_t t = 0; t < n; ++t) {
+        if (width[t] < 1 || width[t] > 4) {
+            return false;
+        }
+        start.push_back(at);
+        at += static_cast<size_t>((first[t + 1] - first[t]) * width[t]);
+    }
+    return at == a[3].shape(0) && std::all_of(table, table + mechanisms, [n](int64_t t) { return t < static_cast<int64_t>(n); });
+}
+
+bool plan_of_columns(const ModelColumnsView& m, const TableArrays* tables, const EventRules& rules, EventArrays& out) {
     if (!can_plan(rules.q, rules.width)) {
         return false;
     }
-    PreviousPlan* previous = PreviousPlan::for_model(m, rules);
+    PreviousPlan* previous = tables ? nullptr : PreviousPlan::for_model(m, rules);
     const bool repeated = previous && previous->matches(m, rules);
     if (repeated && previous->use(out)) return true;
     auto parts = std::make_unique<PlanParts>(rules.q, rules.width, nb::handle(), nb::handle());
-    if (!parts->model.read(m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, nullptr, {}) ||
+    if (!parts->model.read(m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, nullptr, {}, tables) ||
         !plan_arrays(*parts, rules, false, out)) {
         return false;
     }

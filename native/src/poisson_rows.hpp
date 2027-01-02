@@ -165,6 +165,8 @@ struct EventArrays {
     std::unique_ptr<uint64_t[]> wide_entry; // at q > 2
     size_t n_entry = 0;
     std::vector<int64_t> choice;    // of each source, if there are tables
+    std::vector<int64_t> choices;   // of tables that are arrays (TableArrays), with their cells behind the others
+    std::vector<uint64_t> factors;
     std::unique_ptr<uint64_t[]> mean;
     std::unique_ptr<LaterParts> later;  // writes the contents of cells, entries and entry
     size_t n_blocks() const { return blocks.size() / kBlockFields; }
@@ -188,8 +190,20 @@ struct EventRules {
     uint64_t doubt = 0;     // of exact_rate, for tests
 };
 
-// The plan of a model without tables from its columns. False for a model that the Python builder takes, or refuses.
-bool plan_of_columns(const ModelColumnsView& model, const EventRules& rules, EventArrays& out);
+// What a sdim._model_store.TableStore has besides its columns, as the tuple of its method `table_arrays`.
+struct TableArrays {
+    const int64_t* table = nullptr;     // of each mechanism, or -1
+    const int64_t *width = nullptr, *first = nullptr, *coefficient = nullptr;
+    const double* probability = nullptr;
+    std::vector<size_t> start;          // of each table in `coefficient`
+
+    // False for arrays that do not fit each other or `mechanisms` mechanisms. They belong to the tuple.
+    bool read(nanobind::handle arrays, size_t mechanisms);
+};
+
+// The plan of a model from its columns and its tables, or null for a model without any. False for a model that the Python
+// builder takes, or refuses.
+bool plan_of_columns(const ModelColumnsView& model, const TableArrays* tables, const EventRules& rules, EventArrays& out);
 
 // The arrays of a ModelStore for the mechanisms of a list, with 32 bits for each integer.
 struct ListCopy {

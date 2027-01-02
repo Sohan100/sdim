@@ -11,7 +11,7 @@ import functools
 
 from . import _backend
 from . import _poisson_plan as rules
-from ._model_store import ModelStore
+from ._model_store import ModelStore, TableStore
 from ._poisson_rates import RATE_BITS
 
 
@@ -59,26 +59,34 @@ def native_rows(dem, start: int, gamma: int, stream: int, held=None, tile: int =
     """
     (q, width, shots, rows, copy): `rows` is the native EventRows of `build_plan(dem, False)`, made without the arrays of
     an EventPlan. For a model that holds a list, `copy` is what `unpacked_columns` of sdim._native makes the columns of
-    a ModelStore from. It is None for one that holds a ModelStore. None for a model that `build_plan` refuses, and for a
-    list with a table or with anything else than plain floats and ints. `held` is what the model holds, for a caller that has
+    a ModelStore from. It is None for one that holds a ModelStore or a TableStore. None for a model that `build_plan` refuses, and
+    for a list with a table or with anything else than plain floats and ints. `held` is what the model holds, for a caller that has
     read it. `tile` is the shots of a tile, a power of two up to rules.MOST_TILE_SHOTS, for a caller that has a law to keep and
     no rows. By default it is that of `build_plan`.
     """
     if held is None:
         held = dem.__dict__.get("mechanisms")
     native = _backend._native()
-    if native is None or type(held) is not ModelStore and type(held) is not list:
+    if native is None:
         return None
     q = dem.dimension
+    tables = None
+    if type(held) is TableStore:
+        # The count tables have no room for the events of a longer tile (see MAX_MEAN of sdim._poisson_tables).
+        if held.q != q or tile:
+            return None
+        tables = held.table_arrays()
+    elif type(held) is not ModelStore and type(held) is not list:
+        return None
     width = dem.num_detectors + dem.num_observables
     made = _row_rules(q, width, tile)
     if made is None:
         return None
     shots, limits, stride, nprime = made
     sources, limit, span, cells, values = limits
-    if type(held) is ModelStore:
+    if type(held) is not list:
         rows = native.event_rows_of_model(held.columns(), q, width, shots, sources, limit, span, cells, values,
-                                          _rate_words, _slow_counts, stride, start, gamma, stream, nprime)
+                                          _rate_words, _slow_counts, stride, start, gamma, stream, nprime, tables)
         copy = None
     else:
         rows, copy = native.event_rows_of_list(held, _error_mechanism(), q, width, shots, sources, limit, span,

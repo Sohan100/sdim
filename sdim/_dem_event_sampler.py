@@ -26,7 +26,7 @@ from . import _backend
 from . import _poisson_kernel as kernel
 from . import _poisson_plan as rules
 from ._locks import alone_under_lock, under_lock
-from ._model_store import ModelStore
+from ._model_store import ModelStore, TableStore
 from ._poisson_rows import native_rows
 from .dem import (
     CompiledDemSampler,
@@ -188,7 +188,7 @@ class _EventRows(SmallCalls, kernel.EventStream):
     def __init__(self, dem, seed, plan=None, made: tuple | None = None):
         # `made` is (key, rows) of `native_rows`, or (None, None) to build the plan without trying that call.
         key, made = made or (None if plan is not None else _native_key(seed), None)
-        if made is None and key is not None and type(dem.__dict__.get("mechanisms")) is ModelStore:
+        if made is None and key is not None and type(dem.__dict__.get("mechanisms")) in _STORES:
             made = native_rows(dem, *key, rules.DEM_STREAM)
         if made is None:
             super().__init__(dem, seed, plan=plan)
@@ -266,6 +266,15 @@ class _EventRows(SmallCalls, kernel.EventStream):
             obs = np.concatenate([part[3] for part in made])
         self._next = stop
         return sparse, obs
+
+# The classes of mechanisms that are arrays, which never change.
+_STORES = (ModelStore, TableStore)
+
+
+def _fixed(held, dimension) -> bool:
+    """Whether `held` is a store whose mechanisms and tables fit this dimension, so that nobody has to check or copy them."""
+    return type(held) is ModelStore or type(held) is TableStore and held.q == dimension
+
 
 def _model_of(store: ModelStore | list, dimension: int, num_detectors: int, num_observables: int) -> DetectorErrorModel:
     """A model with these mechanisms, without labels."""
@@ -348,8 +357,8 @@ def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> 
     dem = _with_number(dem)
     rows = _copied_rows(dem, seed)
     if rows is None:
-        if type(dem.__dict__.get("mechanisms")) is not ModelStore:
-            # Raises for a wrong table, as the default walk does, before the plan reads it. A store has no tables.
+        if not _fixed(dem.__dict__.get("mechanisms"), dem.dimension):
+            # Raises for a wrong table, as the default walk does, before the plan reads it. The tables of a store are checked.
             dem._table_arrays(mixed=True)
         rows = _rows_of(dem, seed)
     if rows is None:
@@ -365,7 +374,7 @@ def native_stream(dem, held, seed) -> FirstRows | None:
     sdim._native and for a model or a seed that this call does not take.
     """
     q, sizes = dem.dimension, (dem.num_detectors, dem.num_observables)
-    if type(held) is not ModelStore and type(held) is not list or type(q) is not int or not 2 <= q < 1 << 31:
+    if type(held) not in _STORES and type(held) is not list or type(q) is not int or not 2 <= q < 1 << 31:
         return None
     if type(sizes[0]) is not int or type(sizes[1]) is not int or min(sizes) < 0:
         return None
@@ -403,7 +412,7 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     try:
         rows = native_stream(dem, held, seed)
     except (TypeError, ValueError):
-        if type(held) is not ModelStore:
+        if not _fixed(held, q):
             raise
         rows = None         # the default walk samples the model or says what is wrong with it
     if rows is None:
@@ -425,7 +434,7 @@ def _start_without_native(sampler, dem, seed, dtype, fast: bool) -> bool:
     # Building a composite plan can expose dem.mechanisms as a mutable list.
     # Retain the store seen here through the end of construction.
     held = None if rows is not None else dem.__dict__.get("mechanisms")
-    keeps = rows is not None or type(held) is ModelStore
+    keeps = rows is not None or _fixed(held, dem.dimension)
     try:
         default = None if keeps else _DefaultSampler(dem, seed, dtype)
     except ValueError:
@@ -462,7 +471,7 @@ class EventDemSampler(CompiledDemSampler):
         # The model for the lists and for the default walk: the arrays of a store, which never change, or a list of its own.
         store = rows.copy
         if store is None:
-            store = held if type(held) is ModelStore else dem.__dict__.get("mechanisms")
+            store = held if type(held) in _STORES else dem.__dict__.get("mechanisms")
         self._model_args = store, seed
         self._default_made = default
         # What `_fired_lists` returns, made on first use.
@@ -518,10 +527,10 @@ class EventDemSampler(CompiledDemSampler):
         if type(store) is bytes:
             store = ModelStore.copied(_backend._native().unpacked_columns(store))
             self._model_args = store, self._model_args[1]
-        elif type(store) is ModelStore:
+        elif type(store) in _STORES:
             # Share the immutable columns, but give this model a private list cache.
             # The original model can have materialized then edited its list.
-            store = ModelStore(*store.columns(), store.sources)
+            store = store.copy()
         return _model_of(store, self._dimension, self._num_detectors, self._num_observables)
 
     def _default(self) -> _DefaultSampler:

@@ -15,7 +15,7 @@ from ._locks import CopiedLock, alone_under_lock
 from ._model_store import ModelStore
 from ._poisson_plan import DEM_STREAM, MAX_PAIRS, MOST_TILE_SHOTS, row_bytes
 from ._poisson_rows import native_rows
-from .dem import _held_arrays, _held_mechanisms
+from .dem import _held_mechanisms
 
 # The pieces of the text have at least so many bytes.
 _PIECE = 1 << 20
@@ -103,7 +103,7 @@ def text_pieces(folded, block: int, short: int) -> Iterator[bytes] | None:
 
 def _within(model, written: int, first: int, last: int, detectors: int) -> bool:
     """Whether the lines have detectors below `detectors` in every pass, whose shifts are `first` to `last`. native.loop_rows needs it."""
-    held = _held_arrays(model)
+    held = _held_mechanisms(model)
     targets = held.target if isinstance(held, ModelStore) else np.array([t for m in held for g in m.generators for t in g], dtype=np.int64)
     found = targets[targets < written]
     return not found.size or min(first, last) + int(found.min()) >= 0 and max(first, last) + int(found.max()) < detectors

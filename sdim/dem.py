@@ -1046,7 +1046,7 @@ def _table_rows(table: PauliTable) -> np.ndarray:
 
 def _has_mixed_table(mechs) -> bool:
     """Whether a mechanism has a table with `*`."""
-    return type(mechs) is not _ModelStore and any(type(m.table) is _MixedPauliTable for m in mechs)
+    return not isinstance(mechs, _ModelStore) and any(type(m.table) is _MixedPauliTable for m in mechs)
 
 
 @_as_dataclass()
@@ -1485,7 +1485,7 @@ class DetectorErrorModel:
             ValueError: If two merged mechanisms have probabilities outside [0, 1].
         """
         d = _plain_int(self.dimension)
-        held = _held_arrays(self)
+        held = _held_mechanisms(self)
         if isinstance(held, _ModelStore):
             store = held.merged(d)
             if store is not None:
@@ -1632,7 +1632,7 @@ class DetectorErrorModel:
         if not _is_prime(d):
             raise ValueError(f"to_lines needs a prime dimension, not {d}: the split into independent line "
                              "mechanisms only holds when Z_d is a field")
-        held = _held_arrays(self)
+        held = _held_mechanisms(self)
         if type(held) is _ModelStore:
             pls = _store_line_probabilities(held, d, max_lines_per_mechanism)
             if pls is not None:
@@ -1842,7 +1842,7 @@ class DetectorErrorModel:
                 consistent with its table (see `ErrorMechanism`) or a table
                 fails `PauliTable.check`.
         """
-        held = _held_arrays(self)
+        held = _held_mechanisms(self)
         has_tables = type(held) is _TableStore or type(held) is not _ModelStore and _any_table(held)
         if has_tables and not approximate:
             self._refuse_tables("to_generator_lines", "A general Pauli channel is not a subgroup, so it has no "
@@ -1911,7 +1911,7 @@ class DetectorErrorModel:
         """
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
-        mechs = _held_arrays(self)
+        mechs = _held_mechanisms(self)
         if isinstance(mechs, _ModelStore):
             return self._checked_flat(mechs.probability.copy(), *mechs.flat(), d, n_targets)
         mech_prob = np.array([m.probability for m in mechs], dtype=np.float64)
@@ -1986,9 +1986,12 @@ class DetectorErrorModel:
             ValueError: As `_tables`, or if a table has 2**32 rows or more.
             MixedTableError: If a table holds `*` and `mixed` is False.
         """
-        mechs = _held_arrays(self)
+        mechs = _held_mechanisms(self)
         packed: dict = {}
         if type(mechs) is _TableStore and mechs.q == self.dimension:
+            made = mechs.alias_arrays()
+            if made is not None:
+                return made
             number = [packed.setdefault(table, len(packed)) for table in mechs.tables.objects()]
             mech_table = np.array([*number, -1], dtype=np.int64)[mechs.table]
         else:
@@ -2527,7 +2530,7 @@ class DetectorErrorModel:
             "# Labels are JSON string literals.",
         ]
         held = _held_mechanisms(self)
-        if type(held) is not _ModelStore and any(m.table is not None for m in held):
+        if held.num_tabled() if isinstance(held, _ModelStore) else any(m.table is not None for m in held):
             header += [
                 "# TABLE Tk n p:c_1,...,c_n ... : the disjoint alternatives of a general Pauli channel.",
                 "# ERROR[Tk] g_1 | ... | g_n : with probability p of a row, add sum_j c_j g_j; a generator",
@@ -2744,22 +2747,21 @@ DetectorErrorModel.observable_labels = _lazy_labels("observable_labels")
 
 
 def _held_mechanisms(dem):
-    """The mechanisms of a model as it holds them, a ModelStore or a list: for their number, or to read the store."""
-    held = getattr(dem, "__dict__", {}).get("mechanisms")
-    return held if type(held) is _ModelStore else dem.mechanisms
-
-
-def _held_arrays(dem):
-    """`_held_mechanisms`, for a caller that can read a TableStore too."""
+    """The mechanisms of a model as it holds them, a ModelStore, a TableStore or a list: for their number, or to read the store."""
     held = getattr(dem, "__dict__", {}).get("mechanisms")
     return held if type(held) is _ModelStore or type(held) is _TableStore else dem.mechanisms
 
 
 def _model_input(dem):
-    """What sdim._native's sampler set-up reads of a model: its list, or a ModelStore's columns (None without any)."""
+    """
+    What sdim._native's sampler set-up reads of a model: its list, or a ModelStore's columns (None without any). None also for a
+    model with tables, which that set-up does not take.
+    """
     held = dem.__dict__.get("mechanisms")
     if type(held) is _ModelStore:
         return held.columns() if len(held.probability) else None
+    if type(held) is _TableStore:
+        return None
     held = dem.mechanisms
     return held if type(held) is list else None
 
@@ -7019,10 +7021,10 @@ def _class_rows(d: int):
     gives None, and `_noise_rows` raises the same error, naming the gate.  The rows of a table are
     kept by its entries (with their types), as its split is in _CLASS_SPLITS.
     """
-    known = _CLASS_ROWS
     cache_key = getattr(_backend._native(), "dem_class_cache_key", _class_cache_key)
 
     def class_rows(pauli_probs, num_qudits):
+        known = _CLASS_ROWS
         key = cache_key(pauli_probs, d, num_qudits)
         if key is not None:
             rows = known.get(key)
@@ -7314,7 +7316,7 @@ class _Compiled:
                 tables.append(table)
         support = np.array([sum([1 << j for j, some in enumerate(table.coefficients.any(axis=0).tolist()) if some])
                             for table in tables], dtype=np.int64)
-        out = native.dem_mechanisms(ErrorMechanism, _CLASS_NAME_LIST, self.dimension, merge, self.codes, self.channels,
+        out = native.dem_mechanisms(ErrorMechanism, _CLASS_NAME_LIST, self.dimension, bool(merge), self.codes, self.channels,
                                     self.ir_index, self.q0, self.q1, self.prob, self.pi, self.probe_start, self.ptr, self.tgt,
                                     self.val, True, np.array([number[id(table)] for table in self.tables], dtype=np.int64),
                                     support)

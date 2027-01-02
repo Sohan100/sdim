@@ -35,6 +35,9 @@ bool exact_rate(double p, Three& rate, uint64_t doubt = 0);
 // The same for x = hi / 2**64 + lo / 2**128, such as a sum of doubles. Also false where x is close to 1.
 bool exact_rate(uint64_t hi, uint64_t lo, Three& rate, uint64_t doubt = 0);
 
+// floor(2**128 (ln(1 - b) - ln(1 - a))) for a = a_hi / 2**64 + a_lo / 2**128 and b < a in the same form. False where exact_rate is.
+bool exact_rate_between(uint64_t a_hi, uint64_t a_lo, uint64_t b_hi, uint64_t b_lo, Three& rate);
+
 // A number that is at most the rate of exact_rate(p) and less than kClose below it, for p in [2**-30, 2**-7). False for any
 // other p. The rates of two such p differ by more than 2**44.
 constexpr uint64_t kClose = uint64_t{1} << 34;

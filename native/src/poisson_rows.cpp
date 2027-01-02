@@ -417,8 +417,8 @@ public:
         : own_(std::move(own)), parts_(std::move(own_.later)), n_blocks_(static_cast<int64_t>(own_.view().n_blocks())),
           at_{own_.view().blocks.data(), own_.view().cells.get(), own_.view().counts.data(), own_.view().guide.data(),
               q == 2 ? own_.view().short_entries.data() : own_.view().entries.get(),
-              q == 2 ? static_cast<const void*>(own_.view().entry.get()) : own_.view().wide_entry.get(), own_.view().choice.data(), nullptr,
-              nullptr, own_.view().mean.get()},
+              q == 2 ? static_cast<const void*>(own_.view().entry.get()) : own_.view().wide_entry.get(), own_.view().choice.data(),
+              own_.view().choices.data(), own_.view().factors.data(), own_.view().mean.get()},
           n_entries_(static_cast<int64_t>(own_.view().n_entries)), slow_counts_(std::move(slow_counts)), shots_(shots),
           stride_(stride), start_(start), gamma_(gamma), stream_(stream), q_(q), nprime_(nprime), per_word_(per_word) {
         events_ = sum_events();

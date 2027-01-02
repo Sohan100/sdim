@@ -182,7 +182,7 @@ from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
 from ._lazy_jit import _kernel
 from ._locks import alone_under_lock, under_lock
 from ._model_store import ModelStore as _ModelStore
-from .dem import (_held_arrays, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
+from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
 from ._arrays import same_array
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
@@ -438,7 +438,7 @@ def _counted_mechanisms(dem) -> tuple:
     Raises:
         ValueError: If a mechanism probability is NaN.
     """
-    mechs = _held_arrays(dem)
+    mechs = _held_mechanisms(dem)
     if isinstance(mechs, _ModelStore):
         prob = mechs.probability
         has_entries = np.diff(mechs.offset[mechs.first]) > 0

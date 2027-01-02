@@ -1,5 +1,5 @@
-// The plan of the lists of fired mechanisms (sdim._poisson_fired.build_fired_plan) for a model of a prime dimension
-// without tables. Every array has the bytes of the Python builder. poisson_build.cpp includes this file once, after its
+// The plan of the lists of fired mechanisms (sdim._poisson_fired.build_fired_plan) for a model of a prime dimension whose
+// tables, if it has any, are arrays. Every array has the bytes of the Python builder. poisson_build.cpp includes this file once, after its
 // Model and plan_arrays, which give the ranks, the order of the sources and the blocks.
 #pragma once
 
@@ -219,7 +219,7 @@ void read_masks(size_t r, const T* offset, const T* target, const T* value, std:
 // The model of `parts` is read, from these arrays. None for one that the Python builder takes.
 template <class T>
 nb::object fired_plan_of(PlanParts& parts, const EventRules& rules, size_t n, const double* probability, const T* first,
-                         const T* offset, const T* target, const T* value) {
+                         const T* offset, const T* target, const T* value, const TableArrays* tables = nullptr) {
     Model& model = parts.model;
     const auto q = static_cast<uint64_t>(rules.q);
     const auto values_steps = [&](size_t free) {
@@ -235,9 +235,42 @@ nb::object fired_plan_of(PlanParts& parts, const EventRules& rules, size_t n, co
     std::vector<Three>& zero_rates = zero.model.table_rates;
     std::vector<int32_t> zero_rate(2 * model.probabilities.value.size(), -1);
     size_t next = 0;        // the source of the next mechanism with an effect
+    size_t tabled = 0;      // the next of model.recipes
+    TableEffects effects;
+    std::map<std::vector<uint64_t>, int32_t> effect_of;     // the number of what effects has for a key of Model::Recipe
     for (size_t i = 0; i < n; ++i) {
         const T* row = offset + first[i];
         const auto r = static_cast<size_t>(first[i + 1] - first[i]);
+        if (tables && tables->table[i] >= 0) {
+            const Model::Recipe* recipe = model.recipes[tabled++];
+            const std::vector<uint64_t> empty{static_cast<uint64_t>(tables->table[i]), r, 0};
+            const std::vector<uint64_t>& key = recipe ? recipe->first : empty;
+            const auto [known, fresh] = effect_of.try_emplace(key, static_cast<int32_t>(effect_of.size()));
+            if (fresh && !effects.add(*tables, key[0], r, key[2], key.data() + 3, q)) {
+                return nb::none();
+            }
+            for (size_t left = recipe ? recipe->second.size() : 0; left > 0; --left) {
+                model.sources[next++].origin = static_cast<int32_t>(i);
+            }
+            const TableEffects::Zero& of = effects.zero[static_cast<size_t>(known->second)];
+            form[i] = -1 - known->second;
+            numbers[i] = 1;
+            steps[i] = of.steps;
+            if (row[r] == row[0] || !(of.every || of.rate.w[0] | of.rate.w[1] | of.rate.w[2])) {
+                continue;
+            }
+            Source made{0, 1, 0, 0, of.zero_steps};
+            made.listed = made.tabled = true;
+            made.kind = kSpan;      // so that these blocks come after those without a table
+            made.every = of.every;
+            made.origin = static_cast<int32_t>(i);
+            if (!of.every) {
+                made.rate = static_cast<int32_t>(zero_rates.size());
+                zero_rates.push_back(of.rate);
+            }
+            zero.model.sources.push_back(made);
+            continue;
+        }
         bool effect = false;
         for (T e = row[0]; e < row[r] && !effect; ++e) {
             effect = value[e] % static_cast<int64_t>(q) != 0;
@@ -348,17 +381,31 @@ nb::object fired_plan_of(PlanParts& parts, const EventRules& rules, size_t n, co
     }
     make_counts(blocks.data(), zero_blocks, zeros.mean.get(), rules.shots, rules.slow_counts, zeros.counts, zeros.guide);
     const size_t n_forms = forms.forms.size() / 4;
-    return nb::make_tuple(
+    nb::tuple plan = nb::make_tuple(
         numpy_array<int64_t>(std::move(marks)), numpy_array<int32_t>(std::move(origin), many),
         numpy_array<int32_t>(std::move(form), n), numpy_array<int64_t>(std::move(forms.forms), n_forms, 4),
         numpy_array<uint32_t>(std::move(forms.matrix)), numpy_array<int64_t>(std::move(blocks), zero_blocks, kBlockFields),
         numpy_array<int32_t>(std::move(zero_origin), zero_many),
         numpy_array<uint64_t>(raw(std::move(zeros.cells)), zeros.n_cells, 2), numpy_array<uint64_t>(std::move(zeros.counts)),
         numpy_array<int32_t>(std::move(zeros.guide)), numpy_array<int64_t>(std::move(numbers), n));
+    if (!tables) {
+        return plan;
+    }
+    RawArray<int32_t> element(many);
+    for (size_t i = 0; i < many; ++i) {
+        const Source& s = model.sources[static_cast<size_t>(parts.order[i])];
+        element[i] = s.tabled ? s.element : s.kind == kFixed;
+    }
+    const size_t n_effects = effects.effects.size() / 3, n_cells = effects.cells.size() / 2;
+    return plan + nb::make_tuple(numpy_array<int32_t>(std::move(element), many), numpy_array<int64_t>(std::move(effects.ptr)),
+                                 numpy_array<int64_t>(std::move(effects.effects), n_effects, 3),
+                                 numpy_array<int64_t>(std::move(effects.rows)),
+                                 numpy_array<uint64_t>(std::move(effects.cells), n_cells, 2));
 }
 
-// `model` is the list of a model or the columns of its ModelStore. The arrays of a FiredPlan without those for tables, or
-// None for a model that the Python builder takes.
+// `model` is the list of a model, the columns of its ModelStore, or a pair of the columns and the TableArrays of its TableStore.
+// The arrays of a FiredPlan without those for tables, which come last for a TableStore, or None for a model that the Python
+// builder takes.
 nb::object fired_plan(nb::handle model, nb::handle mechanism_type, int64_t q, int64_t width, int64_t shots,
                       int64_t block_sources, uint64_t limit, int rate_span, int64_t class_cells, int64_t per_word,
                       nb::handle rates, nb::handle slow_counts) {
@@ -378,11 +425,18 @@ nb::object fired_plan(nb::handle model, nb::handle mechanism_type, int64_t q, in
                              c.target.data(), c.value.data());
     }
     ModelColumnsView m;
-    if (!m.read(model.ptr()) ||
-        !parts.model.read(m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, nullptr, {})) {
+    TableArrays arrays;
+    const bool tabled = PyTuple_CheckExact(model.ptr()) && PyTuple_GET_SIZE(model.ptr()) == 2;
+    if (!m.read(tabled ? PyTuple_GET_ITEM(model.ptr(), 0) : model.ptr()) ||
+        (tabled && !arrays.read(PyTuple_GET_ITEM(model.ptr(), 1), m.n_mech))) {
         return nb::none();
     }
-    return fired_plan_of(parts, rules, m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient);
+    const TableArrays* tables = tabled ? &arrays : nullptr;
+    parts.model.keep_recipes = tabled;
+    if (!parts.model.read(m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, nullptr, {}, tables)) {
+        return nb::none();
+    }
+    return fired_plan_of(parts, rules, m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, tables);
 }
 
 }  // namespace

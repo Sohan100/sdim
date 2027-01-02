@@ -20,7 +20,7 @@ import numpy as np
 from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit
-from ._model_store import ModelStore
+from ._model_store import ModelStore, TableStore
 from ._poisson_plan import (B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_MANY, B_RANK, B_ROOM, B_ROW,
                             B_THRESHOLD, B_VALUES, B_WIDTH, BLOCK_FIELDS, C_BITS, C_CELL, C_FACTOR, C_WIDTH, GUIDE_BITS, MASK_BITS)
 from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, subgroup_rate,
@@ -1075,7 +1075,10 @@ def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True
                                _slow_counts, tables.index, tables.parts, counts)
     if made is None:
         return None
-    blocks, cells, thresholds, guide, entries, entry, choice, mean = made
+    blocks, cells, thresholds, guide, entries, entry, choice, mean, *chosen = made
+    if chosen:
+        # Of the arrays of a TableStore. `cells` has those of the tables too.
+        return EventPlan(q, width, shots, blocks, cells, thresholds, guide, entries, entry, choice, *chosen, mean)
     set_cells, choices, factors = _choice_sets(tables.sets, len(cells))
     if tables.sets:
         cells = np.concatenate((cells, set_cells))
@@ -1162,7 +1165,11 @@ def build_plan(dem, counts: bool = True) -> EventPlan:
     shots = rules.tile_shots(width, q)
     prime = isprime(q)
     held = dem.__dict__.get("mechanisms")
-    # The arrays of a model that has them, without its list of mechanisms. Such a model has no tables.
+    # The arrays of a model that has them, without its list of mechanisms.
+    if type(held) is TableStore and held.q == q:
+        plan = _native_plan((held.columns(), held.table_arrays()), q, width, shots, counts)
+        if plan is not None:
+            return plan
     mechanisms = (*held.columns(), None, []) if type(held) is ModelStore else dem.mechanisms
     plan = _native_plan(mechanisms, q, width, shots, counts)
     if plan is not None:

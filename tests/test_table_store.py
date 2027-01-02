@@ -20,6 +20,8 @@ import pytest
 import sdim._backend as backend
 from sdim import Circuit
 from sdim._model_store import ModelStore, TableStore
+from sdim._poisson_build import build_plan
+from sdim._poisson_fired import build_fired_plan
 from sdim.dem import DetectorErrorModel, PauliTable
 from sdim.fault_count import _counted_mechanisms
 from sdim.reports import _dem_part
@@ -313,6 +315,152 @@ def test_no_numba():
             if q < 300:
                 dem.to_lines(approximate=True)
                 dem._line_arrays(True)
+        assert "numba" not in sys.modules
+    """
+    subprocess.run([sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=120)
+
+
+def _same_plan(made, expected):
+    for name in expected._fields:
+        x, y = getattr(made, name), getattr(expected, name)
+        if isinstance(y, np.ndarray):
+            assert (x.dtype, x.shape) == (y.dtype, y.shape) and np.array_equal(x, y), name
+        else:
+            assert x == y, name
+
+
+def _check_sampler(make):
+    """The plans and the alias tables of a model against those of the same model with a list. Returns the plan."""
+    dem, listed = make(), _listed(make())
+    store = dem.__dict__["mechanisms"]
+    assert type(store) is TableStore and type(listed.__dict__["mechanisms"]) is list
+    for counts in (False, True):
+        plan, expected = build_plan(dem, counts), build_plan(listed, counts)
+        _same_plan(plan, expected)
+    _same_plan(build_fired_plan(dem, plan), build_fired_plan(listed, expected))
+    for x, y in zip(dem._table_arrays(mixed=True), listed._table_arrays(mixed=True), strict=True):
+        assert x.dtype == y.dtype and np.array_equal(x, y)
+    return plan
+
+
+@pytest.mark.parametrize("q", PRIMES + COMPOSITE)
+def test_sampler_plans_are_those_of_the_python_code(q):
+    choices = 0
+    for seed in range(30):
+        c = _circuit(q, seed)
+        if type(_model(c).__dict__["mechanisms"]) is TableStore:
+            choices += len(_check_sampler(lambda: _model(c, merge=seed % 2 == 0)).choices)
+    assert choices
+
+
+@pytest.mark.parametrize("q", [2, 3, 2147483647, 6, 2147483646])
+@pytest.mark.parametrize("rates", [[1e-5] * 3, [2.0 ** -20, 1e-12], [.25] * 4, [1.0], [1e-25, .1], [1 - 2.0 ** -40], [5e-324, .5], [1 / 3, 2 / 3 - 2.0 ** -53],
+                                   [.3, .3, .3], [1 / 3, 1 / 3, 1 / 3], [.999, 1e-9]])
+def test_sampler_plans_of_rates_at_the_edge(q, rates):
+    """Sums of 1 or close to it, probabilities that fill 126 bits or more, and rows that no detector sees."""
+    for keys in ([(0, 1), (1, 0), (1, 1), (0, q - 1)], [(1, 1, 0, 0), (0, 0, 1, 0), (1, 0, 1, 1), (0, 1, 0, 1)]):
+        table = dict(zip(keys, rates))
+        if math.fsum(table.values()) > 1 or len(table) != len(rates) and q == 2:
+            continue
+
+        def make():
+            c = Circuit(3, q)
+            c.add_gate("N1" if len(keys[0]) == 2 else "N2", *range(len(keys[0]) // 2), pauli_probs=table)
+            c.add_gate("N1", 2, pauli_probs={(0, 1): .125})      # nobody sees it
+            c.add_gate("CNOT", 0, 1)
+            for i in range(2):
+                c.add_gate("M", i)
+                c.add_gate("DETECTOR", expr=f"rec[{i}]")
+            return _model(c)
+        # The detectors see no row of some of these tables.
+        if type(make().__dict__["mechanisms"]) is TableStore:
+            _check_sampler(make)
+
+
+def _drawn(sampler):
+    return [*sampler.sample(1), *sampler.sample(1500), *sampler.sample(700, return_fired=True)[:2], *sampler.sample(3),
+            *(part for part in sampler.sample(300, return_fired=True)[2])]
+
+
+@pytest.mark.parametrize("q", [2, 3, 2147483647, 6, 2147483646])
+def test_samples_are_those_of_a_list(q):
+    for seed in range(8):
+        dem = _model(_circuit(q, seed))
+        sampler = dem.compile_sampler(7)
+        listed = _listed(_model(_circuit(q, seed))).compile_sampler(7)
+        # The sampler keeps the model that it was made of.
+        dem.mechanisms.clear()
+        for x, y in zip(_drawn(sampler), _drawn(listed), strict=True):
+            assert np.array_equal(x, y) and x.dtype == y.dtype
+        dem = _model(_circuit(q, seed))
+        for x, y in zip(dem.sample(900, seed=3), _listed(_model(_circuit(q, seed))).sample(900, seed=3)):
+            assert np.array_equal(x, y)
+        assert type(dem.__dict__["mechanisms"]) is not TableStore or not dem.__dict__["mechanisms"].tables.made
+        drawn = []
+        for made in (_model(_circuit(q, seed)), _listed(_model(_circuit(q, seed)))):
+            sampler = made.compile_sampler(3)
+            fired = sampler.sample(60, return_fired=True)[2]
+            drawn.append([*sampler.apply_fired(fired), *sampler.sample_with_fault_count(1, 40)[:2]])
+        for x, y in zip(*drawn, strict=True):
+            assert np.array_equal(x, y)
+
+
+def test_threads_sample_one_model():
+    for q in (2, 3, 6):
+        expected = _listed(_model(_circuit(q, 3))).compile_sampler(4).sample(2000)
+        dem = _model(_circuit(q, 3))
+        found = []
+        start = threading.Barrier(6)
+
+        def work(number, dem=dem, found=found, start=start):
+            start.wait()
+            if number == 5:
+                len(dem.mechanisms)
+            found.append(dem.compile_sampler(4).sample(2000))
+
+        threads = [threading.Thread(target=work, args=(number,)) for number in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(found) == 6
+        for made in found:
+            assert all(np.array_equal(x, y) for x, y in zip(made, expected, strict=True))
+
+
+@pytest.mark.parametrize("q", [2, 3, 6])
+def test_merge_can_be_any_truth_value(q):
+    for merge in (0, 1):
+        assert _key(_model(_circuit(q, 2), merge=merge)) == _key(_model(_circuit(q, 2), merge=bool(merge)))
+
+
+def test_a_sampler_of_another_dimension_checks_the_tables():
+    for q, other in ((5, 3), (3, 5), (2, 3)):
+        results = []
+        for made in (_model(_circuit(q, 4)), _listed(_model(_circuit(q, 4)))):
+            made.dimension = other
+            results.append(_result(lambda: [x.tolist() for x in made.compile_sampler(1).sample(50)]))
+        assert results[0] == results[1]
+
+
+def test_samplers_need_no_numba_and_no_objects():
+    code = """
+        import sys
+        from tests.test_table_store import _circuit, _model
+        for q in (2, 3, 257, 2147483647, 6, 2147483646):
+            dem = _model(_circuit(q, 1))
+            sampler = dem.compile_sampler(1)
+            sampler.sample(1)
+            sampler.sample(1024)
+            dem.sample(1024, seed=2)
+            if q == 2:
+                dem.compile_sampler(1).sample(1024, bit_packed=True)
+            if q not in (6, 2147483646):
+                fired = sampler.sample(1024, return_fired=True)[2]
+                sampler.apply_fired(fired)
+            dem.compile_sampler(1).sample_with_fault_count(2, 30)
+            store = dem.__dict__["mechanisms"]
+            assert type(store).__name__ == "TableStore" and not store.tables.made
         assert "numba" not in sys.modules
     """
     subprocess.run([sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=120)

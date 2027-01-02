@@ -48,16 +48,20 @@ nb::object rows_of(const RowRules& r, const Plan& plan) {
                            static_cast<uint64_t>(r.q), r.nprime, r.per_word);
 }
 
-// `columns` are those of a ModelStore. None for a model that build_plan takes, or refuses.
+// `columns` are those of a ModelStore, and `tables` are the arrays of a TableStore or None. None for a model that build_plan
+// takes, or refuses.
 nb::object event_rows_of_model(nb::handle columns, int64_t q, int64_t width, int64_t shots, int64_t block_sources,
                                uint64_t limit, int rate_span, int64_t class_cells, int64_t per_word, nb::object rates,
                                nb::object slow_counts, int64_t stride, uint64_t start, uint64_t gamma,
-                               uint64_t stream, uint64_t nprime) {
+                               uint64_t stream, uint64_t nprime, nb::handle tables) {
     return rows_of({q, width, shots, block_sources, limit, rate_span, class_cells, per_word, std::move(rates),
                            std::move(slow_counts), stride, start, gamma, stream, nprime},
                    [&](const EventRules& rules, EventArrays& arrays) {
                        ModelColumnsView model;
-                       return model.read(columns.ptr()) && plan_of_columns(model, rules, arrays);
+                       TableArrays tabled;
+                       const bool any = !tables.is_none();
+                       return model.read(columns.ptr()) && (!any || tabled.read(tables, model.n_mech)) &&
+                              plan_of_columns(model, any ? &tabled : nullptr, rules, arrays);
                    });
 }
 
@@ -155,7 +159,7 @@ nb::object event_rows_of_list(nb::handle mechanisms, nb::handle type, int64_t q,
 void bind_poisson_new(nb::module_& m) {
     m.def("event_rows_of_model", &event_rows_of_model, "columns"_a, "q"_a, "width"_a, "shots"_a, "block_sources"_a,
           "limit"_a, "rate_span"_a, "class_cells"_a, "per_word"_a, "rates"_a, "slow_counts"_a,
-          "stride"_a, "start"_a, "gamma"_a, "stream"_a, "nprime"_a);
+          "stride"_a, "start"_a, "gamma"_a, "stream"_a, "nprime"_a, "tables"_a.none() = nb::none());
     m.def("event_rows_of_list", &event_rows_of_list, "mechanisms"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a,
           "block_sources"_a, "limit"_a, "rate_span"_a, "class_cells"_a, "per_word"_a, "rates"_a, "slow_counts"_a,
           "stride"_a, "start"_a, "gamma"_a, "stream"_a, "nprime"_a);

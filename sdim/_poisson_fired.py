@@ -16,7 +16,7 @@ import numpy as np
 from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
-from ._model_store import ModelStore
+from ._model_store import ModelStore, TableStore
 from ._poisson_build import (B_CELL, B_COUNT, B_EVERY, B_FIRST, B_KIND, B_MANY, B_ROOM, B_THRESHOLD, B_VALUES,
                              BLOCK_FIELDS, C_BITS, C_CELL, GUIDE_BITS, _class_order, _error_mechanism, _fill_cells,
                              _limbs, _listed_sources, _plan_rules, _prime_sources, _rate_words, _reduce_mechanisms,
@@ -321,7 +321,7 @@ def build_fired_plan(dem, plan) -> FiredPlan:
         return made
     flat = dem._flatten()
     n = len(flat[0])
-    # A model that holds arrays has no tables, and it doesn't need its list of mechanisms for this.
+    # A model that holds a ModelStore has no tables, and it doesn't need its list of mechanisms for this.
     mechanisms = None if type(dem.__dict__.get("mechanisms")) is ModelStore else dem.mechanisms
     entries, n_gens, rank, coord_ptr, coord = _coordinates(flat, q, prime)
     tabled = np.zeros(n, dtype=np.bool_)
@@ -396,12 +396,16 @@ def _native_fired_plan(dem, q: int, width: int, shots: int) -> FiredPlan | None:
     if native is None:
         return None
     held = dem.__dict__.get("mechanisms")
-    made = native.fired_plan(held.columns() if type(held) is ModelStore else dem.mechanisms, _error_mechanism(), q, width,
-                             shots, *_plan_rules(q, shots), _rate_words, _slow_counts)
+    if type(held) is TableStore and held.q == q:
+        model = held.columns(), held.table_arrays()
+    else:
+        model = held.columns() if type(held) is ModelStore else dem.mechanisms
+    made = native.fired_plan(model, _error_mechanism(), q, width, shots, *_plan_rules(q, shots), _rate_words, _slow_counts)
     if made is None:
         return None
-    marks, origin, form, forms, matrix, *zeros, numbers = made
-    return FiredPlan(marks, origin, _NO_ELEMENT, form, forms, matrix, *_NO_TABLES, *zeros, numbers)
+    marks, origin, form, forms, matrix, *zeros, numbers = made[:11]
+    element, *tables = made[11:] or (_NO_ELEMENT, *_NO_TABLES)
+    return FiredPlan(marks, origin, element, form, forms, matrix, *tables, *zeros, numbers)
 
 
 def _zero_blocks(rate, every, tabled, steps, shots: int) -> tuple:

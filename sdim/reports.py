@@ -179,8 +179,8 @@ def _faults_part(m) -> dict:
 
 def _dem_part(dem) -> dict:
     from ._model_store import ModelStore
-    from .dem import _held_arrays
-    held = _held_arrays(dem)
+    from .dem import _held_mechanisms
+    held = _held_mechanisms(dem)
     if isinstance(held, ModelStore):
         mechanisms, tables, generators, entries = len(held), held.num_tabled(), len(held.offset) - 1, len(held.target)
     else:
