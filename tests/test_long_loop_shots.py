@@ -311,6 +311,20 @@ def test_which_texts_go_to_the_columns_in_their_first_shot():
         assert not columns(start + ("".join(f"CX {k} {n - 1}\n" for k in range(n - 1)) + f"MR {n - 1}\n") * 300)
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="tests the C++ shot")
+def test_short_texts_on_few_qubits_need_many_lines_with_a_measurement():
+    native = _backend._native()
+
+    def columns(text):
+        return native.first_by_columns(native._CircuitCore.from_text(text, 2, 1 << 26))
+    for n in (8, 16, 31):
+        assert not columns("".join(f"H {k % n}\nM {k % n}\n" for k in range(512)) + "S 0\n" * 600)
+        assert columns("".join(f"H {k % n}\nM {k % n}\n" for k in range(600)))
+        # Many records, and few lines with them.
+        every = " ".join(map(str, range(n)))
+        assert not columns(f"H {every}\nM {every}\n" * 300 + "S 0\n" * 600)
+
+
 _SHORT = [["X 0"], ["M 0"], ["H 0", "M 0"], ["H 0", "M 0", "H 0"], ["CX 0 1 2 1", "MR 1"], ["H 1", "CX 1 2", "M 1 2"], ["H 0 0", "M 0"],
           ["H 2", "R 2", "CX 2 0"]]
 
