@@ -261,6 +261,20 @@ def test_random_layers_before_a_written_out_code(n, front):
     assert np.array_equal(row, other) and left == left_other
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="tests the C++ shot")
+def test_unused_qubits_cost_no_time():
+    """A coin on one of many qubits goes to the columns of the tableau, where each qubit takes its share of every gate."""
+    def seconds(n):
+        text, best = "R 0\nH 0\nM 0\n" * 4000 + f"M {' '.join(map(str, range(n)))}\n", 1e9
+        for _ in range(5):
+            program = Program(from_stim(text))
+            start = perf_counter()
+            program.sample_measurements(1, method="tableau")
+            best = min(best, perf_counter() - start)
+        return best
+    assert seconds(800) < 6 * seconds(64)
+
+
 _SHORT = [["X 0"], ["M 0"], ["H 0", "M 0"], ["H 0", "M 0", "H 0"], ["CX 0 1 2 1", "MR 1"], ["H 1", "CX 1 2", "M 1 2"], ["H 0 0", "M 0"],
           ["H 2", "R 2", "CX 2 0"]]
 
@@ -278,6 +292,7 @@ def test_short_loops_inside_a_loop(q, rounds):
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
+@pytest.mark.skipif(_backend._native() is None, reason="tests the C++ shot")
 @pytest.mark.parametrize("body", ["X 0\nM 0 70", "X 0\nMR 0 70\nX 1\nM 1"])
 def test_ctrl_c_ends_a_long_loop_on_few_qudits(body):
     # The idle qudit 70 is left out, and the steps on the few others have to count as work too.

@@ -436,9 +436,9 @@ bool many_random_rows(const CircuitCore& core) {
 // Looks at a few rows in eight places, as if the rows between them weren't there, and compares the records of the places with and without
 // random layers.
 bool random_all_over(const CircuitCore& core) {
-    constexpr std::int64_t kPlaces = 8, kRows = 40;
+    constexpr std::int64_t kPlaces = 8, kRows = 40, kLeast = 3;
     SurelyRandom random(core);
-    std::int64_t with = 0, without = 0;
+    std::int64_t with = 0, without = 0, places = 0;
     for (std::int64_t place = 0; place < kPlaces; ++place) {
         const std::int64_t begin = core.rows() * place / kPlaces, end = std::min(begin + kRows, core.rows() * (place + 1) / kPlaces);
         std::int64_t layers = 0, measured = 0, records = 0;
@@ -449,9 +449,11 @@ bool random_all_over(const CircuitCore& core) {
             }
             layers += random(row);
         }
-        (8 * layers > measured ? with : without) += records;
+        const bool most = 8 * layers > measured;
+        (most ? with : without) += records;
+        places += most;
     }
-    return with >= without;
+    return with >= without && places >= kLeast;         // a code with wide checks has few records in each place
 }
 
 // Whether the first tableau shot of a circuit on qubits runs by columns. Needs no GIL.
@@ -485,10 +487,11 @@ bool first_by_columns(const CircuitCore& core) {
     const std::int64_t records = core.totals().records, random = likely.records;
     const bool mostly = 4 * random >= records && random;
     if (rewritten) return mostly;
-    if (n <= kSmallColumns && !narrow && mostly) return true;
+    if (n <= kSmallColumns && !narrow && mostly && likely.layers <= kLayers) return true;
     if (n <= kSmallColumns && (likely.layers > kLayers || (rows && records > kLayers && many_random_rows(core))) && random_all_over(core))
         return !narrow || !loops();
     if (narrow) return false;
+    if (n <= kSmallColumns && likely.layers > kLayers && random < kPerLayer * likely.layers) return false;
     if (n > kSmallColumns && likely.layers > kLayers && random < kPerLayer * likely.layers &&
         likely.passes * likely.used > (likely.pairs >= random ? kPasses : kPassesAlone) * random) return false;
     if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;

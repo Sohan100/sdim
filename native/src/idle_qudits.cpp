@@ -14,8 +14,9 @@ using I64 = std::int64_t;
 
 constexpr I64 kLeastQudits = 64;        // smaller circuits don't take much memory
 // Writing a row again takes as long as about 600 of the n * n entries that a state of n qudits needs, so a long text on few qudits
-// stays as it is. From kManyQudits on it is for the memory, which is 128 MB there.
+// with few random outcomes stays as it is. Each random outcome takes longer with more qudits. From kManyQudits on it is for the memory, which is 128 MB there.
 constexpr I64 kEntriesPerRow = 600, kManyQudits = 16384;
+constexpr I64 kLeastSymbols = 192;      // from here on a random outcome of q > 2 takes longer with the idle qudits
 
 // Whether the gate leaves a |0> as it is, up to a phase: I, Z, Z_INV, P, P_INV, M and RESET.
 bool keeps_zero(I32 gate) {
@@ -25,12 +26,42 @@ bool is_left_out(I32 gate) {
     return gate == kCoreTick || gate == kCoreN1 || gate == kCoreN2 || gate == kCoreDetector || gate == kCoreObservable;
 }
 
+// Whether an eighth of the measurements in a few hundred rows, from eight places of the circuit, come after an odd number of H on
+// their qudit, so that their outcome is mostly random.
+bool often_random(const CircuitCore& core) {
+    constexpr I64 kPlaces = 8, kRows = 32;
+    std::vector<std::uint8_t> open(static_cast<std::size_t>(core.qudits()));
+    I64 measured = 0, random = 0;
+    for (I64 place = 0; place < kPlaces; ++place) {
+        const I64 begin = core.rows() * place / kPlaces, end = std::min(begin + kRows, core.rows() * (place + 1) / kPlaces);
+        for (I64 row = begin; row < end; ++row) {
+            const I32 gate = core.kind(row).gate;
+            const bool turns = gate == 5 || gate == 6, across = gate == kCoreMX;            // H and its inverse
+            if (!turns && !across && gate != kCoreM && gate != kCoreReset && gate != kMeasureReset) continue;
+            for (const I32 *w = core.words() + core.start(row), *const last = core.words() + core.end(row); w != last; ++w) {
+                std::uint8_t& one = open[static_cast<std::size_t>(*w)];
+                if (turns) {
+                    one ^= 1;
+                    continue;
+                }
+                if (gate != kCoreReset) {
+                    ++measured;
+                    random += one != across;
+                }
+                one = across;
+            }
+        }
+    }
+    return random && 8 * random >= measured;
+}
+
 }  // namespace
 
 std::shared_ptr<const CircuitCore> without_idle_qudits(const CircuitCore& core) {
     const I64 n = core.qudits();
     if (n < kLeastQudits || core.in_loop()) return {};
-    if (n < kManyQudits && n * n < kEntriesPerRow * core.rows() && core.totals().operations <= 12 * core.word_count()) return {};
+    if (n < kManyQudits && n * n < kEntriesPerRow * core.rows() && core.totals().operations <= 12 * core.word_count() &&
+        ((core.dimension() != 2 && n < kLeastSymbols) || !often_random(core))) return {};
     const I64 most = 3 * n / 4 - 1;             // the qudits in use, or it isn't worth it
     std::vector<I32> place(static_cast<std::size_t>(n), 0);
     I64 used = 0;
