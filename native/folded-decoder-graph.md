@@ -458,7 +458,7 @@ graph. The whole graph with its tables can decode many shots up to 3 times as fa
 15 events for each edge, while that graph takes less than 1 GiB. Events of
 detectors that are left out (below) cost the short graph next to nothing, but each call takes about 30 us more there. So up to
 600 of them count in each call and the others don't. We take their share from the number of detectors. Where half of them
-are left out, large calls wait for 30 events of any kind and small ones for 15. It also does when more than half of the shots needed the
+are left out, large calls wait for 30 events of any kind and small ones for 15. Matching also changes over when more than half of the shots needed the
 whole graph for a tie. At q > 2, a call of up to 64 shots with up to 64 events takes 20 to 60 us longer on the short graph. So the
 decoder of a loop makes the whole one after 256 of them, and one more for each 64 detectors. Eight calls without an event count
 as one. Then a call with fewer than 16 events goes straight to the whole graph, and larger ones first drop the events of

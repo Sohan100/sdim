@@ -53,7 +53,7 @@ class FoldedUnread {
     bool empty() const { return steps_.empty(); }
     // The detectors of G.
     int64_t size() const { return size_; }
-    // How many detectors of G are marked, and the most of them among `span` detectors in a row.
+    // No more detectors of G than this are marked, counted in whole passes, and no more of `span` detectors in a row.
     int64_t marked() const { return marked_; }
     int64_t marked_within(int64_t span) const { return std::min(marked_, (span / pass_ + 2) * per_pass_ + at_ends_); }
     // So many detectors in a row have no more than `marked` of them.
