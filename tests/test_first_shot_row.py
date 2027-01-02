@@ -806,6 +806,27 @@ def test_wide_circuits_with_noise_take_no_shot(n, text, noisy, monkeypatch):
     same(*left)
 
 
+@pytest.mark.parametrize("noisy", [True, False])
+@pytest.mark.parametrize("operations", [100, 1200])
+@pytest.mark.parametrize("n", [256, 257, 1023])
+def test_wide_circuits_without_noise_take_no_shot(n, operations, noisy, monkeypatch):
+    """Above 256 qubits their plan comes from the forms. It takes as long after a shot, so the first call makes it."""
+    def make():
+        rng, circuit = random.Random(n), Circuit(n, 2)
+        for _ in range(operations // 25):
+            circuit.add_gate(rng.choice(["H", "M", "RESET"]), rng.sample(range(n), 25))
+            if noisy:
+                circuit.add_gate("N1", rng.randrange(n), prob=.01, noise_channel="d")
+        circuit.add_gate("M", list(range(0, n, 20)))
+        return circuit
+    make = with_object(make)
+    used = ways(monkeypatch)
+    rows = both_ways(make, 7, dtype=np.int64, _reset_columns=False)
+    assert ("shot" in used) is (noisy or n == 256)
+    assert ("plan" in used) is (not noisy and n > 256)
+    same(*rows)
+
+
 @pytest.mark.parametrize("change", ["copy", "deepcopy", "instructions"])
 def test_a_search_goes_when_its_circuit_has_changed(change):
     """A first call at a large q keeps its search for the next call, and a call after an edit drops it."""
