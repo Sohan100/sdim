@@ -304,6 +304,25 @@ def test_a_copy_takes_the_present_weights(q, loaded, monkeypatch):
     assert decoder.decode_shots(row).tolist() == [[1]]
 
 
+@pytest.mark.parametrize("q", [3, 2147483647])
+def test_later_batches_of_an_uneven_graph(q):
+    """Large batches ask once whether the weights are equal. A copy with other weights asks again."""
+    decoder = matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=2, num_observables=1, edge_u=np.array([0, 1, 0]), edge_v=np.array([-1, -1, 1]),
+        edge_cu=np.array([1, 1, 1]), edge_cv=np.array([0, 0, q - 1]), edge_obs=np.array([[0], [0], [1]]),
+        edge_weight=np.array([1.0, 1.0, 10.0]), matching_passes=2)
+    rows = np.zeros((matching._LIFT_BATCH, 2), np.int64)
+    rows[::7] = 1, q - 1
+    for _ in range(3):
+        assert not decoder.decode_shots(rows).any()
+    assert decoder._row_lift(True) is None
+    decoder.edge_weight[:] = 1.0
+    assert not decoder.decode_shots(rows).any()         # the first call fixed the graph
+    for copied in (copy.deepcopy(decoder), pickle.loads(pickle.dumps(decoder))):
+        for _ in range(3):
+            assert copied.decode_shots(rows).ravel().tolist() == rows[:, 0].tolist()
+
+
 def test_fixed_dimension_on_sparse_and_recorded_rows(monkeypatch):
     build = _uniform_model(3)
     reference = build()

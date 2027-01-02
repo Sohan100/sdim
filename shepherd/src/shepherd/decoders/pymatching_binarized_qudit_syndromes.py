@@ -295,6 +295,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             state.pop("_unread", None)
             state.pop("_first_bounds", None)
             state.pop("_fixed_edges", None)
+            if "_matching" in state and not self._batch and self.dimension > 2:
+                self._fix_edges()
             if "_adj_start" in state:
                 for name in _LIFT:
                     state.pop(name, None)
@@ -369,6 +371,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         edges = self
         fixed = self.__dict__.get("_fixed_edges")
+        if fixed is None and not self._batch and type(self) is CompiledMatchingDecoder and self.dimension > 2:
+            fixed = self._fix_edges()
         if fixed is not None:
             # The first call fixes the graph, also if it needed none. Later changes of the arrays do not count.
             edges = object.__new__(CompiledMatchingDecoder)
@@ -398,6 +402,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # path. Rebuild only the graph needed for the next matching call.
         self._certified = self._first[0] = False
         self._packed = None, False
+
+    def _fix_edges(self) -> tuple:
+        """Keeps the edges that the graph is made from, so that later changes of the arrays do not count."""
+        return self.__dict__.setdefault("_fixed_edges", (np.array(self.edge_u), np.array(self.edge_v),
+                                                         np.array(self.edge_weight), self.dimension))
 
     def _lift_graph(self):
         """Endpoints, weights and dimension used by both the graph and its lift."""
@@ -822,8 +831,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 answer = quiet(detections, self.num_detectors, self.num_observables)
                 if answer is not None:
                     if lift is None:
-                        self.__dict__.setdefault("_fixed_edges", (np.array(self.edge_u), np.array(self.edge_v),
-                                                                  np.array(self.edge_weight), self.dimension))
+                        self._fix_edges()
                         self._lift_rows = None, quiet
                     return answer
         # A short call with the same graphs as the last one needs no more checks (see `_row_lift`).
@@ -899,8 +907,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # until the graph is loaded. Keep the cell separate so recovery can discard it.
         # The edges that the graph will get are those of this call.
         if fixed is None:
-            state.setdefault("_fixed_edges", (np.array(self.edge_u), np.array(self.edge_v),
-                                              np.array(self.edge_weight), self.dimension))
+            self._fix_edges()
         # The length bounds, remaining budget and direct solver share the same lifetime.
         state.setdefault("_first_bounds", [None, _FIRST_BUDGET, None])
         if "_matching" in state:  # another thread finished loading the graph while the keys were sorted
@@ -1023,11 +1030,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if large:
             # Let a first batch use the same solver as a later one. Leave other graphs
             # and callbacks to the general lift, which can group repeated event sets.
-            _, _, w, q = self._lift_graph()
+            graph = self._lift_graph()
+            if self.__dict__.get("_uneven") is graph:       # fixed edges keep their answer
+                return None
+            _, _, w, q = graph
             if (type(self) is not CompiledMatchingDecoder or type(q) is not int
                     or q <= 2 or type(w) is not np.ndarray or w.ndim != 1
                     or not 0 < w.size <= _BLOCK_ENTRIES
                     or w.dtype != np.float64 or not np.all(w == w[0])):
+                self._uneven = graph
                 return None
             lift = self._row_lift(False)
             return lift if getattr(lift, "_uniform", False) else None
@@ -2490,8 +2501,8 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
 _DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
-            "_costs", "_first", "_first_bounds", "_fixed_edges", "_original_matching", "_num_nodes", "_matchable",
-            "_shots_tables") + _LIFT
+            "_costs", "_first", "_first_bounds", "_fixed_edges", "_uneven", "_original_matching", "_num_nodes",
+            "_matchable", "_shots_tables") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.
