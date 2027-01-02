@@ -267,6 +267,7 @@ class _EventRows(SmallCalls, kernel.EventStream):
         self._next = stop
         return sparse, obs
 
+
 # The classes of mechanisms that are arrays, which never change.
 _STORES = (ModelStore, TableStore)
 
@@ -412,7 +413,7 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     try:
         rows = native_stream(dem, held, seed)
     except (TypeError, ValueError):
-        if not _fixed(held, q):
+        if not _fixed(held, dem.dimension):
             raise
         rows = None         # the default walk samples the model or says what is wrong with it
     if rows is None:

@@ -443,6 +443,20 @@ def test_a_sampler_of_another_dimension_checks_the_tables():
         assert results[0] == results[1]
 
 
+@pytest.mark.parametrize("q", [2, 3, 6])
+@pytest.mark.parametrize("error", [ValueError, TypeError])
+def test_an_error_of_the_native_stream(q, error, monkeypatch):
+    def refuses(*_):
+        raise error("no stream")
+
+    expected = _listed(_model(_circuit(q, 2))).compile_sampler(5).sample(200)
+    monkeypatch.setattr("sdim._dem_event_sampler.native_stream", refuses)
+    made = _model(_circuit(q, 2)).compile_sampler(5).sample(200)
+    assert all(np.array_equal(x, y) for x, y in zip(made, expected, strict=True))
+    with pytest.raises(error, match="no stream"):
+        _listed(_model(_circuit(q, 2))).compile_sampler(5)
+
+
 def test_samplers_need_no_numba_and_no_objects():
     code = """
         import sys
