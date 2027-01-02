@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A fork in Python 3.11 no longer ends the process with a segmentation fault now and then while another thread runs its first noisy shot.
 - A forked child can also use an object that another thread was using if a signal handler raised an error right before the fork. It waited forever before.
+- A fork goes on waiting for a module of sdim that another thread loads after up to three errors of a signal handler. The first one ended the wait, and the child could then wait forever. Ctrl+C still ends it.
+- On Python 3.11, a fork while another thread makes the first call and loads NumPy for it could leave a child that waits forever. The fork now also waits while `pickle` and `copy` look for `org.python.core`.
 - A fork while another thread loads several modules of sdim waits up to a second for each of them, and ten seconds for all. It waited a second for all, which is too short where Python compiles the modules each time, and the child could then wait forever for one of them.
 
 ## [1.0.0] - 2024-09-19

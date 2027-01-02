@@ -4191,13 +4191,17 @@ _reading_frames, _undisturbed = (while_paused, _off_inside) if sys.version_info 
 def _loads_a_module(ident, thread):
     """
     Whether the thread `ident`, with these frames from the innermost out, is loading a module of sdim, or one of Python or NumPy for
-    a call of sdim. If so this is its name, or True between two of them. The lock of that module would stay held in a child, whose first call that needs it then waits for ever.
+    a call of sdim. If so this is its name, or True between two of them. The lock of that module would stay held in a child, whose
+    first call that needs it then waits for ever.
 
     A load of numba or another package doesn't count. It can need a lock that the fork handlers of `logging` or
     `concurrent.futures` have taken by now, and so could not go on, and it can add fork handlers in the middle of the fork.
-    Nor does a thread that waits for a module which another one loads, as that one is looked at too.
+    What a module of Python imports from elsewhere at its top level is only a try, as `org.python.core` in `pickle` of Python 3.11,
+    and counts as a part of that module. Nor does a thread count that waits for a module which another one loads, as that one is
+    looked at too.
     """
     load, inner = False, thread[0]
+    foreign = 0         # 1 after a module from elsewhere, until the frame that imports it. Then 2 until the name of that frame's module.
     if _SAME_TEXT(_IMPORT_FILE, inner.f_code.co_filename) and inner.f_code.co_name == "acquire":
         if getattr(_undisturbed(getattr, inner, "f_locals").get("self"), "owner", None) not in (None, ident):
             return False
@@ -4208,14 +4212,20 @@ def _loads_a_module(ident, thread):
                 full = _undisturbed(getattr, frame, "f_locals").get("name")
                 full = str.__str__(full) if issubclass(type(full), str) else ""
                 name = full.partition(".")[0]
-                if name == _PACKAGE:
-                    return load or full
-                if name != "numpy" and (name not in sys.stdlib_module_names or name in ("logging", "concurrent")):
+                python = name in sys.stdlib_module_names
+                if name in ("logging", "concurrent") or foreign == 2 and not python:
                     return False
                 load = load or full
-        elif load and str.startswith(code.co_filename, _SDIM_DIRECTORY):
+                if name == _PACKAGE:
+                    return load
+                foreign = 0 if python or name == "numpy" else 1
+        elif foreign == 1:
+            if code.co_name != "<module>":
+                return False
+            foreign = 2
+        elif load and not foreign and str.startswith(code.co_filename, _SDIM_DIRECTORY):
             return load
-    return ident in _LOADING        # about to begin the load, or between two modules of it
+    return not foreign and ident in _LOADING        # about to begin the load, or between two modules of it
 
 
 def _threads_before_a_fork(me) -> tuple:
@@ -4226,9 +4236,9 @@ def _threads_before_a_fork(me) -> tuple:
                 return [], None
             threads = _frames_of_threads()
             mine = threads.pop(me)
-            loads = [_loads_a_module(ident, thread) for ident, thread in threads.items()]
+            loads = [load for ident, thread in threads.items() if (load := _loads_a_module(ident, thread))]
             # In a fork from the inside of a load, such as by a signal handler, the other threads may wait for that load.
-            return list(threads.values()), loads if any(loads) and not _loads_a_module(me, mine) else None
+            return list(threads.values()), loads if loads and not _loads_a_module(me, mine) else None
         except Exception:
             pass
     return [], None
@@ -4251,26 +4261,40 @@ def _before_fork() -> None:
     me = get_ident()
     if me in _FORK_FOUND:       # the second run, see below
         return
-    start, last = _monotonic(), None
+    start, last, error = _monotonic(), None, None
     until = _FORK_UNTIL.setdefault(me, start + _LOAD_SECONDS)
-    try:
-        while True:
-            _FORKING.append(me)     # before the look: from here on no other thread takes a lock (see sdim._locks)
-            # All frames before anything else is read, which takes longer.
-            threads, loads = _reading_frames(_threads_before_a_fork, me)
-            if loads != last and until:     # the next module, and no Ctrl+C before
-                last, until = loads, min(_monotonic() + _LOAD_SECONDS, start + _ALL_LOADS * _LOAD_SECONDS)
-            if not loads or _monotonic() > until:
-                found = _reading_frames(_locks_of_threads, threads)
-                # A thread can have begun to load a module since the first look.
-                if _monotonic() > until or not _reading_frames(_loads_since, me, threads):
-                    break
-            _let_go_on(me)          # a module that loads can need a lock of its own
-            _sleep(0.0002)
-    except BaseException:       # Ctrl+C ends the wait, also that of the second run
-        _FORK_UNTIL[me] = 0.0
-        raise
+    for _ in range(_FORK_TRIES):
+        try:
+            while True:
+                _FORKING.append(me)     # before the look: from here on no other thread takes a lock (see sdim._locks)
+                # All frames before anything else is read, which takes longer.
+                threads, loads = _reading_frames(_threads_before_a_fork, me)
+                if loads != last and until:     # the next module, and no Ctrl+C before
+                    last, until = loads, min(_monotonic() + _LOAD_SECONDS, start + _ALL_LOADS * _LOAD_SECONDS)
+                if not loads or _monotonic() > until:
+                    found = _reading_frames(_locks_of_threads, threads)
+                    # A thread can have begun to load a module since the first look.
+                    if _monotonic() > until or not _reading_frames(_loads_since, me, threads):
+                        break
+                _let_go_on(me)          # a module that loads can need a lock of its own
+                _sleep(0.0002)
+            break
+        except Exception as one:        # of a signal handler
+            error = one
+        except BaseException:           # Ctrl+C ends the wait, also that of the second run
+            _FORK_UNTIL[me] = 0.0
+            raise
+    else:
+        try:
+            raise error
+        finally:
+            error = None
     _FORK_FOUND[me] = found
+    if error is not None:
+        try:
+            raise error     # Python reports it and goes on with the fork
+        finally:
+            error = None    # which would keep the frames of the other threads in a cycle
 
 
 # The ids of the types of most variables of a module or frame, in which `_fork_locks_of` finds nothing. The types themselves would be

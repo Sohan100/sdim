@@ -338,6 +338,52 @@ other.join(60)
 """)
 
 
+def test_a_fork_waits_while_a_module_of_python_tries_another_package(tmp_path):
+    """As `pickle` and `copy` of Python 3.11 do with `org.python.core`."""
+    (tmp_path / "this.py").write_text("try:\n    import package_of_a_test.core\nexcept ImportError:\n    pass\n")
+    (tmp_path / "package_of_a_test").mkdir()
+    (tmp_path / "package_of_a_test" / "__init__.py").write_text("")
+    (tmp_path / "package_of_a_test" / "core.py").write_text("import json\n")
+    run("""
+slow = "package_of_a_test.core"
+def during():
+    time.sleep(.3)
+sys.path.insert(0, sys.argv[1])
+exec(compile("def call():\\n    import this", circuit._SDIM_DIRECTORY + "of_a_test.py", "exec"))
+other = start(call)
+assert inside.wait(60)
+assert child_loads("this") == 0
+assert done.is_set()
+other.join(60)
+""", str(tmp_path))
+
+
+@pytest.mark.parametrize("errors", [1, 2, 4])
+def test_a_fork_waits_on_after_errors_of_a_signal_handler(errors):
+    run("""
+errors, seen = int(sys.argv[1]), []
+slow = "sdim._diagrams"
+def during():
+    time.sleep(.6)
+def handler(*_):
+    if len(raised) < errors:
+        raised.append(1)
+        raise RuntimeError("from a handler")
+    signal.setitimer(signal.ITIMER_REAL, 0)
+raised = []
+signal.signal(signal.SIGALRM, handler)
+sys.unraisablehook = lambda one: seen.append(one.exc_type)
+other = start(sdim._locks.load_first, lambda: importlib.import_module(slow))
+assert inside.wait(60)
+signal.setitimer(signal.ITIMER_REAL, .05, .05)
+assert child_loads(slow) == 0
+assert done.is_set() and len(raised) == errors
+assert seen and set(seen) == {RuntimeError}
+assert not circuit._FORKING and not circuit._FORK_FOUND and not circuit._FORK_UNTIL
+other.join(60)
+""", str(errors))
+
+
 # Ctrl+C before each instruction of what runs around a fork, while another thread holds locks of a circuit and a Program.
 # Python drops the exception there. `where` is "child", or "parent" for what runs before a fork and in the parent.
 STOPS = """
