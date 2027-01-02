@@ -708,6 +708,35 @@ nb::tuple match_regions(I64In1 shot_ptr, I64In1 events, I64In1 values, int64_t g
                           sdim_native::numpy_array(std::move(val), static_cast<std::size_t>(left)));
 }
 
+// The events of shots that `unread` does not mark, as (offsets, detectors, values).
+nb::tuple match_read_events(I64In1 shot_ptr, I64In1 events, I64In1 values, const FoldedUnread& unread) {
+    const int64_t shots = static_cast<int64_t>(shot_ptr.shape(0)) - 1, count = static_cast<int64_t>(events.shape(0));
+    const int64_t* ptr = shot_ptr.data();
+    if (shots < 0 || values.shape(0) != events.shape(0) || ptr[0] != 0 || ptr[shots] != count)
+        throw std::invalid_argument("match_read_events: arrays of the wrong shape");
+    sdim_native::RawArray<int64_t> det(static_cast<std::size_t>(count)), val(static_cast<std::size_t>(count));
+    sdim_native::RawArray<int64_t> at(static_cast<std::size_t>(shots) + 1);
+    int64_t left = 0;
+    {
+        nb::gil_scoped_release release;
+        at[0] = 0;
+        for (int64_t s = 0; s < shots; ++s) {
+            if (ptr[s + 1] < ptr[s] || ptr[s + 1] > count) throw std::invalid_argument("match_read_events: invalid offsets");
+            for (int64_t e = ptr[s]; e < ptr[s + 1]; ++e) {
+                const int64_t t = events.data()[e];
+                if (t < 0 || t >= unread.size()) throw std::invalid_argument("match_read_events: invalid event list");
+                det[left] = t;
+                val[left] = values.data()[e];
+                left += unread.steps(t) == 0;
+            }
+            at[s + 1] = left;
+        }
+    }
+    return nb::make_tuple(sdim_native::numpy_array(std::move(at), static_cast<std::size_t>(shots) + 1),
+                          sdim_native::numpy_array(std::move(det), static_cast<std::size_t>(left)),
+                          sdim_native::numpy_array(std::move(val), static_cast<std::size_t>(left)));
+}
+
 }  // namespace
 
 namespace sdim_native {
@@ -727,6 +756,8 @@ void bind_decode_match_folded(nb::module_& m) {
           "passes, or None.");
     m.def("match_regions", &match_regions, "shot_ptr"_a.noconvert(), "events"_a.noconvert(), "values"_a.noconvert(),
           "gap"_a, "unread"_a.none() = nb::none(), "The events of shots in sets with more than `gap` detectors between them.");
+    m.def("match_read_events", &match_read_events, "shot_ptr"_a.noconvert(), "events"_a.noconvert(),
+          "values"_a.noconvert(), "unread"_a, "The events of shots without those that no observable can see.");
     m.def("folded_match", &make_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graphs of a few passes that decode_match_folded reads.");
     m.def("decode_match_folded", &decode_match_folded, "folded"_a, "shot_ptr"_a.noconvert(), "events"_a.noconvert(),

@@ -456,12 +456,13 @@ piece. At 12,000 to 15,000 edges its batches were up to 28 % slower there, from 
 +8 % or faster. Matching at q = 2 takes it from 5 times the passes of the piece on, where making it takes as long as making the whole
 graph. The whole graph with its tables can decode many shots up to 3 times as fast. So matching changes over to it after
 15 events for each edge, while that graph takes less than 1 GiB. Events of
-detectors that are left out (below) don't count, as they cost the short graph next to nothing. We take their share from the
-number of detectors, so where half of them are left out it waits for 30 events of any kind. It also does when more than half of the shots needed the
+detectors that are left out (below) cost the short graph next to nothing, but each call takes about 30 us more there. So up to
+600 of them count in each call and the others don't. We take their share from the number of detectors. Where half of them
+are left out, large calls wait for 30 events of any kind and small ones for 15. It also does when more than half of the shots needed the
 whole graph for a tie. At q > 2, a call of up to 64 shots with up to 64 events takes 20 to 60 us longer on the short graph. So the
 decoder of a loop makes the whole one after 256 of them, and one more for each 64 detectors. Eight calls without an event count
-as one. Then a call with fewer than 16 events goes straight to the whole graph, and larger ones are still cut into regions if
-detectors are left out. From 1 GiB on, which is about 9,900 rounds at d = 5, only rounded shots and ties with very many events around them can still ask for it.
+as one. Then a call with fewer than 16 events goes straight to the whole graph, and larger ones first drop the events of
+detectors that are left out. From 1 GiB on, which is about 9,900 rounds at d = 5, only rounded shots and ties with very many events around them can still ask for it.
 
 **Dense shots without a boundary.** On a code without a boundary, a shot with many events can be one part from end to end. Each longer graph solved it
 again, up to the whole one. One shot with events on half of the detectors of a ring of 4 checks took 22 s at 4,000 rounds. Now matching goes to the whole graph after one longer
@@ -620,7 +621,7 @@ The stream has tiles of 4,096 shots, four times those of other samplers, because
 **The loop.** Each thread takes a piece of the batch of some 20,000 events, draws it, decodes it, counts its errors and forgets it.
 A detector takes up to 4 bytes at large q while rows are drawn, so a long piece is drawn in parts of 7 MiB. One call decodes them together. So a batch
 holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. At q = 2 the matching decoder
-makes the whole graph after 15 events for each of its edges, without those it leaves out, if that graph is not too large, because it decodes faster from there on.
+makes the whole graph after 15 events for each of its edges, without most of those it leaves out, if that graph is not too large, because it decodes faster from there on.
 Then the task goes on as one without loops, with the sampler of the written-out model. `collect` knows the most shots that it
 will ask for. The first batch goes by passes and says how many events a shot has. If the shots that are left will be enough for the
 switch, the task goes over after that batch. A batch that is large enough by itself goes over after its first piece, which is a small one in

@@ -343,8 +343,9 @@ _BYTES_PER_EDGE = 1000
 # With `as_whole` at q = 2 both graphs give one prediction. The short one is ready sooner and takes up to 0.1 us
 # more for each event, and the whole one with its tables takes about 1.5 us for each edge to make. So a decoder
 # changes over after so many events per edge, but only below `_FLAT_MEMORY`. Events that the short one leaves out because no
-# observable can see them cost it next to nothing, so they don't count.
-_EVENTS_PER_EDGE = 15
+# observable can see them cost it next to nothing, so they don't count. But each call also takes about 30 us more than on the
+# whole graph. So up to 600 of them in a call do count, and small calls change over as if nothing was left out.
+_EVENTS_PER_EDGE, _LEFT_OUT_PER_CALL = 15, 600
 # With `as_whole` at q = 2, a shot that is too long for the graph after so many doublings goes to the whole one.
 _DOUBLINGS = 1
 # An event that lifting leaves over goes to the boundary, or as far to another one. sdim's kernel adds up to
@@ -361,8 +362,8 @@ _LIFT_VALUES = 1 << 22
 # for more of them. After this many such calls, and one more for each 64 detectors, it makes the whole graph. Eight calls
 # without an event count as one.
 _SHORT_SHOTS, _SHORT_EVENTS, _SHORT_CALLS = 64, 64, 256
-# With the whole graph made, a call with fewer events than this is not worth the time to cut it into regions.
-_FEWEST_TO_CUT = 16
+# With the whole graph made, a call with fewer events than this is not worth the time to look for those to leave out.
+_FEWEST_TO_LOOK = 16
 _NO_COUNTS = (0, 0, 0, 0)
 
 
@@ -959,17 +960,12 @@ class FoldedMatching(_Folded):
     def _whole_pays(self, events: int, to_come: float = 0) -> bool:
         if not self._as_whole:
             return False
+        if self._unread is not None:            # their share is taken from the detectors
+            events -= max(0, events * self._unread.marked // self.num_detectors - _LEFT_OUT_PER_CALL)
         self._seen += events
         edges = self.passes * self.period.edges
-        return (self._seen + to_come > self._enough_events() and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
+        return (self._seen + to_come > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
                 or self._whole is not None and 2 * self._ties > self._shots)
-
-    def _enough_events(self) -> float:
-        """The events that make up for the time to make the whole graph."""
-        enough = _EVENTS_PER_EDGE * self.passes * self.period.edges
-        if self._unread is not None:            # the share of the events that are left is taken from the detectors
-            enough *= self.num_detectors / max(1, self.num_detectors - self._unread.marked)
-        return enough
 
     def _leaps(self, levels: list) -> bool:
         # Without a boundary a dense shot can be one part from end to end, and every longer graph solves it again.
@@ -1556,11 +1552,11 @@ class _LoopMatching(FoldedMatching):
             return out, counts
         if record is not None:
             return self._decode_whole(np.arange(shots), ptr, det, val, record), counts
-        if det.size < 1 << 31 and (self._whole is None or self._unread is not None and det.size >= _FEWEST_TO_CUT):
+        if self._whole is None and det.size < 1 << 31:
             at, row, first, last, det, val = self._regions(ptr, det, val)
             if not det.size:
                 return out, counts
-            placed = self._place_regions(first, last) if self._whole is None else None
+            placed = self._place_regions(first, last)
             if placed is not None:
                 level, move = placed
                 here = det - np.repeat(move * self.period.detectors, np.diff(at))
@@ -1578,6 +1574,8 @@ class _LoopMatching(FoldedMatching):
                 return out, counts
             # The offsets of the shots, without the events that were left out.
             ptr = at[np.searchsorted(row, np.arange(shots + 1))]
+        elif self._unread is not None and det.size >= _FEWEST_TO_LOOK:
+            ptr, det, val = sdim_native().match_read_events(ptr, det, val, self._unread)
         return self._whole_graph()._lift_sparse(ptr, det, val), counts
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:

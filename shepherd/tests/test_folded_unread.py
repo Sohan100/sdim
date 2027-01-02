@@ -191,9 +191,16 @@ def test_marks_take_detectors_of_their_model_only():
         with pytest.raises(IndexError, match="no such detector"):
             marks.steps(t)
     one = np.ones(1, dtype=np.int64)
+    take = native.match_read_events
+    assert [a.tolist() for a in take(np.array([0, 2, 2, 3]), np.array([4, 5, 7]), np.arange(3), marks)] == [[0, 1, 1, 1], [4], [0]]
+    for offsets in ([0, 2], [1, 1], [0, 2, 1]):
+        with pytest.raises(ValueError, match="match_read_events"):
+            take(np.array(offsets), one, one, marks)
     for t in (-1, size, 10 ** 15):
         with pytest.raises(ValueError, match="invalid event list"):
             native.match_regions(np.array([0, 1]), t * one, one, 4, marks)
+        with pytest.raises(ValueError, match="invalid event list"):
+            take(np.array([0, 1]), t * one, one, marks)
     for name, q in (("union_find", 3), ("pymatching", 2)):
         short = both(name, Chains(q, ["all", "all"], [(0, 0)]), 100)[0]
         short._unread = marks
@@ -207,17 +214,43 @@ def test_small_calls_with_the_whole_graph(monkeypatch):
     short = _from_circuit._on_a_short_graph(Decoder.create("pymatching"), _from_circuit._folded_model(circuit), for_task=True)
     rows = tuple(DetectorErrorModel.from_circuit(circuit).compile_sampler(3).sample_sparse(40)[0])
     want = short.decode_shots_sparse(*rows)
-    cuts, regions = [], type(short)._regions
-    monkeypatch.setattr(type(short), "_regions", lambda self, *r: cuts.append(r[1].size) or regions(self, *r))
     short._whole_graph()
+    looks, native = [], sdim_native()
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def match_read_events(self, *r):
+            looks.append(r[1].size)
+            return native.match_read_events(*r)
+    monkeypatch.setattr(_folded, "sdim_native", lambda: Counted())
     for s in range(40):
         part = slice(rows[0][s], rows[0][s + 1])
-        for events in (0, 1, _folded._FEWEST_TO_CUT - 1, _folded._FEWEST_TO_CUT, 1000):
+        for events in (0, 1, _folded._FEWEST_TO_LOOK - 1, _folded._FEWEST_TO_LOOK, 1000):
             det, val = rows[1][part][:events], rows[2][part][:events]
             got = short.decode_shots_sparse(np.array([0, det.size]), det, val)
             np.testing.assert_array_equal(got, short._whole.decode_shots_sparse(np.array([0, det.size]), det, val))
         np.testing.assert_array_equal(got[0], want[s])
-    assert cuts and min(cuts) >= _folded._FEWEST_TO_CUT
+    assert looks and min(looks) >= _folded._FEWEST_TO_LOOK
+
+
+@pytest.mark.parametrize("shots", (1, 200))
+def test_when_matching_takes_the_whole_graph(shots, monkeypatch):
+    """Small calls count all of their events, and large ones those that are left and some of the others."""
+    circuit = surface(3, 2, 1400, 0.001)
+    rows = tuple(DetectorErrorModel.from_circuit(circuit).compile_sampler(3).sample_sparse(shots)[0])
+    short = _from_circuit._on_a_short_graph(Decoder.create("pymatching"), _from_circuit._folded_model(circuit), for_task=True)
+    events = rows[1].size
+    left_out = events * short._unread.marked // short.num_detectors
+    counted = events - max(0, left_out - _folded._LEFT_OUT_PER_CALL)
+    assert counted == events if shots == 1 else counted < 0.6 * events
+    want = short._decode_piece(*rows)
+    assert short._seen == counted
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 3.5 * counted / (short.passes * short.period.edges))
+    for calls in (2, 3, 4):
+        np.testing.assert_array_equal(short.decode_shots_sparse(*rows), want)
+        assert (short._whole is not None) == (calls == 4)
 
 
 # -- what a shot can ask for -----------------------------------------------------------------------------------------------
