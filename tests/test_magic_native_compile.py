@@ -1230,6 +1230,12 @@ def test_a_circuit_whose_only_tables_are_of_one_kind(d, kind, native, monkeypatc
     assert got.table_index.tolist() == want.table_index.tolist()
     assert len(got.tables) == len(want.tables) == (kind != "empty")
     assert got.generator_ptr.tolist() == want.generator_ptr.tolist() and got.probability.tolist() == want.probability.tolist()
+    # A circuit whose operations were read from outside takes another way to the same parts.
+    opened = make()
+    assert len(opened.operations) > 0
+    first, second = parts_of(make()), parts_of(opened)
+    for name in first:
+        assert_same(first[name], second[name], name)
 
 
 @pytest.mark.parametrize("d", PRIMES)
