@@ -9,6 +9,7 @@ weights included, on larger graphs and on circuits.
 
 from __future__ import annotations
 
+import copy
 import threading
 
 import numpy as np
@@ -256,7 +257,134 @@ def test_zero_weights_give_no_tables():
     found = _decoders._masks_and_tables(compiled)[1]
     assert _decoders._match_tables(compiled, found) is not None
     compiled.edge_weight = np.array([1.0, 0.0, 3.0])
-    assert _decoders._match_tables(compiled, found) is None
+    # The running decoder has already read the positive edges. A new
+    # decoder gets the zero and cannot build usable tables from them.
+    assert _decoders._match_tables(compiled, found) is not None
+    for fresh in (copy.copy(compiled), decoder_of(3, u, v, compiled.edge_weight, compiled.edge_obs)):
+        fresh._build_lift()
+        assert _decoders._match_tables(fresh, found) is None
+        assert fresh._local_tables() is None
+
+
+@pytest.mark.parametrize("n, no", [(65535, 32), (65535, 33), (65536, 32), (65536, 64)])
+@pytest.mark.parametrize("uniform", [False, True])
+def test_local_labels_survive_recovery(n, no, uniform, monkeypatch):
+    # Over 32 KiB of packed words. The arrays must own their storage
+    # after the tables that made them are gone.
+    m = 4101
+    u = np.arange(m, dtype=np.int64)
+    u[-1] = n - 1
+    v = np.r_[u[1:], -1]
+    w = np.full(m, 1.25) if uniform else np.linspace(1.25, 2.0, m)
+    obs = np.random.default_rng(50).integers(-4, 4, size=(m, no))
+    obs[-1, -1] = -1
+    monkeypatch.setattr(_decoders, "_is_loaded", lambda: False)
+    monkeypatch.setattr(_decoders, "_use_columns", lambda edges: False)
+    d = decoder_of(n, u.copy(), v.copy(), w.copy(), obs.copy())
+    assert d._local_tables() is not None
+    d.edge_u.fill(0)
+    d.edge_v.fill(-1)
+    d.edge_weight.fill(0)
+    d.edge_obs.fill(0)
+    d._forget_graphs()
+    a, b, weights, q = d._lift_graph()
+    assert q == 2
+    for actual, expected in ((a, u), (b, v), (weights, w), (d._observables(), obs & 1)):
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("m", [4096, 4097])
+def test_masks_outlive_the_caller_and_cover_bit_63(m):
+    native = _decoders._sdim_native()
+    u, v = np.arange(m, dtype=np.int64), np.full(m, -1, dtype=np.int64)
+    w = np.ones(m)
+    v[0] = m - 1  # one interior edge, all the others to the boundary
+    obs = np.random.default_rng(18).integers(-4, 4, size=(m, 64), dtype=np.int64)
+    obs[[0, -1], -1] = -3
+    expected = obs & 1
+    masks = native._matching_masks(obs)
+    obs.fill(0)
+    np.testing.assert_array_equal(masks, expected.astype(np.uint64) @ (np.uint64(1) << np.arange(64, dtype=np.uint64)))
+    src = np.zeros((2, (m + 7) // 8), dtype=np.uint64)
+    src.view(np.uint8)[:, m - 1] = 1
+    src.view(np.uint8)[1, 0] = 1
+    keep = np.zeros(src.shape[1], dtype=np.uint64)
+    keep.view(np.uint8)[:m] = 1
+    packed = np.empty((2, (src.shape[1] + 7) // 8), np.uint64)
+    tables = [native._match_tables_masks(m, u, v, w, masks, parts) for parts in (True, False)]
+    masks.fill(0)
+    del masks, u, v, w
+    for t in tables:
+        out = np.empty((2, 64), dtype=np.int64)
+        rest, cost = np.empty(2, dtype=np.int64), np.empty(2, dtype=np.int64)
+        assert native.decode_match(t, src, keep, packed, out, rest, cost) == 0
+        np.testing.assert_array_equal(out, expected[[-1, 0]])
+
+
+def test_local_tables_accept_unaligned_columns():
+    native = _decoders._sdim_native()
+    u, v, w = np.array([0]), np.array([-1]), np.ones(1)
+    obs = np.ones((1, 1), np.int64)
+    masks = native._matching_masks(obs)
+
+    def unaligned(a):
+        other = np.ndarray(a.shape, a.dtype, bytearray(a.nbytes + 1), offset=1)
+        other[...] = a
+        assert not other.flags.aligned
+        return other
+
+    # array_args.hpp makes an aligned copy before the function reads it.
+    np.testing.assert_array_equal(native._matching_masks(unaligned(obs)), masks)
+    for make, labels in ((native._saved_match_tables, obs), (native._match_tables_masks, masks)):
+        for i in range(4):
+            args = [u, v, w, labels]
+            args[i] = unaligned(args[i])
+            made = make(1, *args, True)
+            t = made[0] if isinstance(made, tuple) else made
+            assert t.usable
+            src = np.ones((1, 1), np.uint64)
+            out = np.zeros((1, 1), np.int64)
+            rest, cost = np.empty(1, np.int64), np.empty(1, np.int64)
+            assert native.decode_match(t, src, src[0], np.empty_like(src), out, rest, cost) == 0
+            assert out[0, 0] == 1 and cost[0] == 2 * _decoders.integer_weights(w)[0][0]
+
+
+def test_loaded_graph_retries_without_the_native_solver(monkeypatch):
+    obs = np.zeros((2, 64), np.int64)
+    obs[0, -1] = 1
+    expected = obs.copy()
+    d = decoder_of(2, np.arange(2), np.array([-1, -1]), np.ones(2), obs)
+    assert "_matching" in vars(d)
+    obs.fill(0)
+    monkeypatch.setattr(_decoders, "_sdim_native", lambda: None)
+    d._forget_graphs()
+    rows = np.eye(2, dtype=np.uint8)
+    np.testing.assert_array_equal(d.decode_shots(rows), expected)
+    np.testing.assert_array_equal(d.decode_shots_sparse(np.arange(3), np.arange(2), np.ones(2, np.int64)), expected)
+    assert not copy.copy(d).decode_shots(rows).any()
+
+
+@pytest.mark.parametrize("direction", [-1, 0, 1])
+def test_local_rounding_across_a_bucket_boundary(direction):
+    # At half the largest weight the shorter route changes sides.
+    # Its rounded length also changes the queue from four buckets to three.
+    hi = 2**24 - 1
+    x = np.nextafter(hi / 2, hi / 2 + direction)
+    u = np.array([0, 0, 1, 2, 3])
+    v = np.array([-1, 1, 2, 3, -1])
+    w = np.array([hi, x, x, x, x])
+    obs = np.eye(5, 1, dtype=np.int64)
+    native = _decoders._sdim_native()
+    src = np.eye(1, 8, 1, dtype=np.uint8).view(np.uint64)
+    keep = (np.arange(8) < 4).astype(np.uint8).view(np.uint64)
+    for tables in (native._match_tables_first(4, u, v, w, obs),
+                   native._saved_match_tables(4, u, v, w, obs, True)[0]):
+        out = np.empty((1, 1), dtype=np.int64)
+        rest, cost = np.empty(1, dtype=np.int64), np.empty(1, dtype=np.int64)
+        assert native.decode_match(tables, src, keep, np.empty_like(src), out, rest, cost) == 0
+        assert out[0, 0] == (direction >= 0)
+        rounded = hi // 2 + int(direction >= 0)
+        assert cost[0] == 4 * min(hi + rounded, 3 * rounded)
 
 
 @pytest.mark.parametrize("cycle", [False, True])

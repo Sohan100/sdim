@@ -206,7 +206,15 @@ def test_graph_loaded_while_checking_pairs(monkeypatch):
     monkeypatch.setattr(matching, "_is_loaded", lambda: False)
     compiled = path(3)
     loaded = compiled._load_matching
-    monkeypatch.setattr(matching, "_is_loaded", lambda: loaded() is None)
+
+    def load_during_check():
+        # Only the outer check starts a load. The graph builder also
+        # checks for the Python package while choosing its loader.
+        monkeypatch.setattr(matching, "_is_loaded", lambda: False)
+        loaded()
+        return False
+
+    monkeypatch.setattr(matching, "_is_loaded", load_during_check)
     assert not compiled._can_start()
     assert "_matching" in vars(compiled) and "_first_bounds" not in vars(compiled)
 

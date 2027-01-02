@@ -204,7 +204,7 @@ def test_loaded_empty_prefix_then_an_event(q):
 
 
 @pytest.mark.parametrize("q", [3, 65537, 2147483647])
-def test_loaded_first_event_keeps_lift_on_pickle(q):
+def test_loaded_first_event_keeps_lift_only_on_the_running_decoder(q):
     build = _uniform_model(q)
     reference, decoder = build(), build()
     _ = decoder._matching
@@ -215,11 +215,10 @@ def test_loaded_first_event_keeps_lift_on_pickle(q):
     assert want[0].any()
     np.testing.assert_array_equal(decoder.decode_shots(rows), want[0])
     decoder.edge_obs[:] = 0
-    decoder.edge_cu[:] = 0
-    decoder.edge_cv[:] = 0
-    for restored in (pickle.loads(pickle.dumps(decoder)), decoder):
-        for got, expected in zip(restored.decode_shots_with_lines(rows), want):
-            np.testing.assert_array_equal(got, expected)
+    restored = pickle.loads(pickle.dumps(decoder))
+    assert not restored.decode_shots(rows).any()
+    for got, expected in zip(decoder.decode_shots_with_lines(rows), want):
+        np.testing.assert_array_equal(got, expected)
 
 
 def test_empty_lift_limits():
@@ -304,9 +303,19 @@ def test_quiet_call_fixes_the_boundary_ends(q, monkeypatch):
     assert "_matching" not in vars(decoder)
     np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
 
-    for recovered in (decoder, pickle.loads(pickle.dumps(decoder))):
-        for got, want in zip(recovered.decode_shots_with_lines(rows), reference.decode_shots_with_lines(rows)):
-            np.testing.assert_array_equal(got, want)
+    for got, want in zip(decoder.decode_shots_with_lines(rows), reference.decode_shots_with_lines(rows)):
+        np.testing.assert_array_equal(got, want)
+    # The caller's arrays go into the copy even when invalid. The line
+    # numbers and scales belong to the edges and follow the swapped ends.
+    state = decoder.__getstate__()
+    for field in ("edge_u", "edge_v", "edge_weight", "edge_cu", "edge_cv", "edge_obs"):
+        np.testing.assert_array_equal(state[field], getattr(decoder, field))
+    for field in ("edge_line", "edge_line_scale"):
+        original = getattr(reference, field)
+        reordered = original.copy()
+        reordered[[left, right]] = original[[right, left]]
+        np.testing.assert_array_equal(state[field], reordered)
+        np.testing.assert_array_equal(getattr(decoder, field), original)
 
 
 def test_fixed_dimension_on_sparse_and_recorded_rows(monkeypatch):
@@ -409,17 +418,17 @@ def test_hand_built_quiet_prefix_keeps_the_lift(q):
     assert not np.shares_memory(decoder.edge_u, decoder._edge_u)
     assert not np.shares_memory(decoder.edge_v, decoder._edge_v)
     decoder.edge_u[[0, 3]] = decoder.edge_u[[3, 0]]
-    decoder.edge_v[[1, 2]] = decoder.edge_v[[2, 1]]
+    decoder.edge_v[1] = 3
     decoder.edge_obs[:] = 0
-    decoder.edge_cu[:] = 0
-    decoder.edge_cv[:] = 0
+    decoder.edge_cu[:] = q - 1
+    decoder.edge_cv[decoder.edge_v >= 0] = 1
     rows[0, 0] = q - 1
     expected = _chain(q)._decode_blocks(rows)
     assert expected.any()
     restored = pickle.loads(pickle.dumps(decoder))
-    for field in ("edge_cu", "edge_cv", "edge_obs"):
-        np.testing.assert_array_equal(getattr(restored, field), getattr(_chain(q), field))
-    np.testing.assert_array_equal(restored.decode_shots(rows), expected)
+    for field in ("edge_u", "edge_v", "edge_cu", "edge_cv", "edge_obs"):
+        np.testing.assert_array_equal(getattr(restored, field), getattr(decoder, field))
+    assert not restored.decode_shots(rows).any()
     np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
     decoder._forget_graphs()
     np.testing.assert_array_equal(decoder.decode_shots(rows), expected)

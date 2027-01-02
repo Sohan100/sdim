@@ -35,8 +35,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -229,11 +233,34 @@ struct MatchTables {
     double depth = 0.0;
     int32_t weights = 0;
     std::vector<Correction> small;
-    std::vector<Node> nodes;
+    std::span<Node> nodes;
     std::vector<Entry> near;
     std::vector<uint64_t> labels;    // those of `near`, without a coboundary
     std::vector<int64_t> arc_start;
-    std::vector<Arc> arcs;
+    std::span<Arc> arcs;
+    // Both arrays live as long as the graph. Allocate them together so
+    // repeated graph builds can reuse one block. Each arc is written
+    // exactly once, without first clearing it.
+    std::unique_ptr<std::byte[]> graph;
+    std::unique_ptr<Arc[]> separate_arcs;
+    void allocate_graph(std::size_t count, std::size_t capacity, bool separate = false) {
+        static_assert(std::is_trivial_v<Node> && std::is_trivial_v<Arc>);
+        static_assert(sizeof(Node) % alignof(Arc) == 0);
+        constexpr auto limit = std::numeric_limits<std::size_t>::max();
+        if (count > limit / sizeof(Node) || capacity > (limit - count * sizeof(Node)) / sizeof(Arc))
+            throw std::bad_array_new_length();
+        const auto offset = count * sizeof(Node);
+        graph.reset(new std::byte[offset + (separate ? 0 : capacity * sizeof(Arc))]);
+        nodes = {::new (graph.get()) Node[count], count};
+        if (separate) {
+            // When there is a PyMatching graph, two smaller arrays can
+            // reuse the space of its columns.
+            separate_arcs.reset(new Arc[capacity]);
+            arcs = {separate_arcs.get(), capacity};
+        } else {
+            arcs = {::new (graph.get() + offset) Arc[capacity], capacity};
+        }
+    }
     mutable sdim_native::ForkLock lock;
     static constexpr std::size_t kSpare = 4;
     mutable std::vector<std::unique_ptr<Longer>> spare;    // has room for kSpare from the start

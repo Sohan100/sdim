@@ -497,30 +497,31 @@ d = CompiledMatchingDecoder(
     edge_obs=np.eye(6, 1, dtype=np.int64), edge_weight=np.ones(6))
 shot = np.eye(1, 6, 3, dtype=np.int64)
 assert d.decode_shots(shot).item() == 1
-for name in ("edge_cu", "edge_cv", "edge_obs"):
-    getattr(d, name)[:] = 0
+saved = pickle.dumps(d)
+d.edge_obs[:] = 0
 other = copy.copy(d)
-assert other.decode_shots(shot).item() == 1
+assert other.decode_shots(shot).item() == 0
 for name in ("edge_cu", "edge_cv", "edge_obs"):
     getattr(other, name)[:] = 0
 for name in ("edge_u", "edge_v", "edge_weight"):
     getattr(other, name)[:] = 0
 assert d.decode_shots(shot).item() == 1
-assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 1
+assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 0
 # A warm solver may use the raw endpoints directly, without a snapshot.
-again = pickle.loads(pickle.dumps(d))
+again = pickle.loads(saved)
 assert again.decode_shots(shot).item() == 1
 other = copy.copy(again)
 for name in ("edge_u", "edge_v", "edge_weight", "edge_cu", "edge_cv", "edge_obs"):
     assert not np.shares_memory(getattr(again, name), getattr(other, name))
 other.edge_u[[0, 1]] = other.edge_u[[1, 0]]
 assert again.decode_shots(shot).item() == 1
-again.edge_u[:] = 0
-again.edge_v[:] = -1
+again.edge_u[0] = 5
 again.edge_weight[:] = 9
 again._forget_graphs()
 assert again.decode_shots(shot).item() == 1
-assert pickle.loads(pickle.dumps(again)).decode_shots(shot).item() == 1
+restored = pickle.loads(pickle.dumps(again))
+assert np.array_equal(restored.edge_u, again.edge_u)
+assert np.array_equal(restored.edge_weight, again.edge_weight)
 # Copying a decoder built from a model also fills its line numbers and powers.
 source = compiled(model(q))
 other = copy.copy(source)
@@ -647,12 +648,13 @@ else:
 obs[:] = 0
 assert [d.decode_shots(shot).item() for _ in range(6)] == [1] * 6
 other = copy.copy(d)
-assert other.decode_shots(shot).item() == 1
-other.edge_obs[:] = 0
+assert other.decode_shots(shot).item() == 0
+other.edge_obs[:] = 1
+assert not d.edge_obs.any()
 d._forget_graphs()
 assert sparse(d, shot).item() == 1
 assert d.decode_shots(np.repeat(shot, 128, axis=0)).all()
-assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 1
+assert pickle.loads(pickle.dumps(d)).decode_shots(shot).item() == 0
 """)
 
 
@@ -689,7 +691,7 @@ from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatch
 
 if public:
     import pymatching
-for q in (3, 6, 2147483646, 2147483647):
+for q in (2, 3, 6, 2147483646, 2147483647):
     for replace in (False, True):
         d = CompiledMatchingDecoder(
             dimension=q, num_detectors=2, num_observables=2,
@@ -697,10 +699,13 @@ for q in (3, 6, 2147483646, 2147483647):
             edge_cu=np.ones(3, dtype=np.int64), edge_cv=np.array([0, q - 1, 0]),
             edge_obs=np.array([[1, 0], [0, 0], [0, 1]]), edge_weight=np.array([1., 2., 8.]))
         shot = np.array([[1, 0]], dtype=np.int64)
-        assert d.decode_shots(shot).tolist() == [[1, 0]]
         if replace:
+            # Access to the graph, even before the first shot, fixes the
+            # weights the lift and any graph recovery must also use.
+            _ = d._matching
             d.edge_weight = np.array([8., 2., 1.])
         else:
+            assert d.decode_shots(shot).tolist() == [[1, 0]]
             d.edge_weight[:] = [8., 2., 1.]
         for other in (copy.copy(d), copy.deepcopy(d), pickle.loads(pickle.dumps(d))):
             assert not np.shares_memory(d.edge_weight, other.edge_weight)
@@ -708,4 +713,125 @@ for q in (3, 6, 2147483646, 2147483647):
         assert d.decode_shots(shot).tolist() == [[1, 0]]
         d._forget_graphs()
         assert d.decode_shots(shot).tolist() == [[1, 0]]
+    # The graph and the labels at both ends must stay in step.
+    d = CompiledMatchingDecoder(
+        dimension=q, num_detectors=3, num_observables=4,
+        edge_u=np.array([0, 0, 1, 2]), edge_v=np.array([-1, 1, 2, -1]),
+        edge_cu=np.ones(4, dtype=np.int64), edge_cv=np.array([0, q - 1, q - 1, 0]),
+        edge_obs=np.eye(4, dtype=np.int64), edge_weight=np.array([1., 2., 4., 16.]))
+    rows = np.eye(3, dtype=np.int64)
+    first = d.decode_shots(rows)
+    d.edge_u[[0, 3]] = [2, 0]
+    d.edge_obs[:] = np.roll(d.edge_obs, 1, axis=1)
+    if q == 3:
+        d.edge_cu[0] = 2
+    fresh = CompiledMatchingDecoder(
+        dimension=q, num_detectors=3, num_observables=4, edge_u=d.edge_u, edge_v=d.edge_v,
+        edge_cu=d.edge_cu, edge_cv=d.edge_cv, edge_obs=d.edge_obs, edge_weight=d.edge_weight)
+    want = fresh.decode_shots(rows)
+    assert not np.array_equal(want, first)
+    d._forget_graphs()
+    assert np.array_equal(sparse(d, rows), first)
+    assert np.array_equal(d.decode_shots(rows), first)
+    for other in (copy.copy(d), copy.deepcopy(d), pickle.loads(pickle.dumps(d))):
+        assert np.array_equal(other.decode_shots(rows), want)
+
+    # Reordering all six arrays leaves the same graph. A single stale
+    # column in a copy would change all six answers.
+    d = CompiledMatchingDecoder(
+        dimension=q, num_detectors=6, num_observables=1,
+        edge_u=np.array([0, 0, 1, 2, 3, 4, 5]), edge_v=np.array([-1, 1, 2, 3, 4, 5, -1]),
+        edge_cu=np.ones(7, dtype=np.int64), edge_cv=np.array([0, *([q - 1] * 5), 0]),
+        edge_obs=np.eye(7, 1, dtype=np.int64), edge_weight=np.array([1., 1., 1., 1., 1., 1., 16.]))
+    rows = np.eye(6, dtype=np.int64)
+    want = d.decode_shots(rows)
+    assert want.all()
+    for a in (d.edge_u, d.edge_v, d.edge_weight, d.edge_cu, d.edge_cv, d.edge_obs):
+        a[:] = a[::-1]
+    for other in (copy.copy(d), copy.deepcopy(d), pickle.loads(pickle.dumps(d))):
+        assert np.array_equal(other.decode_shots(rows), want)
+    d._forget_graphs()
+    assert np.array_equal(d.decode_shots(rows), want)
+""")
+
+
+@native
+@pytest.mark.parametrize("large", [False, True])
+def test_quiet_binary_row_without_usable_local_tables(large):
+    _run(f"large = {large!r}\n" + """
+import copy
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
+
+n = 65 if large else 1
+labels = np.zeros((2, n), dtype=np.int64)
+labels[0, -1] = 1
+d = CompiledMatchingDecoder(
+    dimension=2, num_detectors=2, num_observables=n,
+    edge_u=np.arange(2), edge_v=np.array([-1, -1]),
+    edge_cu=np.ones(2, dtype=np.int64), edge_cv=np.zeros(2, dtype=np.int64),
+    edge_obs=labels, edge_weight=np.array([1., 1. if large else 100000.]))
+assert not d.decode_shots(np.zeros((1, 2), dtype=np.int64)).any()
+assert d._local is None
+d.edge_obs[:] = 0
+row = np.array([[1, 0]])
+assert d.decode_shots(row)[0, -1] == 1
+assert not copy.copy(d).decode_shots(row).any()
+""")
+
+
+def test_recorded_lines_follow_the_edges_in_a_copy():
+    _run("""
+import copy
+for q in (2, 3, 65537, 2147483647):
+    dem = DetectorErrorModel(q, 2, 1, [ErrorMechanism(.01, [{0: 1, 2: 1}]), ErrorMechanism(.01, [{1: 1}])])
+    rows = np.eye(2, dtype=np.int64)
+    want = compiled(dem).decode_shots_with_lines(rows)
+    for known in (False, True):
+        d = compiled(dem)
+        d.decode_shots(rows)
+        if known:
+            d.decode_shots_with_lines(rows)
+        for a in (d.edge_u, d.edge_v, d.edge_weight, d.edge_cu, d.edge_cv, d.edge_obs):
+            a[:] = a[::-1]
+        for other in (copy.copy(d), copy.deepcopy(d), pickle.loads(pickle.dumps(d)), d):
+            for actual, expected in zip(other.decode_shots_with_lines(rows), want):
+                np.testing.assert_array_equal(actual, expected)
+""")
+
+
+@native
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="CPython extension loader")
+def test_deferred_graph_uses_loaded_columns_beside_a_worker():
+    _run("""
+import _thread, threading
+from shepherd.decoders import _matching_core as loader
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+assert loader.graph_module() is not None
+dem = model(3, (.01,), 4100)
+ready, stop, done = threading.Event(), threading.Event(), threading.Event()
+def wait():
+    ready.set()
+    stop.wait()
+    done.set()
+
+_thread.start_new_thread(wait, ())
+assert ready.wait(10)
+try:
+    d = compiled(dem)
+    assert "_matching" not in vars(d)
+    if hasattr(_thread, "_count"):
+        assert not matching._use_columns(d.edge_u)
+    assert "scipy.sparse" not in sys.modules
+    import scipy.sparse
+    assert matching._use_columns(d.edge_u)
+    def refuse(*args):
+        raise AssertionError("added edges one at a time")
+    matching._add_edges = refuse
+    graph = d._load_matching()
+    assert graph._matching_graph.get_num_detectors() == 4100
+    assert "pymatching" not in sys.modules
+finally:
+    stop.set()
+    assert done.wait(10)
 """)

@@ -18,10 +18,12 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "decode_rows.hpp"
 #include "match_kernel.hpp"
+#include "numpy_out.hpp"
 #include "shot_decoder.hpp"
 #include "unread_parts.hpp"
 
@@ -86,21 +88,23 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     const int64_t cols = static_cast<int64_t>(wide.shape(1));
     auto m1 = [&](int64_t x) { return wide.data()[x * cols]; };
     out->arc_start.resize(static_cast<std::size_t>(n) + 1);
-    out->arcs.reserve(static_cast<std::size_t>(arcs));
+    out->allocate_graph(static_cast<std::size_t>(n), static_cast<std::size_t>(arcs));
+    std::size_t used = 0;
     for (int64_t x = 0; x < n; ++x) {
         // Check all boundary distances before adding those of any pair.
         if (m1(x) < 0 || m1(x) > kInf || radius.data()[x] < 0) return out.release();
-        out->arc_start[x] = static_cast<int64_t>(out->arcs.size());
+        out->arc_start[x] = static_cast<int64_t>(used);
         for (int64_t a = as[x]; a < as[x + 1]; ++a) {
             // Each internal edge occurs in both lists. A boundary is not a shared vertex.
             if (ao[a] < 0 || x <= ao[a]) parts.add(x, ao[a] < 0 ? -1 : ao[a], masks.data()[ae[a]] != 0);
             if (ao[a] >= 0)
-                out->arcs.push_back({static_cast<int32_t>(ao[a]), static_cast<uint32_t>(2 * wint.data()[ae[a]]),
-                                     masks.data()[ae[a]]});
+                out->arcs[used++] = {static_cast<int32_t>(ao[a]), static_cast<uint32_t>(2 * wint.data()[ae[a]]),
+                                     masks.data()[ae[a]]};
         }
     }
     out->skip = parts.finish().skip;
-    out->arc_start[n] = static_cast<int64_t>(out->arcs.size());
+    out->arcs = out->arcs.first(used);
+    out->arc_start[n] = static_cast<int64_t>(used);
     for (const Arc& arc : out->arcs) out->longest = std::max(out->longest, arc.dist);
 
     std::vector<uint64_t> label(static_cast<std::size_t>(n), 0);
@@ -108,7 +112,6 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     std::vector<uint8_t> tied(static_cast<std::size_t>(n), 0);
     out->near.reserve(static_cast<std::size_t>(entries));
     if (!out->coboundary) out->labels.reserve(static_cast<std::size_t>(entries));
-    out->nodes.resize(static_cast<std::size_t>(n));
     for (int64_t x = 0; x < n; ++x) {
         const int64_t begin = static_cast<int64_t>(out->near.size());
         const int64_t r = radius.data()[x];
@@ -153,16 +156,52 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     return out.release();
 }
 
+// Pack the low bits of a row. Only one variable shift per group of
+// eight, including on targets without a vector mask instruction.
+uint64_t binary_label(const int64_t* row, int64_t n) {
+    uint64_t mask = 0;
+    int64_t j = 0;
+    for (; j + 8 <= n; j += 8) {
+        const uint64_t byte = (row[j] & 1) | ((row[j + 1] & 1) << 1) | ((row[j + 2] & 1) << 2) |
+                              ((row[j + 3] & 1) << 3) | ((row[j + 4] & 1) << 4) | ((row[j + 5] & 1) << 5) |
+                              ((row[j + 6] & 1) << 6) | ((row[j + 7] & 1) << 7);
+        mask |= byte << j;
+    }
+    for (; j < n; ++j) mask |= static_cast<uint64_t>(row[j] & 1) << j;
+    return mask;
+}
+
+// The graph can be ready before a solver is requested. Snapshot only
+// its labels here, so the first call need not read the full matrix again.
+nb::object matching_masks(I64In2 obs) {
+    const auto n = obs.shape(0), no = obs.shape(1);
+    if (no == 0 || no > 64) throw std::invalid_argument("matching_masks: expected 1 to 64 observables");
+    sdim_native::RawArray<uint64_t> masks(n);
+    {
+        nb::gil_scoped_release release;
+        for (size_t e = 0; e < n; ++e)
+            masks[e] = no == 1 ? (obs.data()[e] & 1) : binary_label(obs.data() + e * no, no);
+    }
+    return sdim_native::numpy_array(std::move(masks), n);
+}
+
+struct SavedEdges {
+    std::optional<sdim_native::RawArray<uint64_t>> words;
+    std::vector<double> weights;
+    bool compact = false;
+};
+
 // Tables with the distances to the boundary only. The Matcher makes the list of a node when an event
 // of a shot needs it, from the arcs, so these take one pass over the graph. Every shot is solved or
 // left as with the tables of `make_tables`, up to which shots are left.
 //
 // The distances are Dijkstra's with buckets as wide as the shortest edge: no node of a bucket can
 // improve another one of it, so the nodes of one are taken in the order in which they came.
-template <bool kCheckParts>
-MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 weight, I64In2 edge_obs) {
+template <bool kCheckParts, typename Labels = I64In2>
+MatchTables* local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 weight, Labels edge_obs, SavedEdges* saved) {
     const auto m = static_cast<int64_t>(edge_u.shape(0));
-    const auto no = static_cast<int64_t>(edge_obs.shape(1));
+    int64_t no = 64;
+    if constexpr (std::is_same_v<Labels, I64In2>) no = static_cast<int64_t>(edge_obs.shape(1));
     if (n < 0 || no > 64 || static_cast<int64_t>(edge_v.shape(0)) != m ||
         static_cast<int64_t>(weight.shape(0)) != m || static_cast<int64_t>(edge_obs.shape(0)) != m)
         throw std::invalid_argument("match_tables_local: arrays of the wrong shape");
@@ -189,7 +228,7 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     }
     const double scale = whole ? 1.0 : static_cast<double>((1 << 24) - 1) / top;
     if (!(top * scale < static_cast<double>(1 << 28))) return out.release();
-    std::vector<uint32_t> w;
+    std::unique_ptr<uint32_t[]> w;
     int64_t least = kFarthest, most = 0;
     uint32_t seen[MatchTables::kWeights];
     double sum = 0.0;
@@ -201,9 +240,12 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
         out->weights = 1;
         sum = static_cast<double>(m * least);
     } else {
-        w.resize(static_cast<std::size_t>(m));
+        w.reset(new uint32_t[static_cast<std::size_t>(m)]);
         for (int64_t e = 0; e < m; ++e) {
-            w[e] = 2 * static_cast<uint32_t>(std::round(weight.data()[e] * scale));
+            // For 0 <= x < 2^28, truncating 2*x and then rounding
+            // the integer up to even is exactly 2*round(x).
+            const auto twice = static_cast<uint32_t>(2 * (weight.data()[e] * scale));
+            w[e] = (twice + 1) & ~uint32_t{1};
             if (w[e] == 0) return out.release();
             least = std::min<int64_t>(least, w[e]);
             most = std::max<int64_t>(most, w[e]);
@@ -215,6 +257,16 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     if (most / least > (int64_t(1) << 16)) return out.release();       // too many buckets
     out->longest = static_cast<uint32_t>(2 * most);
 
+    uint64_t* keep = nullptr;
+    if (saved) {
+        // One word can hold two 16-bit ends and up to 32 labels.
+        // Copy weights in bulk, only once when all are the same.
+        saved->compact = n <= 65535 && no <= 32;
+        if (m) saved->weights.assign(weight.data(), weight.data() + (uniform ? 1 : m));
+        saved->words.emplace(saved->compact ? m : 2 * m);
+        keep = saved->words->data.get();
+    }
+
     // The edges of each node in edge order.
     auto& start = out->arc_start;
     start.assign(static_cast<std::size_t>(n) + 2, 0);
@@ -224,15 +276,28 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
         ++start[v[e] + 2];
     }
     for (int64_t x = 0; x < n; ++x) start[x + 2] += start[x + 1];
-    out->arcs.resize(static_cast<std::size_t>(start[n + 1]));
-    out->nodes.assign(static_cast<std::size_t>(n), Node{2 * kInf, 0, 0, 0, 0, 0, false});
+    out->allocate_graph(static_cast<std::size_t>(n), static_cast<std::size_t>(start[n + 1]),
+                        std::is_same_v<Labels, U64In1>);
+    std::fill(out->nodes.begin(), out->nodes.end(), Node{2 * kInf, 0, 0, 0, 0, 0, false});
     std::vector<std::vector<int32_t>> buckets(static_cast<std::size_t>(most / least) + 2);
     const auto wheel = static_cast<int64_t>(buckets.size());
     sdim_native::UnreadPartsBuilder parts(kCheckParts ? n : 0);
     int64_t waiting = 0;
     for (int64_t e = 0; e < m; ++e) {
-        uint64_t mask = 0;
-        for (int64_t o = 0; o < no; ++o) mask |= static_cast<uint64_t>(edge_obs.data()[e * no + o] & 1) << o;
+        uint64_t mask;
+        if constexpr (std::is_same_v<Labels, U64In1>)
+            mask = edge_obs.data()[e];
+        else
+            mask = no == 1 ? static_cast<uint64_t>(edge_obs.data()[e] & 1)
+                           : no ? binary_label(edge_obs.data() + e * no, no) : 0;
+        if (keep) {
+            if (saved->compact) {
+                *keep++ = static_cast<uint64_t>(u[e]) << 48 | static_cast<uint64_t>(v[e] + 1) << 32 | mask;
+            } else {
+                *keep++ = static_cast<uint64_t>(u[e]) << 32 | static_cast<uint32_t>(v[e]);
+                *keep++ = mask;
+            }
+        }
         if constexpr (kCheckParts) parts.add(u[e], v[e], mask != 0);
         const uint32_t dist = 2 * (uniform ? static_cast<uint32_t>(least) : w[e]);
         if (v[e] >= 0) {
@@ -261,11 +326,20 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
         now.clear();
         now.swap(buckets[b % wheel]);
         waiting -= static_cast<int64_t>(now.size());
+        // If the longest edge is less than twice the shortest, only
+        // the next two buckets are possible, even with unequal weights.
+        const auto next = (b + 1) % 3, later = (b + 2) % 3;
+        const int64_t split = (b + 2) * width;
         for (const int32_t y : now) {
-            // A node that got closer is in an earlier bucket too, or twice in this one.
+            // An improved node in an earlier bucket was already
+            // visited there. In this bucket visit its first entry.
             Node& from = out->nodes[y];
-            if (from.m1 / width != b || from.size != 0) continue;
-            from.size = 1;
+            // At a single edge length this is a breadth-first search.
+            // A node enters the next bucket just once.
+            if (!uniform) {
+                if (from.size != 0) continue;
+                from.size = 1;
+            }
             for (int64_t a = start[y]; a < start[y + 1]; ++a) {
                 const Arc& arc = out->arcs[a];
                 Node& to = out->nodes[arc.node];
@@ -279,14 +353,15 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
                 to.m1 = dist;
                 to.label = label;
                 to.tie = from.tie;
-                buckets[(dist / width) % wheel].push_back(arc.node);
+                const auto bucket = wheel == 3 ? (dist < split ? next : later) : (dist / width) % wheel;
+                buckets[bucket].push_back(arc.node);
                 ++waiting;
             }
         }
     }
     int64_t deepest = 0;
     for (int64_t x = 0; x < n; ++x) {
-        out->nodes[x].size = 0;
+        if (!uniform) out->nodes[x].size = 0;
         if (out->nodes[x].m1 < kFar || start[x] < start[x + 1]) deepest = std::max(deepest, out->nodes[x].m1);
     }
     if (deepest >= kFar)
@@ -295,6 +370,34 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
         out->depth = static_cast<double>(deepest) * static_cast<double>(m) / (2 * sum);
     out->usable = true;
     return out.release();
+}
+
+template <bool kCheckParts>
+MatchTables* make_local_tables(int64_t n, I64In1 u, I64In1 v, F64In1 w, I64In2 obs) {
+    return local_tables<kCheckParts>(n, u, v, w, obs, nullptr);
+}
+
+MatchTables* local_from_masks(int64_t n, I64In1 u, I64In1 v, F64In1 w, U64In1 masks, bool parts) {
+    const auto make = parts ? local_tables<true, U64In1> : local_tables<false, U64In1>;
+    return make(n, u, v, w, masks, nullptr);
+}
+
+// The snapshot has its own lifetime. Recovery can discard all the tables
+// without losing the inputs of the running decoder.
+nb::tuple saved_local_tables(int64_t n, I64In1 u, I64In1 v, F64In1 w, I64In2 obs, bool parts) {
+    const size_t m = u.shape(0);
+    if (m > std::numeric_limits<size_t>::max() / (2 * sizeof(uint64_t)))
+        throw std::length_error("too many matching edges");
+    SavedEdges saved;
+    const auto make = parts ? local_tables<true, I64In2> : local_tables<false, I64In2>;
+    std::unique_ptr<MatchTables> tables(make(n, u, v, w, obs, &saved));
+    nb::object data = nb::none();
+    if (tables->usable) {
+        auto words = saved.compact ? sdim_native::numpy_array(std::move(*saved.words), m)
+                                   : sdim_native::numpy_array(std::move(*saved.words), m, 2);
+        data = nb::make_tuple(std::move(words), sdim_native::numpy_array(std::move(saved.weights)));
+    }
+    return nb::make_tuple(nb::cast(tables.release(), nb::rv_policy::take_ownership), std::move(data));
 }
 
 // Predicts the shots it can and packs the others for PyMatching.
@@ -731,6 +834,14 @@ void bind_decode_match(nb::module_& m) {
           "to_boundary"_a.noconvert(), "wint"_a.noconvert(), "masks"_a.noconvert(), "adj_start"_a.noconvert(),
           "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), nb::rv_policy::take_ownership,
           "The tables of decode_match, from those of shepherd's _certify.tables and the decoder's graph.");
+    m.def("_matching_masks", &matching_masks, "edge_obs"_a.noconvert(),
+          "The low bits of each row as one word.");
+    m.def("_match_tables_masks", &local_from_masks, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
+          "weight"_a.noconvert(), "masks"_a.noconvert(), "parts"_a, nb::rv_policy::take_ownership,
+          "Local tables from the labels of an existing graph.");
+    m.def("_saved_match_tables", &saved_local_tables, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
+          "weight"_a.noconvert(), "edge_obs"_a.noconvert(), "parts"_a,
+          "Local tables with a packed copy of the binary edges, or None for the copy if unusable.");
     m.def("_match_tables_first", &make_local_tables<false>, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
           "weight"_a.noconvert(), "edge_obs"_a.noconvert(), nb::rv_policy::take_ownership,
           "Local tables without a component search, for short calls.");
