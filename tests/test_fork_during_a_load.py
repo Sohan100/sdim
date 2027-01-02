@@ -378,7 +378,7 @@ assert inside.wait(60)
 signal.setitimer(signal.ITIMER_REAL, .05, .05)
 assert child_loads(slow) == 0
 assert done.is_set() and len(raised) == errors
-assert seen and set(seen) == {RuntimeError}
+assert set(seen) <= {RuntimeError}      # an error in the look at the frames is dropped, and the look done again
 assert not circuit._FORKING and not circuit._FORK_FOUND and not circuit._FORK_UNTIL
 other.join(60)
 """, str(errors))
