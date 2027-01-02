@@ -39,8 +39,8 @@ inline Pair shifted_right(Pair x, int right) {
 
 // Lets Python handle a signal once in so many rows of a table.
 constexpr size_t kTableLook = size_t{1} << 15;
-inline void look_at_signals(size_t row) {
-    if (row % kTableLook == kTableLook - 1 && PyErr_CheckSignals() < 0) {
+inline void look_at_signals(size_t row, size_t every = kTableLook) {
+    if (row % every == every - 1 && PyErr_CheckSignals() < 0) {
         throw nb::python_error();
     }
 }
@@ -79,7 +79,7 @@ public:
                     return i;
                 }
             }
-            slots_[at] = static_cast<int64_t>(n);
+            slots_[at] = static_cast<int32_t>(n);
             filled_ = n + 1;
         }
         to.residues.insert(to.residues.end(), residues, residues + rank);
@@ -101,17 +101,18 @@ private:
         const size_t n = from.weights.size();
         slots_.assign(std::bit_ceil(4 * n + 4), -1);
         for (size_t i = 0; i < n; ++i) {
+            look_at_signals(i);
             size_t at = place(from.residues.data() + i * from.rank, from.rank);
             while (slots_[at] >= 0) {
                 at = (at + 1) & (slots_.size() - 1);
             }
-            slots_[at] = static_cast<int64_t>(i);
+            slots_[at] = static_cast<int32_t>(i);
         }
         filled_ = n;
     }
 
     static constexpr size_t kFew = 16;      // up to so many effects a row is compared with each of them
-    std::vector<int64_t> slots_;
+    std::vector<int32_t> slots_;            // a table has less than 2**31 rows (see TableReader::read)
     size_t filled_ = 0;
 };
 
@@ -151,14 +152,15 @@ inline void write_choice_table(const std::vector<Pair>& weights, uint64_t* out) 
             }
             left[i] = partial == total && weights[i] == Pair{0, 0} ? 0 : reached - last;
             last = reached;
-            look_at_signals(i);
         }
+        look_at_signals(i);
         out[2 * i] = 0;
         out[2 * i + 1] = i;
         // `all` stands for a weight of 2**64. All the others are 0 then, so it gives some away before anyone reads it.
         (left[i] < room && !all ? small : large).push_back(static_cast<uint32_t>(i));
     }
-    while (!small.empty()) {
+    for (size_t done = 0; !small.empty(); ++done) {
+        look_at_signals(done);
         const uint32_t s = small.back(), g = large.back();
         small.pop_back();
         out[2 * s] = left[s];
@@ -222,6 +224,30 @@ inline Three rate_of(Pair x, int bits) {
     return exact_rate(at.hi, at.lo, out) ? out : slow_rate(one - x, one);
 }
 
+// rate_of, with the last results: the tables of a circuit have a few sums of probabilities in common.
+class RatesOf {
+public:
+    Three operator()(Pair x, int bits) {
+        uint64_t h = (x.lo ^ static_cast<uint64_t>(bits)) * 0x9E3779B97F4A7C15ull;
+        h = (h ^ h >> 32 ^ x.hi) * 0xD6E8FEB86659FD93ull;
+        Known& k = known_[h >> 58];
+        if (k.bits != bits || !(k.x == x)) {
+            k.rate = rate_of(x, bits);
+            k.x = x;
+            k.bits = bits;
+        }
+        return k.rate;
+    }
+
+private:
+    struct Known {
+        Pair x{0, 0};
+        int bits = -1;
+        Three rate{};
+    };
+    Known known_[64];
+};
+
 class TableReader {
 public:
     // Reads table `t` for a mechanism with these coordinates: `responses` has `rank` residues for each of the r generators.
@@ -230,10 +256,10 @@ public:
     template <class See>
     bool read(const TableArrays& tables, size_t t, size_t r, size_t rank, const uint64_t* responses, uint64_t q, Rows& out,
               const See& see) {
-        if (rank > 4 || r > 4 || static_cast<size_t>(tables.width[t]) != r) {
+        const auto from = static_cast<size_t>(tables.first[t]), rows = static_cast<size_t>(tables.first[t + 1]) - from;
+        if (rank > 4 || r > 4 || static_cast<size_t>(tables.width[t]) != r || rows >= size_t{1} << 30) {
             return false;
         }
-        const auto from = static_cast<size_t>(tables.first[t]), rows = static_cast<size_t>(tables.first[t + 1]) - from;
         const double* p = tables.probability + from;
         const int64_t* c = tables.coefficient + tables.start[t];
         int bits = 0;
@@ -285,7 +311,7 @@ public:
 
     // The rates of the elements 1, 2, ... of Z_2^rank, for a channel at q = 2 that is a Poisson number of independent flips, as
     // _flip_rates. False for another one.
-    static bool flips(const Rows& rows, Three* rate) {
+    bool flips(const Rows& rows, Three* rate) {
         const Choices& found = rows.found;
         if (found.weights.empty() || rows.total == rows.one) {
             return false;
@@ -317,7 +343,7 @@ public:
             }
         }
         for (size_t i = 0; i < size; ++i) {
-            rate[i] = rate_of(rows.one - value[i], rows.bits);
+            rate[i] = rates(rows.one - value[i], rows.bits);
         }
         walsh(rate, [](Three& a, Three& b) {
             Three sum, difference;
@@ -371,6 +397,8 @@ public:
         return bits;
     }
 
+    RatesOf rates;
+
 private:
     Effects effects_;
 };
@@ -393,7 +421,7 @@ public:
         }
         if (q == 2) {
             Three rate[16];
-            if (TableReader::flips(rows, rate)) {
+            if (reader_.flips(rows, rate)) {
                 for (size_t i = 1; i < size_t{1} << rank; ++i) {
                     if (rate[i].w[0] | rate[i].w[1] | rate[i].w[2]) {
                         out.push_back({false, false, i, rate[i], -1});
@@ -404,7 +432,7 @@ public:
         }
         TablePart made{true, rows.total == rows.one, 0, {}, -1};
         if (!made.every) {
-            made.rate = rate_of(rows.total, rows.bits);
+            made.rate = reader_.rates(rows.total, rows.bits);
         }
         int zeros = 128;
         for (const Pair w : found.weights) {
@@ -522,7 +550,7 @@ public:
         size_t lists = 1 + read.found.weights.size();
         if (q == 2) {
             Three rate[16];
-            if (TableReader::flips(read, rate)) {
+            if (reader_.flips(read, rate)) {
                 lists = 1 + (size_t{1} << rank);
                 for (int64_t& e : effect) {
                     e = e < 0 ? e : static_cast<int64_t>(TableReader::element(read.found, static_cast<size_t>(e)));
@@ -531,14 +559,16 @@ public:
         }
         // The rows by effect, in order.
         std::vector<size_t> start(lists + 1, 0);
-        for (const int64_t e : effect) {
-            ++start[static_cast<size_t>(e + 2)];
+        for (size_t i = 0; i < effect.size(); ++i) {
+            look_at_signals(i);
+            ++start[static_cast<size_t>(effect[i] + 2)];
         }
         for (size_t i = 0; i < lists; ++i) {
             start[i + 1] += start[i];
         }
         std::vector<size_t> order(row.size()), next(start.begin(), start.end() - 1);
         for (size_t i = 0; i < row.size(); ++i) {
+            look_at_signals(i);
             order[next[static_cast<size_t>(effect[i] + 1)]++] = i;
         }
         // Rates that are rounded can make an effect that no row has. Any row will do.
@@ -548,9 +578,14 @@ public:
         }
         Zero made;
         std::vector<Pair> weights;
-        for (size_t i = 0; i < lists; ++i) {
+        for (size_t i = 0, done = 0; i < lists; ++i) {
+            if (done >= kTableLook) {
+                look_at_signals(0, 1);
+                done = 0;
+            }
             const size_t own = start[i + 1] - start[i], of = own || i == 0 ? i : spare, n = start[of + 1] - start[of];
             (i ? made.steps : made.zero_steps) |= own > 1;
+            done += n + 1;
             int bits = 0;
             const auto cell = static_cast<int64_t>(cells.size() / 2);
             if (n > 1) {

@@ -1257,16 +1257,16 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             if (listed) {
                 if (class_rows == nullptr) return nb::none();
                 const nb::object held = nb::borrow(table);
-                if (numbers) {
-                    if (ints->tables == nullptr) ints->tables = std::make_shared<NoiseTables>(d);
+                if (numbers && ints->tables == nullptr && !starts_with_class_key(table)) ints->tables = std::make_shared<NoiseTables>(d);
+                if (numbers && ints->tables != nullptr) {
                     NoiseTables& tables = *ints->tables;
                     parsed_table = tables.known(table, sites);
                     if (parsed_table < 0 && sites != 0) {
                         parsed_table = tables.read(table, 2 * sites);
                         if (parsed_table >= 0 && tables.rows(parsed_table) > 64) tables.keep(table, sites, parsed_table);
                     }
-                    if (parsed_table < 0 && ints->careful && !plain_table(table)) return nb::none();
                 }
+                if (numbers && parsed_table < 0 && ints->careful && !plain_table(table)) return nb::none();
                 if (parsed_table < 0) {
                     nb::object num_qudits = nb::steal(PyLong_FromLongLong(sites));
                     if (!num_qudits.is_valid()) throw nb::python_error();
@@ -1277,6 +1277,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                     }
                     if (!PyTuple_CheckExact(split.ptr())) {
                         if (!numbers || split.is_none()) return nb::none();
+                        if (ints->tables == nullptr) ints->tables = std::make_shared<NoiseTables>(d);
                         parsed_table = ints->tables->adopt(split.ptr(), n1 ? 2 : 4);
                         if (parsed_table < 0) return nb::none();
                         ints->tables->keep(table, sites, parsed_table);

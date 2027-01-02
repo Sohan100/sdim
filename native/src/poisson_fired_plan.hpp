@@ -239,6 +239,7 @@ nb::object fired_plan_of(PlanParts& parts, const EventRules& rules, size_t n, co
     TableEffects effects;
     std::map<std::vector<uint64_t>, int32_t> effect_of;     // the number of what effects has for a key of Model::Recipe
     for (size_t i = 0; i < n; ++i) {
+        look_at_signals(i, size_t{1} << 12);
         const T* row = offset + first[i];
         const auto r = static_cast<size_t>(first[i + 1] - first[i]);
         if (tables && tables->table[i] >= 0) {

@@ -74,5 +74,7 @@ struct RowTables {
 
 // Whether reading `probs`, the pauli_probs or the prob_dist of a gate, runs no Python code of somebody else.
 bool plain_table(PyObject* probs);
+// Whether the first key of `probs` holds a str, so that NoiseTables::read does not take it.
+bool starts_with_class_key(PyObject* probs);
 
 }  // namespace sdim_native

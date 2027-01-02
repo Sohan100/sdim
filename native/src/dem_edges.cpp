@@ -1156,7 +1156,7 @@ struct UnionFindEdges {
     int64_t entries = 0, ambiguous = 0, invisible = 0;
 };
 
-Status union_find_lines(const Lines& L, int64_t d, int64_t nd, UnionFindEdges& out) {
+Status union_find_lines(const Mechanisms& mm, const Lines& L, int64_t d, int64_t nd, UnionFindEdges& out) {
     const int64_t n_lines = L.count();
     const int64_t* lptr = L.ptr.data();
     const int64_t* ltgt = L.tgt.data();
@@ -1169,6 +1169,7 @@ Status union_find_lines(const Lines& L, int64_t d, int64_t nd, UnionFindEdges& o
         out.n_det.reserve(static_cast<std::size_t>(n_lines));
     }
     for (int64_t line = 0; line < n_lines; ++line) {
+        mm.step(line);
         const int64_t start = lptr[line], stop = lptr[line + 1];
         if (stop == start || lval[start] != 1) return kRefuse;
         int64_t len = 0;
@@ -1617,11 +1618,12 @@ Status listed_union_find(const Mechanisms& mm, const Field& field, int64_t nd, i
         for (const int64_t t : lines.tgt)
             if (t < 0 || t >= nd + no) return kRefuse;
     }
-    if (union_find_lines(lines, d, nd, edges) != kOk) return kRefuse;
+    if (union_find_lines(mm, lines, d, nd, edges) != kOk) return kRefuse;
     const auto m = static_cast<int64_t>(edges.line.size());
     if (no != 0 && m > kMostNumbers / no) return kRefuse;
     UnionFindArrays to(ints, prob, m, edges.entries, nd, no);
     for (int64_t e = 0; e < m; ++e) {
+        mm.step(e);
         const int64_t line = edges.line[e], start = lines.ptr[line], mid = start + edges.n_det[e];
         for (int64_t x = start; x < mid; ++x) to.entry(lines.tgt[x], lines.val[x]);
         for (int64_t x = mid; x < lines.ptr[line + 1]; ++x) to.observable(lines.tgt[x] - nd, lines.val[x]);

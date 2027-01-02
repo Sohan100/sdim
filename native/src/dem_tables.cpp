@@ -163,16 +163,27 @@ int64_t NoiseTables::adopt(PyObject* table, int64_t width) {
     if (!nb::try_cast(coefficients, rows, false) || !nb::try_cast(probabilities, p, false)) return -1;
     const std::size_t n = p.shape(0);
     if (rows.shape(0) != n || (n != 0 && rows.shape(1) != static_cast<std::size_t>(width))) return -1;
-    const std::size_t c0 = coefficients_.size(), p0 = probabilities_.size();
+    const std::size_t c0 = coefficients_.size(), p0 = probabilities_.size(), w = static_cast<std::size_t>(width);
     ExactSum sum;
-    for (std::size_t k = 0; k < n; ++k) {
-        // The constructor of a PauliTable takes more, but no gate gives it.
-        if (!(p.data()[k] > 0.0 && p.data()[k] <= 1.0)) return -1;
-        sum.add(p.data()[k]);
+    try {
+        make_room(coefficients_, n * w);
+        make_room(probabilities_, n);
+        for (std::size_t k = 0; k < n; ++k) {
+            // The constructor of a PauliTable takes more, but no gate gives it.
+            if (!(p.data()[k] > 0.0 && p.data()[k] <= 1.0)) {
+                drop(c0, p0);
+                return -1;
+            }
+            sum.add(p.data()[k]);
+            coefficients_.insert(coefficients_.end(), rows.data() + k * w, rows.data() + (k + 1) * w);
+            probabilities_.push_back(p.data()[k]);
+            if ((k + 1) % kLook == 0) look_for_signals();
+        }
+        return add(width, c0, p0, sum.round());
+    } catch (...) {
+        drop(c0, p0);
+        throw;
     }
-    coefficients_.insert(coefficients_.end(), rows.data(), rows.data() + n * static_cast<std::size_t>(width));
-    probabilities_.insert(probabilities_.end(), p.data(), p.data() + n);
-    return add(width, c0, p0, sum.round());
 }
 
 void NoiseTables::drop(std::size_t coefficient, std::size_t probability) {
@@ -191,6 +202,7 @@ int64_t NoiseTables::add(int64_t width, std::size_t c0, std::size_t p0, double t
     for (std::size_t e = 0; e < entries; ++e) {
         hash = mixed(hash, static_cast<uint64_t>(c[e]));
         support |= static_cast<unsigned>(c[e] != 0) << (e % static_cast<std::size_t>(width));
+        if ((e + 1) % (4 * kLook) == 0) look_for_signals();
     }
     for (int64_t k = 0; k < rows; ++k) hash = mixed(hash, std::bit_cast<uint64_t>(p[k]));
     const auto [from, to] = numbers_.equal_range(hash);
@@ -243,6 +255,15 @@ nb::object NoiseTables::arrays(const std::vector<int64_t>& used) {
     }
     return nb::make_tuple(numpy_array<int64_t>(std::move(width)), numpy_array<int64_t>(std::move(first)),
                           packed(coefficients), packed(probabilities));
+}
+
+bool starts_with_class_key(PyObject* probs) {
+    Py_ssize_t pos = 0;
+    PyObject *key, *value;
+    if (!PyDict_CheckExact(probs) || !PyDict_Next(probs, &pos, &key, &value) || !PyTuple_CheckExact(key)) return false;
+    for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(key); ++j)
+        if (PyUnicode_CheckExact(PyTuple_GET_ITEM(key, j))) return true;
+    return false;
 }
 
 bool plain_table(PyObject* probs) {
@@ -318,6 +339,7 @@ public:
         next_.assign(static_cast<std::size_t>(rows), -1);
         head_.assign(lines, -1);
         for (int64_t k = rows - 1; k >= 0; --k) {
+            signals.work(8);
             const int64_t g = line_of_[static_cast<std::size_t>(k)];
             if (g < 0) continue;
             next_[static_cast<std::size_t>(k)] = head_[static_cast<std::size_t>(g)];
@@ -325,10 +347,14 @@ public:
         }
         const auto q = static_cast<double>(d_), less = static_cast<double>(d_ - 1);
         for (std::size_t g = 0; g < lines; ++g) {
+            signals.work(8);
             double sum = p[head_[g]];
             if (next_[static_cast<std::size_t>(head_[g])] >= 0) {
                 sum_.clear();
-                for (int64_t k = head_[g]; k >= 0; k = next_[static_cast<std::size_t>(k)]) sum_.add(p[k]);
+                for (int64_t k = head_[g]; k >= 0; k = next_[static_cast<std::size_t>(k)]) {
+                    signals.work(8);
+                    sum_.add(p[k]);
+                }
                 sum = sum_.round();
             }
             const double pl = sum * q / less;
@@ -477,6 +503,7 @@ nb::object alias_tables(ConstInt64Vector first, ConstDoubleVector probability) {
             if (++done % kLook == 0) look_for_signals();
         }
         while (!small.empty() && !large.empty()) {
+            if (++done % kLook == 0) look_for_signals();
             const auto s = static_cast<std::size_t>(small.back()), g = static_cast<std::size_t>(large.back());
             small.pop_back();
             accept[s] = scaled[s];

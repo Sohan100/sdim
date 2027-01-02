@@ -1674,11 +1674,16 @@ class DetectorErrorModel:
         probability = [m.probability for m in mechs]
         if flat is None or not set(map(type, probability)) <= {float}:
             return None
+        # A store can't make the list of a model with other targets.
+        if len(flat[2]) and not 0 <= flat[2].min() <= flat[2].max() < 1 << 26:
+            return None
         ends = np.zeros(len(mechs) + 1, dtype=np.int64)
         text = b""
+        texts = [m.source for m in mechs]
+        if not set(map(type, texts)) <= {str}:
+            return None
         if sources:
-            texts = [m.source for m in mechs]
-            if not set(map(type, texts)) <= {str} or any(len(t.splitlines()) > 1 or t[-1:].splitlines() == [""] for t in texts):
+            if any(len(t.splitlines()) > 1 or t[-1:].splitlines() == [""] for t in texts):
                 return None         # a store has no line break in a source
             try:
                 coded = [t.encode() for t in texts]
@@ -7012,7 +7017,7 @@ def _split_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str):
 _CLASS_ROWS: dict = {}
 
 
-def _class_rows(d: int):
+def _class_rows(d: int, tables: bool = False):
     """
     The `class_rows(pauli_probs, num_qudits)` that sdim._native's noise rows call for a gate whose
     params hold pauli_probs alone: the rows `_noise_rows` makes of a table of class keys, as
@@ -7020,6 +7025,9 @@ def _class_rows(d: int):
     `_noise_rows` reads itself).  It raises what `_table_of_pauli_probs` raises; the native call then
     gives None, and `_noise_rows` raises the same error, naming the gate.  The rows of a table are
     kept by its entries (with their types), as its split is in _CLASS_SPLITS.
+
+    With `tables`, for a caller that also takes the tables without class keys, the function returns the PauliTable of such
+    a table, and for 0 qudits that of a prob_dist. It still returns None for a table with `*`.
     """
     cache_key = getattr(_backend._native(), "dem_class_cache_key", _class_cache_key)
 
@@ -7030,9 +7038,12 @@ def _class_rows(d: int):
             rows = known.get(key)
             if rows is not None:
                 return rows
+        elif num_qudits == 0:
+            return _table_of_prob_dist(pauli_probs, d, "N2")
         split = _split_of_pauli_probs(pauli_probs, d, num_qudits, "pauli_probs")
         if type(split) is not tuple:
-            return None
+            table = _table_of_pauli_probs(pauli_probs, d, num_qudits, "pauli_probs") if tables else None
+            return table if type(table) is PauliTable else None
         rows = tuple((_CLASS_CODE_NAMES[code], code, float(pi)) for code, pi in split)
         if key is not None and key == _class_cache_key(pauli_probs, d, num_qudits):
             if len(known) >= _MAX_CLASS_SPLITS:
@@ -7040,24 +7051,6 @@ def _class_rows(d: int):
             known[key] = rows
         return rows
     return class_rows
-
-
-def _gate_tables(d: int):
-    """
-    `_class_rows(d)` for a caller that also takes the tables without class keys. For such a table that is not in the stored form
-    the function returns its PauliTable, and for 0 qudits that of a prob_dist. It still returns None for a table with `*`.
-    """
-    class_rows = _class_rows(d)
-
-    def read(source, num_qudits):
-        if num_qudits == 0:
-            return _table_of_prob_dist(source, d, "N2")
-        rows = class_rows(source, num_qudits)
-        if rows is None:
-            table = _table_of_pauli_probs(source, d, num_qudits, "pauli_probs")
-            return table if type(table) is PauliTable else None
-        return rows
-    return read
 
 
 def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
@@ -7718,7 +7711,7 @@ def _store_split(operations, circuit: Circuit, n_qudits: int, d: int):
 _LINEAR_DECIDERS = (_program_module._record_template, _program_module._compile_detector, _decide_form,
                     _symbolic_result)
 
-# ((1 - 1/q, 1 - 1/q**2, 1 - 1/q**4) of _store_noise_rows, _class_rows(q), _gate_tables(q)) by q.
+# ((1 - 1/q, 1 - 1/q**2, 1 - 1/q**4) of _store_noise_rows, _class_rows(q), _class_rows(q, True)) by q.
 _NOISE_DENOMINATORS: dict = {}
 
 
@@ -7742,7 +7735,7 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
         if len(_NOISE_DENOMINATORS) > 64:
             _NOISE_DENOMINATORS.clear()
         den, class_rows, gate_tables = _NOISE_DENOMINATORS[d] = (
-            [1.0 - 1 / d ** k for k in (1, 2, 4)], _class_rows(d), _gate_tables(d))
+            [1.0 - 1 / d ** k for k in (1, 2, 4)], _class_rows(d), _class_rows(d, True))
     if merge is not None:
         out = native.dem_from_blocks(operations.flat(), n_qudits, circuit.dimension, d, _store_resolver(d), _N1,
                                      *den, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,

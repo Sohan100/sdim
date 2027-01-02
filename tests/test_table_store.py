@@ -22,7 +22,7 @@ from sdim import Circuit
 from sdim._model_store import ModelStore, TableStore
 from sdim._poisson_build import build_plan
 from sdim._poisson_fired import build_fired_plan
-from sdim.dem import DetectorErrorModel, PauliTable
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 from sdim.fault_count import _counted_mechanisms
 from sdim.reports import _dem_part
 
@@ -455,6 +455,21 @@ def test_an_error_of_the_native_stream(q, error, monkeypatch):
     assert all(np.array_equal(x, y) for x, y in zip(made, expected, strict=True))
     with pytest.raises(error, match="no stream"):
         _listed(_model(_circuit(q, 2))).compile_sampler(5)
+
+
+@pytest.mark.parametrize("target", [-1, 7, 1 << 26])
+def test_targets_that_a_store_does_not_take(target, monkeypatch):
+    table = PauliTable(2, np.array([[0, 1], [1, 0]]), np.array([.1, .05]))
+    dem = DetectorErrorModel(3, 1, 1, [ErrorMechanism(table.probability, [{0: 1}, {1: 1}], "t", table=table),
+                                       ErrorMechanism(.5, [{0: 1}], "s")])
+    dem.mechanisms[1].generators[0] = {target: 1}
+
+    def lines():
+        return [(m.probability, m.generators, m.source) for m in dem.to_lines(approximate=True).mechanisms]
+
+    made = _result(lines)
+    monkeypatch.setattr(DetectorErrorModel, "_lines_for_tables", lambda *_: None)
+    assert made == _result(lines)
 
 
 def test_samplers_need_no_numba_and_no_objects():
