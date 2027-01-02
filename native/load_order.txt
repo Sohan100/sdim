@@ -51,7 +51,7 @@ SymbolDraws::next  SymbolDraws::SymbolDraws  SymbolDraws::~SymbolDraws  SymbolFo
 SymbolForms::~SymbolForms  tangled_gates  text_row  text_shot  unread_text  without_noise
 
 # Small functions of other first calls, which would lie in many places of the file
-aligned_rows_avx2  Avx2Flip::flip  Circuit::add  Circuit::Circuit  Circuit::~Circuit  entry  ForkLock::ForkLock
+aligned_rows_avx2  Avx2Flip::flip  Circuit::add  Circuit::~Circuit  entry  ForkLock::ForkLock
 FrameForward::gate_count  FrameForward::records  FrameForward::shots  FrameForward::widths
 FusedScratch::~FusedScratch  KeptCounts::~KeptCounts  MechScratch::~MechScratch  number  output_pool::api
 output_pool::new_array  output_pool::new_array_from  output_pool::release_capsule  output_pool::state
