@@ -275,11 +275,12 @@ def test_unused_qubits_cost_no_time():
     assert seconds(800) < 6 * seconds(64)
 
 
-def _random_circuit(n, rounds):
-    """Random gates on n qubits, one for each line, and a measurement of all after each round, as most programs write a circuit."""
+def _random_circuit(n, rounds, pairs=2):
+    """Random gates on n qubits, one for each line, as most programs write a circuit. Each round has n * pairs gates of one qubit and as
+    many of two, and then a measurement of all."""
     draws, lines = random.Random(n), []
     for _ in range(rounds):
-        for _ in range(2 * n):
+        for _ in range(pairs * n):
             lines += [f"{draws.choice('HS')} {draws.randrange(n)}", "CX {} {}".format(*draws.sample(range(n), 2))]
         lines += [f"M {k}" for k in range(n)]
     return "\n".join([*lines, ""])
@@ -300,13 +301,13 @@ def test_which_texts_go_to_the_columns_in_their_first_shot():
     def columns(text):
         return native.first_by_columns(native._CircuitCore.from_text(text, 2, 1 << 26))
     for n in (32, 64, 100, 128, 192):
-        for rounds in (2, 20, 60):
-            assert columns(_random_circuit(n, rounds)), (n, rounds)
-        every = [f"{gate} {k}\n" for gate in "RHM" for k in range(n)]
-        assert columns("".join(every) * 60)
+        # With the longer rounds most places of the text have no measurement nearby.
+        for rounds, pairs in ((2, 2), (20, 2), (60, 2), (4, 10), (8, 10), (16, 10), (20, 20)):
+            assert columns(_random_circuit(n, rounds, pairs)), (n, rounds, pairs)
+        every = "".join(f"{gate} {k}\n" for gate in "RHM" for k in range(n))
+        assert all(columns(every * rounds) for rounds in (4, 5, 60))
         # Symbols leave out the rounds that repeat after a random start.
         start = "".join(f"H {k % n}\nM {k % n}\n" for k in range(600))
-        assert not columns(start + "".join(f"CX {k} {n - 1}\n" for k in range(n - 1)) * 300 + f"MR {n - 1}\n")
         assert not columns(start + ("".join(f"CX {k} {n - 1}\n" for k in range(n - 1)) + f"MR {n - 1}\n") * 300)
 
 

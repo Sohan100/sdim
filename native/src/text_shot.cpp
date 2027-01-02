@@ -274,12 +274,8 @@ LikelyRandom likely_random(const CoreRuns& runs, std::int64_t n) {
         batch = out.passes;
         ++waiting;
     };
-    std::vector<std::uint8_t> used(static_cast<std::size_t>(wide ? n : 0));
     for (const CoreRun& run : runs.runs) {
         const std::int64_t before = out.records;
-        if (wide && (run.gate == 5 || run.gate == 6 || (run.gate >= 9 && run.gate <= 12) || run.gate == kCoreMX))
-            for (std::int64_t k = 0, all = run.gate >= 9 && run.gate <= 12 ? 2 * run.count : run.count; k < all; ++k)
-                out.used += !std::exchange(used[static_cast<std::size_t>(run.at[k])], 1);
         if (run.gate == 5 || run.gate == 6) {
             for (std::int64_t k = 0; k < run.count; ++k) open[static_cast<std::size_t>(run.at[k])] ^= 1;
         } else if (run.gate >= 9 && run.gate <= 12) {
@@ -295,6 +291,14 @@ LikelyRandom likely_random(const CoreRuns& runs, std::int64_t n) {
         }
         out.layers += out.records != before;
     }
+    if (!wide || out.layers <= kLayers) return out;         // only the longer texts are asked for their qubits
+    std::vector<std::uint8_t> used(static_cast<std::size_t>(n));
+    for (const CoreRun& run : runs.runs) {
+        const bool two = run.gate >= 9 && run.gate <= 12;
+        if (!two && run.gate != 5 && run.gate != 6 && run.gate != kCoreMX) continue;
+        for (std::int64_t k = 0, all = two ? 2 * run.count : run.count; k < all; ++k)
+            out.used += !std::exchange(used[static_cast<std::size_t>(run.at[k])], 1);
+    }
     return out;
 }
 
@@ -302,35 +306,46 @@ bool measures(const CoreKind& kind) { return kind.gate == kCoreM || kind.gate ==
 // Whether so few of the first `measured` rows with a measurement had a random record that the rest of the text isn't worth a look.
 bool few_random(std::int64_t layers, std::int64_t measured) { return measured % 16 == 0 && 8 * layers <= measured; }
 
-// Adds a row on one qubit each. `open` says which qubits had an odd number of H since their last measurement.
-inline void count_likely(const CircuitCore& core, std::int64_t row, std::vector<std::uint8_t>& open, LikelyRandom& out) {
+// The random records of a row on one qubit each. `open` says which qubits had an odd number of H since their last measurement.
+inline std::int64_t likely_of_row(const CircuitCore& core, std::int64_t row, std::vector<std::uint8_t>& open) {
     const CoreKind& kind = core.kind(row);
     const std::int32_t gate = kind.gate, *const first = core.words() + core.start(row), *const end = core.words() + core.end(row);
     const auto at = [&](const std::int32_t* w) -> std::uint8_t& { return open[static_cast<std::size_t>(*w)]; };
+    std::int64_t random = 0;
     if (gate == 5 || gate == 6) {
-        if (kind.shape != CoreShape::one) return;
         for (const std::int32_t* w = first; w != end; ++w) at(w) ^= 1;
     } else if (gate == kCoreReset) {
         for (const std::int32_t* w = first; w != end; ++w) at(w) = 0;
     } else if (measures(kind)) {
         const std::uint8_t after = gate == kCoreMX;
-        std::int64_t random = 0;
         for (const std::int32_t* w = first; w != end; ++w) random += std::exchange(at(w), after) != after;
-        out.records += random;
-        out.layers += random > 0;
     }
+    return random;
 }
 
-// The same records and layers from the rows of a circuit, without a list of its runs and without the passes. Ends after more than kLayers
-// layers, and with `only_layers` also where few measurements are random. False if the circuit has a loop.
+// The same records and layers from the rows of a circuit, without a list of its runs and without the passes. Neighbouring rows of one
+// kind are one layer, as in that list, since many programs write a line for each gate. With `only_layers` each row is a layer, and the
+// count ends after more than kLayers of them or where few measurements are random. False if the circuit has a loop.
 bool likely_in_rows(const CircuitCore& core, bool only_layers, LikelyRandom& out) {
     std::vector<std::uint8_t> open(static_cast<std::size_t>(core.qudits()));
-    std::int64_t measured = 0;
-    for (std::int64_t row = 0; row < core.rows() && out.layers <= kLayers; ++row) {
+    std::int64_t measured = 0, last = -1, end = -1;
+    bool counted = false;           // the layer of the row before
+    for (std::int64_t row = 0; row < core.rows(); ++row) {
         const CoreKind& kind = core.kind(row);
+        if (kind.shape == CoreShape::two) {
+            last = -1;              // the next row begins a layer
+            continue;
+        }
         if (kind.shape == CoreShape::loop) return false;
-        if (only_layers && measures(kind) && few_random(out.layers, ++measured)) break;
-        count_likely(core, row, open, out);
+        if (only_layers && (out.layers > kLayers || (measures(kind) && few_random(out.layers, ++measured)))) break;
+        if (core.end(row) == core.start(row)) continue;
+        if (only_layers || core.kind_of(row) != last || core.start(row) != end) counted = false;
+        last = core.kind_of(row);
+        end = core.end(row);
+        if (kind.shape != CoreShape::one) continue;
+        const std::int64_t random = likely_of_row(core, row, open);
+        out.records += random;
+        if (random && !std::exchange(counted, true)) ++out.layers;
     }
     return true;
 }
@@ -445,26 +460,20 @@ bool many_random_rows(const CircuitCore& core) {
 // Looks at a few rows in eight places, as if the rows between them weren't there, and compares the records of the places with and without
 // random layers.
 bool random_all_over(const CircuitCore& core) {
-    constexpr std::int64_t kPlaces = 8, kRows = 40, kLeast = 3, kPerQubit = 10;
-    SurelyRandom surely(core);
-    std::vector<std::uint8_t> open(static_cast<std::size_t>(core.qudits()));
+    constexpr std::int64_t kPlaces = 8, kRows = 40, kLeast = 3;
+    SurelyRandom random(core);
     std::int64_t with = 0, without = 0, places = 0;
     for (std::int64_t place = 0; place < kPlaces; ++place) {
-        const std::int64_t begin = core.rows() * place / kPlaces, next = core.rows() * (place + 1) / kPlaces;
-        const std::int64_t near = std::min(begin + kRows, next), end = std::min(begin + std::max(kRows, kPerQubit * core.qudits()), next);
+        const std::int64_t begin = core.rows() * place / kPlaces, end = std::min(begin + kRows, core.rows() * (place + 1) / kPlaces);
         std::int64_t layers = 0, measured = 0, records = 0;
-        for (std::int64_t row = begin; row < near; ++row) {
-            measured += measures(core.kind(row));
-            layers += surely(row);
-        }
-        // A text with one gate for each row has its measurements far apart.
-        LikelyRandom likely;
-        std::fill(open.begin(), open.end(), std::uint8_t{0});
         for (std::int64_t row = begin; row < end; ++row) {
-            if (measures(core.kind(row))) records += core.end(row) - core.start(row);
-            count_likely(core, row, open, likely);
+            if (measures(core.kind(row))) {
+                ++measured;
+                records += core.end(row) - core.start(row);
+            }
+            layers += random(row);
         }
-        const bool most = 8 * layers > measured || 8 * likely.records > records;
+        const bool most = 8 * layers > measured;
         (most ? with : without) += records;
         places += most;
     }
@@ -502,7 +511,8 @@ bool first_by_columns(const CircuitCore& core) {
     const std::int64_t records = core.totals().records, random = likely.records;
     const bool mostly = 4 * random >= records && random;
     if (rewritten) return mostly;
-    if (n <= kSmallColumns && !narrow && mostly && likely.layers <= kLayers) return true;
+    // Whatever the places below say, such a text goes to the columns.
+    if (n <= kSmallColumns && !narrow && mostly && (likely.layers <= kLayers || random >= kPerLayer * likely.layers)) return true;
     if (n <= kSmallColumns && (likely.layers > kLayers || (rows && records > kLayers && many_random_rows(core))) && random_all_over(core))
         return !narrow || !loops();
     if (narrow) return false;
