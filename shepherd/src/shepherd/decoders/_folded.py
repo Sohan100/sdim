@@ -647,6 +647,7 @@ class _Folded:
         ptr, det, val = rows
         if self._whole_pays(int(ptr[-1])) and self._has_whole():
             return self._whole_graph()._decode_shots_sparse_threads(ptr, det, val, threads)
+        ptr, det, val = self._events(ptr, det, val)
         shots = ptr.size - 1
         threads = min(threads, shots, 1 + int(ptr[-1]) // _EVENTS_PER_THREAD)
         if threads <= 1 or not self._releases:
@@ -664,6 +665,10 @@ class _Folded:
             counts = sum(c for _, c in found)
         self.last_counts = tuple(counts.tolist())
         return out
+
+    def _events(self, ptr, det, val) -> tuple:
+        """The rows of a caller for `_decode`. Most kernels take any values and reduce them."""
+        return ptr, det, val
 
     def _whole_pays(self, events: int, to_come: float = 0) -> bool:
         """
@@ -957,6 +962,13 @@ class FoldedMatching(_Folded):
                 raise NotFolded("PyMatching's choice in a tie at q > 2 depends on the graph")
             self._passes_per_share = _PASSES_PER_SHARE * 0.4
 
+    def _events(self, ptr, det, val) -> tuple:
+        # `decode_match_folded` reads no values and takes every detector in the list for an event.
+        if self.dimension == 2 and np.bitwise_and.reduce(val) & 1:          # all of them are odd
+            return ptr, det, val
+        fired = val % self.dimension != 0
+        return np.append(0, np.cumsum(fired))[ptr], det[fired], val[fired]
+
     def _whole_pays(self, events: int, to_come: float = 0) -> bool:
         if not self._as_whole:
             return False
@@ -1031,11 +1043,12 @@ class FoldedMatching(_Folded):
         As in the class above, for a decoder with the predictions of the whole graph. Otherwise a part that no observable can see
         may send the whole shot to another graph, where a tie elsewhere can end differently. With `as_whole` only the weights
         depend on the graph: a shot with a region that grows too far has them rounded. So each marked detector has to be near
-        enough to the boundary, which ends the growth.
+        enough to the boundary, which ends the growth. A coefficient without an inverse, which no prime q has, is an error when a
+        correction needs it, so then every detector stays too.
         """
         compiled = self._levels[0].compiled
         self._unread = None
-        if self._as_whole:
+        if self._as_whole and compiled._inv_u.all() and compiled._inv_v[compiled.edge_v >= 0].all():
             super()._find_unread(*(np.ascontiguousarray(a, dtype=np.int64) for a in (
                 compiled._adj_start, compiled._adj_other, compiled._adj_edge, compiled.edge_obs)))
         if self._unread is not None:
@@ -1454,6 +1467,9 @@ class _LoopMatching(FoldedMatching):
     _keeps_lifts = True
     _shortest = 96
     _short_calls = 0        # calls of a few shots with a few events so far, and an eighth of those without
+
+    def _events(self, ptr, det, val) -> tuple:
+        return ptr, det, val                    # the lift reduces the values
 
     def _room(self) -> int:
         # A study keeps using its graph over many batches. Give its regions more room.

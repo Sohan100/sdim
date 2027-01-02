@@ -2217,6 +2217,10 @@ class Slider {
 // By induction over the rounds, each other cluster of the window is that of the whole model, and all that the events outside can
 // have to do with is in the endless ones. No cluster grows for longer than twice as many rounds as the steps of the farthest
 // detector to the boundary. If the two kinds have not met by then, no cluster of the model holds detectors from both sides.
+//
+// That is right only if no edge jumps over the inside of the window, as it would join the two sides unseen. The last detector before
+// the inside and the first one behind it are one more apart than the inside has detectors, and no edge joins detectors that are
+// more than `reach` apart. So the inside needs `reach` detectors or more, and the window three times `reach`, with the two ends.
 class Separation {
     int32_t low_ = 0, high_ = 0;
     int64_t rounds_ = 0, left_ = 0;
@@ -2231,7 +2235,6 @@ class Separation {
     Separation(const GrowthTables& t, const sdim_native::FoldedUnread& marks, int64_t low, int64_t high)
         : low_(static_cast<int32_t>(low + marks.reach())), high_(static_cast<int32_t>(high - marks.reach())),
           rounds_(2 * marks.farthest()), side_(static_cast<std::size_t>(t.detectors), 0) {
-        if (low_ >= high_) return;
         const auto enters = [&](int32_t u) {
             return std::any_of(t.across.begin() + t.begin[u], t.across.begin() + t.begin[u + 1],
                                [&](int32_t v) { return inside(v); });
@@ -2302,11 +2305,11 @@ class UnreadEvents {
     // Whether no cluster holds marked detectors from before and from behind the repeated part of the first graph, moved by so many
     // passes. The events of the stretch are first .. past - 1.
     bool separates(int64_t offset, std::size_t first, std::size_t past) {
+        if (level_.hi - level_.lo < std::max<int64_t>(1, 3 * marks_.reach())) return false;     // too short (`Separation`)
         if (!clusters_) {
             clusters_ = std::make_unique<UnreadCounter>();
             separation_ = std::make_unique<Separation>(tables_, marks_, level_.lo, level_.hi);
         }
-        if (separation_->low() >= separation_->high()) return false;
         window_.clear();
         const int64_t shift = offset * model_.detectors;
         const auto before = [](const Slider::Event& e, int64_t t) { return e.det < t; };

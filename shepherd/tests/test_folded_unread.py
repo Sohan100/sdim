@@ -19,6 +19,7 @@ from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.decoders import _folded, _from_circuit  # noqa: E402
 from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, TooLong, _LoopMatching  # noqa: E402
 from shepherd.decoders._jit import sdim_native  # noqa: E402
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not hasattr(sdim_native(), "growth_folded_unread"),
                                 reason="sdim._native without growth_folded_unread")
@@ -208,6 +209,20 @@ def test_marks_take_detectors_of_their_model_only():
             short.decode_shots(np.ones((1, 200), dtype=np.int64))
 
 
+def test_a_pass_that_is_too_long_has_no_marks():
+    """The detectors [lo, hi) have to hold two passes. Otherwise nothing is marked, and no memory is taken for the classes."""
+    compiled = both("pymatching", Chains(3, ["all", "all"], [(0, 0)]), 400)[0]._levels[0].compiled
+    graph = [np.ascontiguousarray(a, dtype=np.int64) for a in
+             (compiled._adj_start, compiled._adj_other, compiled._adj_edge, compiled.edge_obs)]
+    n = compiled.num_detectors
+    make = lambda *place: sdim_native().match_folded_unread(*graph, np.array(place))        # noqa: E731
+    assert make(4, n - 4, 2, 50).marked
+    for length in ((n - 8) // 2 + 1, n, 10 ** 12, 2 ** 60):
+        assert make(4, n - 4, length, 1) is None
+    with pytest.raises(ValueError, match="no such graph"):
+        make(4, n - 4, 2, 2 ** 62)
+
+
 def test_small_calls_with_the_whole_graph(monkeypatch):
     """Once matching at q > 2 has the whole graph, a call with few events goes straight to it. Each call gives the same answer."""
     circuit = surface(3, 3, 1400, 0.0004)
@@ -326,6 +341,100 @@ def test_more_marked_detectors_than_one_elimination_takes(q):
         short._unread = unmarked
         # `last_counts`: the windows, and the events that were decoded again.
         assert (few == every).all() if kept else few.sum() < every.sum()
+
+
+@pytest.mark.parametrize("q", (2, 3, 2147483647))
+def test_an_edge_as_long_as_the_window(q):
+    """A chain of 65,538 marked detectors with edges over four passes. They jump over the inside of a window of 17 detectors."""
+    decoder, model = Decoder.create("union_find"), Chains(q, ["all", "all"], [(1, -1)], steps=[4, 3])
+    short = FoldedUnionFind(lambda k: decoder.compile_decoder_for_dem(model(k)), 262_152, 16, 16, as_whole=True)
+    level, marks = short._levels[0], short._unread
+    assert marks.marked > 46_340 and level.hi - level.lo < 3 * 8          # an edge joins detectors up to 8 apart
+    det = np.arange(0, 524_304, 8)
+    assert all(marks.steps(int(t)) for t in det[::997])
+    # Only the kernel. The cluster is too large for the decoder of the whole graph.
+    found, status = np.zeros((1, 1), dtype=np.int64), np.zeros(1, dtype=np.int64)
+    short._call([level], (np.array([0, det.size]), det, np.ones_like(det)), False, found, status)
+    assert status[0] == 1                       # its events are decoded, and ask for a longer graph
+
+
+def grid(q, width, gain=1):
+    """
+    A model with an even and an odd row of `width` detectors in each pass, one between the other. Detector i is joined to i + 2 and
+    to the same one of the next pass, with one weight for all, and the first of each row to the boundary. Edges of the even row
+    alone move the observable. `gain` is the coefficient at the far end of the odd row's edges.
+    """
+    s = 2 * width
+
+    def edges(passes):
+        for a in range(s * passes):
+            i, seen = a % s, a % 2 == 0
+            if i < 2:
+                yield a, -1, 0, 0
+            if i + 2 < s:
+                yield a, a + 2, 1 if seen else gain, int(i == 0)
+            if a + s < s * passes:
+                yield a, a + s, 1, int(i == width // 2 * 2)
+
+    def make(passes):
+        u, v, far, obs = np.array(list(edges(passes)), dtype=np.int64).T
+        return CompiledMatchingDecoder(
+            dimension=q, num_detectors=s * passes, num_observables=1, edge_u=u.copy(), edge_cu=np.ones_like(u), edge_v=v.copy(),
+            edge_cv=np.where(v < 0, 0, -far % q), edge_obs=obs.reshape(-1, 1).copy(), edge_weight=np.full(u.size, 1.25))
+    return make
+
+
+def test_values_that_are_not_reduced(monkeypatch):
+    """Sparse rows may have any integers as values, and the answer is that of the values mod q before and after the switch."""
+    make = grid(2, 3)
+    whole, short = make(60), FoldedMatching(make, 60, 12, 24, as_whole=True)
+    assert short._unread is not None
+    odd = np.arange(1, 360, 2)
+    ptr = np.append(np.arange(71) * odd.size, 70 * odd.size + 1)
+    det, val = np.append(np.tile(odd, 70), 2), np.append(np.ones(70 * odd.size, dtype=np.int64), 2)
+    np.testing.assert_array_equal(short.decode_shots_sparse(ptr, det, val), whole.decode_shots_sparse(ptr, det, val))
+    rng = np.random.default_rng(3)
+    size = rng.integers(0, 30, 50)
+    ptr = np.append(0, np.cumsum(size))
+    det = np.concatenate([np.sort(rng.choice(360, k, replace=False)) for k in size])
+    for val in (rng.integers(-3, 4, det.size), 2 * rng.integers(-3, 4, det.size), 2 * rng.integers(-3, 4, det.size) + 1,
+                rng.integers(0, 2, det.size).astype(bool), rng.integers(0, 2 ** 64, det.size, dtype=np.uint64)):
+        want = whole.decode_shots_sparse(ptr, det, val)
+        for marks in (short._unread, None):
+            made = FoldedMatching(make, 60, 12, 24, as_whole=True)
+            made._unread = marks
+            np.testing.assert_array_equal(made.decode_shots_sparse(ptr, det, val), want)
+            np.testing.assert_array_equal(made._decode_shots_sparse_threads(ptr, det, val, 3), want)
+            assert made._whole is None
+            made._whole_graph()
+            monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 0)
+            np.testing.assert_array_equal(made.decode_shots_sparse(ptr, det, val), want)
+            monkeypatch.undo()
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("q", (3, 65537, 2147483647))
+def test_values_that_are_not_reduced_above_two(name, q):
+    model = Chains(q, ["all", "all"], [(0, 0)])
+    short, whole = both(name, model, 400)
+    assert short._unread is not None
+    rng = np.random.default_rng(4)
+    for values in ([0, 1, q, q + 1, -q, 2 * q - 1], [q, -q, 0]):
+        for _ in range(20):
+            det = np.sort(rng.choice(800, 40, replace=False))
+            rows = np.array([0, 25, 25, 40]), det, rng.choice(values, 40)
+            np.testing.assert_array_equal(short.decode_shots_sparse(*rows), whole.decode_shots_sparse(*rows))
+
+
+def test_a_coefficient_without_an_inverse_keeps_every_detector():
+    """No public way makes such a model. A correction over the edge is an error, and no observable has to see it."""
+    short = _LoopMatching(grid(4, 2, gain=2), 180, 12, 48, as_whole=True)
+    assert short._unread is None
+    for _ in range(2):                          # on the short graph and on the whole one
+        with pytest.raises(ValueError, match="has no inverse"):
+            short.decode_shots_sparse(np.array([0, 1]), np.array([3]), np.array([2]))
+        short._whole_graph()
+    assert _LoopMatching(grid(5, 2, gain=2), 180, 12, 48, as_whole=True)._unread is not None
 
 
 def test_an_older_extension(monkeypatch):

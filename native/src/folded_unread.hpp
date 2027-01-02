@@ -76,6 +76,7 @@ class FoldedUnread {
         front_ = lo, pass_ = pass, end_ = hi + passes * pass;
         factor_ = std::numeric_limits<uint64_t>::max() / static_cast<uint64_t>(pass) + 1;
         const bool folds = passes > 0;
+        if (folds && pass > (hi - lo) / 2) return;      // too short for fact 1, before anything is made for each class
         const auto class_of = [&](int64_t t) {
             return static_cast<int32_t>(t < lo ? t : t >= hi ? t - hi + lo + pass : lo + (t - lo) % pass);
         };
