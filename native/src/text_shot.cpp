@@ -302,26 +302,35 @@ bool measures(const CoreKind& kind) { return kind.gate == kCoreM || kind.gate ==
 // Whether so few of the first `measured` rows with a measurement had a random record that the rest of the text isn't worth a look.
 bool few_random(std::int64_t layers, std::int64_t measured) { return measured % 16 == 0 && 8 * layers <= measured; }
 
+// Adds a row on one qubit each. `open` says which qubits had an odd number of H since their last measurement.
+inline void count_likely(const CircuitCore& core, std::int64_t row, std::vector<std::uint8_t>& open, LikelyRandom& out) {
+    const CoreKind& kind = core.kind(row);
+    const std::int32_t gate = kind.gate, *const first = core.words() + core.start(row), *const end = core.words() + core.end(row);
+    const auto at = [&](const std::int32_t* w) -> std::uint8_t& { return open[static_cast<std::size_t>(*w)]; };
+    if (gate == 5 || gate == 6) {
+        if (kind.shape != CoreShape::one) return;
+        for (const std::int32_t* w = first; w != end; ++w) at(w) ^= 1;
+    } else if (gate == kCoreReset) {
+        for (const std::int32_t* w = first; w != end; ++w) at(w) = 0;
+    } else if (measures(kind)) {
+        const std::uint8_t after = gate == kCoreMX;
+        std::int64_t random = 0;
+        for (const std::int32_t* w = first; w != end; ++w) random += std::exchange(at(w), after) != after;
+        out.records += random;
+        out.layers += random > 0;
+    }
+}
+
 // The same records and layers from the rows of a circuit, without a list of its runs and without the passes. Ends after more than kLayers
 // layers, and with `only_layers` also where few measurements are random. False if the circuit has a loop.
 bool likely_in_rows(const CircuitCore& core, bool only_layers, LikelyRandom& out) {
     std::vector<std::uint8_t> open(static_cast<std::size_t>(core.qudits()));
-    const std::int32_t* const words = core.words();
     std::int64_t measured = 0;
-    for (std::int64_t row = 0, from = 0; row < core.rows() && out.layers <= kLayers; ++row) {
+    for (std::int64_t row = 0; row < core.rows() && out.layers <= kLayers; ++row) {
         const CoreKind& kind = core.kind(row);
-        const std::int64_t first = std::exchange(from, core.end(row)), before = out.records;
         if (kind.shape == CoreShape::loop) return false;
-        if (kind.shape != CoreShape::one) continue;
         if (only_layers && measures(kind) && few_random(out.layers, ++measured)) break;
-        for (std::int64_t k = first; k < from; ++k) {
-            std::uint8_t& one = open[static_cast<std::size_t>(words[k])];
-            if (kind.gate == 5 || kind.gate == 6) one ^= 1;
-            else if (kind.gate == kCoreM || kind.gate == kMeasureReset) out.records += std::exchange(one, 0);
-            else if (kind.gate == kCoreMX) out.records += !std::exchange(one, 1);
-            else if (kind.gate == kCoreReset) one = 0;
-        }
-        out.layers += out.records != before;
+        count_likely(core, row, open, out);
     }
     return true;
 }
@@ -436,20 +445,26 @@ bool many_random_rows(const CircuitCore& core) {
 // Looks at a few rows in eight places, as if the rows between them weren't there, and compares the records of the places with and without
 // random layers.
 bool random_all_over(const CircuitCore& core) {
-    constexpr std::int64_t kPlaces = 8, kRows = 40, kLeast = 3;
-    SurelyRandom random(core);
+    constexpr std::int64_t kPlaces = 8, kRows = 40, kLeast = 3, kPerQubit = 10;
+    SurelyRandom surely(core);
+    std::vector<std::uint8_t> open(static_cast<std::size_t>(core.qudits()));
     std::int64_t with = 0, without = 0, places = 0;
     for (std::int64_t place = 0; place < kPlaces; ++place) {
-        const std::int64_t begin = core.rows() * place / kPlaces, end = std::min(begin + kRows, core.rows() * (place + 1) / kPlaces);
+        const std::int64_t begin = core.rows() * place / kPlaces, next = core.rows() * (place + 1) / kPlaces;
+        const std::int64_t near = std::min(begin + kRows, next), end = std::min(begin + std::max(kRows, kPerQubit * core.qudits()), next);
         std::int64_t layers = 0, measured = 0, records = 0;
-        for (std::int64_t row = begin; row < end; ++row) {
-            if (measures(core.kind(row))) {
-                ++measured;
-                records += core.end(row) - core.start(row);
-            }
-            layers += random(row);
+        for (std::int64_t row = begin; row < near; ++row) {
+            measured += measures(core.kind(row));
+            layers += surely(row);
         }
-        const bool most = 8 * layers > measured;
+        // A text with one gate for each row has its measurements far apart.
+        LikelyRandom likely;
+        std::fill(open.begin(), open.end(), std::uint8_t{0});
+        for (std::int64_t row = begin; row < end; ++row) {
+            if (measures(core.kind(row))) records += core.end(row) - core.start(row);
+            count_likely(core, row, open, likely);
+        }
+        const bool most = 8 * layers > measured || 8 * likely.records > records;
         (most ? with : without) += records;
         places += most;
     }
@@ -493,7 +508,7 @@ bool first_by_columns(const CircuitCore& core) {
     if (narrow) return false;
     if (n <= kSmallColumns && likely.layers > kLayers && random < kPerLayer * likely.layers) return false;
     if (n > kSmallColumns && likely.layers > kLayers && random < kPerLayer * likely.layers &&
-        likely.passes * likely.used > (likely.pairs >= random ? kPasses : kPassesAlone) * random) return false;
+        (likely.passes * likely.used > (likely.pairs >= random ? kPasses : kPassesAlone) * random || !random_all_over(core))) return false;
     if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
     return mostly;
 }
@@ -532,6 +547,8 @@ bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, Co
 void bind_text_shot(nb::module_& m) {
     m.def("text_row", &text_row, nb::arg("core"), nb::arg("limits"), nb::arg("isa"), nb::arg("draw"), nb::arg("free"), nb::arg("wide"));
     m.def("text_bytes", &text_bytes, nb::arg("core"), nb::arg("seed"));
+    // The way of the first tableau shot of a circuit on qubits, for the tests.
+    m.def("first_by_columns", [](nb::handle object) { return first_by_columns(*core_of(object)); });
 }
 
 }  // namespace sdim_native

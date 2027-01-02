@@ -275,6 +275,41 @@ def test_unused_qubits_cost_no_time():
     assert seconds(800) < 6 * seconds(64)
 
 
+def _random_circuit(n, rounds):
+    """Random gates on n qubits, one for each line, and a measurement of all after each round, as most programs write a circuit."""
+    draws, lines = random.Random(n), []
+    for _ in range(rounds):
+        for _ in range(2 * n):
+            lines += [f"{draws.choice('HS')} {draws.randrange(n)}", "CX {} {}".format(*draws.sample(range(n), 2))]
+        lines += [f"M {k}" for k in range(n)]
+    return "\n".join([*lines, ""])
+
+
+@pytest.mark.parametrize("n", [40, 100, 192, 260])
+def test_random_circuits_with_one_gate_for_each_line(n):
+    text = _random_circuit(n, 12)
+    _, row, left = _shot(from_stim(text), 5)
+    _, other, left_other = _shot(from_stim("REPEAT 200000 {\nX 0\nX 0\n}\n" + text), 5)
+    assert np.array_equal(row, other) and left == left_other
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="tests the C++ shot")
+def test_which_texts_go_to_the_columns_in_their_first_shot():
+    native = _backend._native()
+
+    def columns(text):
+        return native.first_by_columns(native._CircuitCore.from_text(text, 2, 1 << 26))
+    for n in (32, 64, 100, 128, 192):
+        for rounds in (2, 20, 60):
+            assert columns(_random_circuit(n, rounds)), (n, rounds)
+        every = [f"{gate} {k}\n" for gate in "RHM" for k in range(n)]
+        assert columns("".join(every) * 60)
+        # Symbols leave out the rounds that repeat after a random start.
+        start = "".join(f"H {k % n}\nM {k % n}\n" for k in range(600))
+        assert not columns(start + "".join(f"CX {k} {n - 1}\n" for k in range(n - 1)) * 300 + f"MR {n - 1}\n")
+        assert not columns(start + ("".join(f"CX {k} {n - 1}\n" for k in range(n - 1)) + f"MR {n - 1}\n") * 300)
+
+
 _SHORT = [["X 0"], ["M 0"], ["H 0", "M 0"], ["H 0", "M 0", "H 0"], ["CX 0 1 2 1", "MR 1"], ["H 1", "CX 1 2", "M 1 2"], ["H 0 0", "M 0"],
           ["H 2", "R 2", "CX 2 0"]]
 
