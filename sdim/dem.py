@@ -7038,7 +7038,7 @@ def _class_rows(d: int, tables: bool = False):
             rows = known.get(key)
             if rows is not None:
                 return rows
-        elif num_qudits == 0:
+        elif tables and num_qudits == 0:
             return _table_of_prob_dist(pauli_probs, d, "N2")
         split = _split_of_pauli_probs(pauli_probs, d, num_qudits, "pauli_probs")
         if type(split) is not tuple:

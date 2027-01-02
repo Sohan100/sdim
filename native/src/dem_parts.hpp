@@ -141,7 +141,7 @@ struct NoiseRowInts {
 // read with `only`, whose gate k has the IR index ir_index[k]. None where mechanisms_core gives None.
 nanobind::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyObject* class_names, int64_t d,
                                        bool merge, I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val);
-// class_rows: None, or sdim.dem._class_rows(d) to read gates of class keys as well, and with `only` all tables (see rows_of).
+// class_rows: None, or sdim.dem._class_rows(d) to read gates of class keys as well, and with `only` and `d` all tables (see rows_of).
 nanobind::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* block_params,
                                  I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
                                  double den4, NoiseRowInts* ints, PyObject* class_rows = nullptr,

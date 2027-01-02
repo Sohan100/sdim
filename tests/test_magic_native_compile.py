@@ -1195,6 +1195,43 @@ def test_noise_tables_compile_in_one_call(d, native, monkeypatch):
     assert done >= 20
 
 
+@pytest.mark.parametrize("d", [2, 3, 5, 7])
+@pytest.mark.parametrize("kind", ["array", "list", "with classes", "empty"])
+def test_a_circuit_whose_only_tables_are_of_one_kind(d, kind, native, monkeypatch):
+    """No gate with a `prob_dist` or an empty table is read as one without a table when no other gate has a table."""
+    dist = np.zeros(d**4)
+    dist[[1, 5, 9, 14]] = 0.01
+    dist[0] = 1 - dist[1:].sum()
+
+    def make():
+        c = Circuit(3, d)
+        c.add_gate("H", [0, 1])
+        c.add_gate("T", 0)
+        c.add_gate("N1", 1, noise_channel="d", prob=0.01)
+        for a, b in ((0, 1), (2, 1), (1, 2)):
+            if kind == "empty":
+                c.add_gate("N1", a, pauli_probs={})
+            else:
+                c.add_gate("N2", a, b, prob_dist=dist.tolist() if kind == "list" else dist)
+            if kind == "with classes":
+                c.add_gate("N1", a, pauli_probs={"X*": 0.01})
+        c.add_gate("N2", 0, 2, prob=0.02)
+        c.add_gate("T_INV", 0)
+        c.add_gate("H_INV", [0, 1])
+        c.add_gate("M", [0, 1, 2])
+        for k in range(1, 4):
+            c.add_gate("DETECTOR", expr=f"rec[-{k}]")
+        return c
+    assert both_ways(monkeypatch, make)
+    got = magic.model(make())
+    assert magic._native_compile(make(), True, True) is not None
+    with _backend._without_native():
+        want = magic.model(make())
+    assert got.table_index.tolist() == want.table_index.tolist()
+    assert len(got.tables) == len(want.tables) == (kind != "empty")
+    assert got.generator_ptr.tolist() == want.generator_ptr.tolist() and got.probability.tolist() == want.probability.tolist()
+
+
 @pytest.mark.parametrize("d", PRIMES)
 def test_a_round_of_the_merge_pass_is_the_same_in_the_extension(d, native, monkeypatch):
     """`magic_round` gives the arrays that `_sweep_round` reads from its sweep, also after gates have merged."""

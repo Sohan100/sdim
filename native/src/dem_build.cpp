@@ -1136,7 +1136,7 @@ PyObject* key(int k) {
 // pi) per subgroup, which gives the gate one row per subgroup with prob and pi both pi, as
 // _noise_rows reads a table of class keys (sdim.dem._class_rows).  It returns None for a table of
 // Pauli keys, and raises where _noise_rows raises; either way the result is None, so _noise_rows
-// takes its own path and raises the same error.  With ints->only, class_rows is also called for a
+// takes its own path and raises the same error.  With ints->only and d, class_rows is also called for a
 // table that NoiseTables does not read and, with 0 qudits, for a prob_dist, and it returns a PauliTable
 // without class keys.  An N2 gate of class keys on one qudit twice also
 // gives None.  The last column holds each row's gate, or None when `ints` is given (which holds the
@@ -1198,6 +1198,8 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         }
     }
     const bool numbers = ints != nullptr && ints->only;
+    // A caller that gives no d, as the compile of magic circuits, gets None for a table without class keys.
+    const bool with_tables = numbers && d != 0;
     // Sets column c of row n_rows to `value` (a new reference).
     auto put = [&](int c, PyObject* value) { cols[c].v.push_back(value); };
     // A new reference to the int v: one object per qudit index of the circuit, shared by the rows.
@@ -1246,7 +1248,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             bool listed = table != nullptr && table != Py_None;
             nb::object split_ref;       // the split of a table of class keys
             int64_t sites = n1 ? 1 : 2;
-            if (!listed && numbers && !n1) {
+            if (!listed && with_tables && !n1) {
                 table = PyDict_GetItemWithError(params, key(PROB_DIST));
                 listed = table != nullptr && table != Py_None;
                 sites = 0;
@@ -1257,8 +1259,8 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             if (listed) {
                 if (class_rows == nullptr) return nb::none();
                 const nb::object held = nb::borrow(table);
-                if (numbers && ints->tables == nullptr && !starts_with_class_key(table)) ints->tables = std::make_shared<NoiseTables>(d);
-                if (numbers && ints->tables != nullptr) {
+                if (with_tables && ints->tables == nullptr && !starts_with_class_key(table)) ints->tables = std::make_shared<NoiseTables>(d);
+                if (with_tables && ints->tables != nullptr) {
                     NoiseTables& tables = *ints->tables;
                     parsed_table = tables.known(table, sites);
                     if (parsed_table < 0 && sites != 0) {
@@ -1266,7 +1268,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                         if (parsed_table >= 0 && tables.rows(parsed_table) > 64) tables.keep(table, sites, parsed_table);
                     }
                 }
-                if (numbers && parsed_table < 0 && ints->careful && !plain_table(table)) return nb::none();
+                if (with_tables && parsed_table < 0 && ints->careful && !plain_table(table)) return nb::none();
                 if (parsed_table < 0) {
                     nb::object num_qudits = nb::steal(PyLong_FromLongLong(sites));
                     if (!num_qudits.is_valid()) throw nb::python_error();
@@ -1276,7 +1278,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                         return nb::none();
                     }
                     if (!PyTuple_CheckExact(split.ptr())) {
-                        if (!numbers || split.is_none()) return nb::none();
+                        if (!with_tables || split.is_none()) return nb::none();
                         if (ints->tables == nullptr) ints->tables = std::make_shared<NoiseTables>(d);
                         parsed_table = ints->tables->adopt(split.ptr(), n1 ? 2 : 4);
                         if (parsed_table < 0) return nb::none();
