@@ -469,7 +469,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         thread reads an array another is still filling.
         """
         # The lift itself needs no weights or PyMatching graph.
-        u, v, _, d = self._lift_graph()
+        state = self.__dict__
+        fixed = self._fix_edges() if "_graph_edges" in state else state.get("_fixed_edges")
+        u, v, d = (self.edge_u, self.edge_v, self.dimension) if fixed is None else (fixed[0], fixed[1], fixed[3])
         # The kernel finds the edge of a matched pair (u, v) in u's adjacency list: entries
         # adj_start[u] .. adj_start[u + 1] - 1 of adj_other (the other end, -1 for the
         # boundary) and adj_edge (the edge index). Every edge is listed at both of its ends.
