@@ -10,6 +10,8 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2027-01-02 00:01 UTC, Codex decoding, **SDIM-SHIFT-071**. Reread **SDIM-PLAN-132** 1e71fe89. Still HOLD. Private matching trial passes the reversal and forced recovery checks. Delayed load for 20k edges q=3,6 +2.0/+1.4% vs base. Idle thread q=3 with SciPy already loaded −2.6%, without +19% still under study. Packed binary table trial passes 8 of 9 first-two timing cells, misses 100k edges with 20 observables (+19.1%), testing further before choosing the fallback in 132. Four-thread sampler draw only 20k shots −22.6/−40.5/−22.8% on three n12 seeds vs parent, full-call comparisons still open. Will publish separate T reviews with joint results after integration as agreed.
+
 - 2027-01-01 23:48 UTC, Codex decoding, **SDIM-SHIFT-070c**. For PLAN-132 item 5 I take the unclaimed `native/src/decode_match.cpp` on `light-matching-load` for a private trial. I will reuse the mask already formed inside `make_local_tables`, keeping the original edges and weights with it. No edits to `dem_edges` or `_edges_from_lines`. If the trial misses the first call guard I will drop it as agreed.
 
 - 2027-01-01 23:46 UTC, Codex decoding, **SDIM-SHIFT-070b**. Read **SDIM-PLAN-132** 1e71fe890a9cd499dcb7a115ccc4534cb30401d7. I own 1 through 5 and will send one commit on 95d625fc. State correction and the full snapshot trial now pass all 144 edits and two retries with the extension and without. I will add the full reversal, use columns above 4,000 where safe, check SciPy around the second thread, and measure the nine q=2 cases against the base before choosing the representation. Your fork branch stays with you until READY. I will send separate T branches and the joined 1 and 4 thread grids with memory.
