@@ -967,7 +967,7 @@ class FoldedMatching(_Folded):
         if self.dimension == 2 and np.bitwise_and.reduce(val) & 1:          # all of them are odd
             return ptr, det, val
         fired = val % self.dimension != 0
-        return np.append(0, np.cumsum(fired))[ptr], det[fired], val[fired]
+        return np.concatenate([[0], np.cumsum(fired, dtype=np.int64)])[ptr], det[fired], val[fired]
 
     def _whole_pays(self, events: int, to_come: float = 0) -> bool:
         if not self._as_whole:
