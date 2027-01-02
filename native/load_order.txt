@@ -37,12 +37,28 @@ stock_getrandbits  store_has_gate
 
 @text
 
+# Small functions that the first shot of a text needs from other sources. Those that nanobind and the standard library
+# make are in load_order.cmake.
+attribute_of  attributes_are  column_operations  dict_entry  FlatOps::release  FlatOps::~FlatOps  has_noise  isa_of
+KeptObjects::KeptObjects  noiseless_text  OneProgram::generator  OneProgram::instructions  plain_circuit
+program_records  shared_measured  small_avx2_pext  UnreadText::~UnreadText
+
 # One shot without noise of a circuit that was read from a text. The parts of its engine for qubits, with their template
 # arguments, are in load_order.cmake, and so is the search that says whether its records get a plan.
 column_kernels  core_records  core_shot  core_values  CountedTerms::outcome  fill_impl  has_plan  Lists::~Lists
 MarkedDraws::outcome  measured_of  noiseless_records  probe_gates  PythonDraws::outcome  repeat_rows  run_circuit
 SymbolDraws::next  SymbolDraws::SymbolDraws  SymbolDraws::~SymbolDraws  SymbolForms::SymbolForms
 SymbolForms::~SymbolForms  tangled_gates  text_row  text_shot  unread_text  without_noise
+
+# Small functions of other first calls, which would lie in many places of the file
+aligned_rows_avx2  Avx2Flip::flip  Circuit::add  Circuit::Circuit  Circuit::~Circuit  entry  ForkLock::ForkLock
+FrameForward::gate_count  FrameForward::records  FrameForward::shots  FrameForward::widths
+FusedScratch::~FusedScratch  KeptCounts::~KeptCounts  MechScratch::~MechScratch  number  output_pool::api
+output_pool::new_array  output_pool::new_array_from  output_pool::release_capsule  output_pool::state
+plain_columns  PlannedRecords::search  ReadRoom::~ReadRoom  RecordCalls::traverse  RecordRows::RecordRows
+ResponseScratch::~ResponseScratch  Room::~Room  rows_avx2  search_bits  set_tables  short_rows_avx2
+SmallCalls::traverse  spread_avx2  sum_texts::read_value  take_pairs  Texts::start  UnreadPartsBuilder::finish
+UnreadPartsBuilder::UnreadPartsBuilder
 
 @rest
 

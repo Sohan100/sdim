@@ -78,6 +78,12 @@ file(CONFIGURE OUTPUT "${SDIM_LOAD_ORDER}" @ONLY CONTENT "SECTIONS
     *(.text._ZZN8nanobind6detail11func_createILb0ELb1ERPFNS_6objectENS_6handleEES2_* .text._ZZN8nanobind6detail11func_createILb0ELb1ERPFNS_6objectENS_6handleElS3_lS3_lddd*)
     *(.text._ZN*5DenseINS0_4BitsENS0_8FlatRowsIS2_EEE* .text._ZN*8run_withINS0_4BitsEE* .text._ZN*4RowsINS0_4BitsEE*)
     *(.text._ZN*12RepeatedRows* .text._ZNK*12RepeatedRows* .text._ZN*11SymbolPanel* .text._ZNK*11SymbolPanel*)
+    *(.text._ZN8nanobind6detail*11CoreRecordsEEEvPv* .text._ZN8nanobind6detail*10RecordRowsEEEvPv* .text._ZN8nanobind6detail*10SmallCallsEEEvPv* .text._ZN8nanobind6detail*11RecordCallsEEEvPv* .text._ZN8nanobind6detail*12FrameForwardEEEvPv* .text._ZN8nanobind6detail*14PlannedRecordsEEEvPv* .text._ZN8nanobind6detail*6HandleEEEvPv* .text._ZN8nanobind6detail9cast_implILb1ElE*)
+    *(.text._ZN8nanobind6detail11type_casterINS_7ndarrayIJKdNS0_5shapeIJLln1EEEE*from_python* .text._ZN8nanobind6detail11type_casterINS_7ndarrayIJKlNS0_5shapeIJLln1ELln1EEEE*from_python* .text._ZN8nanobind6detail11type_casterINSt7__cxx1112basic_string*)
+    *(.text._ZNSt14__shared_count* .text._ZNSt16_Sp_counted_base* .text._ZNSt23_Sp_counted_ptr_inplaceIN11sdim_native11CircuitCore* .text._ZNSt23_Sp_counted_ptr_inplaceIN11sdim_native12frame_detail8FillJump* .text._ZNSt23_Sp_counted_ptr_inplaceIN11sdim_native7FlatOps* .text._ZNSt23_Sp_counted_ptr_inplaceISt6vectorIl*)
+    *(.text._ZNSt6vectorIN11sdim_native*[0-9]Gate[PR]* .text._ZNSt6vectorIN11sdim_native*[0-9]sum_texts4Term* .text._ZNSt6vectorIN11sdim_native18UnreadPartsBuilder*)
+    *(.text._ZNSt6vectorIN8nanobind6object* .text._ZNSt6vectorISt4pairImm* .text._ZNSt8_Rb_treeISt4pairIiiE* .text._ZN*7CircuitaS*)
+    *(.text._ZSt16__introsort_loopIN9__gnu_cxx17__normal_iteratorIPm*_Iter_less_iter* .text._ZSt16__introsort_loopIN9__gnu_cxx17__normal_iteratorIPSt4pairIij*)
 @sdim_order_text@    *(.text._ZN*6SearchINS0_4BitsEE* .text._ZNK*6SearchINS0_4BitsEE*)
 @sdim_order_rest@    *(.text._ZZN8nanobind6detail11func_create*)
   }
