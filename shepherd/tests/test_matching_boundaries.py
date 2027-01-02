@@ -323,6 +323,26 @@ def test_later_batches_of_an_uneven_graph(q):
             assert copied.decode_shots(rows).ravel().tolist() == rows[:, 0].tolist()
 
 
+@pytest.mark.parametrize("loaded", [False, True])
+@pytest.mark.parametrize("rows", [1, 65, 5000])
+def test_the_first_call_fixes_the_dimension(rows, loaded, monkeypatch):
+    """Making the graph or a pickle does not. So a dimension that is set before the first call counts."""
+    monkeypatch.setattr(matching, "_is_loaded", lambda: loaded)
+    decoder, fresh = (matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=2, num_observables=1, edge_u=np.array([0, 1, 0]), edge_v=np.array([-1, -1, 1]),
+        edge_cu=np.array([1, 2, 1]), edge_cv=np.array([0, 0, 2]), edge_obs=np.array([[1], [0], [1]]),
+        edge_weight=np.array([1.0, 1.0, 10.0]), matching_passes=2) for q in (3, 5))
+    pickle.dumps(decoder)
+    object.__setattr__(decoder, "dimension", 5)
+    block = np.zeros((rows, 2), np.int64)
+    block[::7] = 2, 2
+    expected = fresh.decode_shots(block)
+    assert expected[0, 0] == 2
+    assert np.array_equal(decoder.decode_shots(block), expected)
+    object.__setattr__(decoder, "dimension", 3)
+    assert np.array_equal(decoder.decode_shots(block), expected)
+
+
 def test_fixed_dimension_on_sparse_and_recorded_rows(monkeypatch):
     build = _uniform_model(3)
     reference = build()
