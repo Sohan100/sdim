@@ -294,6 +294,10 @@ def test_repeating_a_call_that_fits_the_tables(shots):
     after = np.random.default_rng(1234).integers(1 << 64, size=(shots // 256, 4), dtype=np.uint64)
     want = _rows(worker, 2, after, None, 0, shots, outputs, 1 << 23, False)
     before = worker.steps
+    # A partial block must be a hit too. A full replay alone could
+    # reactivate a table even after a premature cut.
+    np.testing.assert_array_equal(_rows(worker, 2, after, None, 113, 145, outputs, 1 << 23, False), want[113:145])
+    assert worker.steps == before
     got = _rows(worker, 2, after, None, 0, shots, outputs, 1 << 23, False)
     np.testing.assert_array_equal(got, want)
     assert worker.steps == before
@@ -312,10 +316,30 @@ def test_a_replayed_block_after_a_miss_and_a_partial_block():
     oracle = engine.prepare(circuit).engine
     expected = _rows(oracle, 2, fresh, None, 0, 256, outputs, 0, True)
     np.testing.assert_array_equal(_rows(worker, 2, fresh, None, 0, 256, outputs, 1 << 23, False), expected)
+    before = worker.steps
     np.testing.assert_array_equal(_rows(worker, 2, states, None, 113, 145, outputs, 1 << 23, False), want[113:145])
+    assert worker.steps > before
     before = worker.steps
     np.testing.assert_array_equal(_rows(worker, 2, states, None, 0, 256, outputs, 1 << 23, False), want[:256])
     assert worker.steps == before
+
+
+@native_only
+def test_team_replays_across_the_table_budget():
+    """Whole and partial draws can change both the number of workers and their space."""
+    circuit = _wide("random-12-40-60-1")
+    worker, oracle = (engine.prepare(circuit).engine for _ in range(2))
+    outputs = worker.fault_columns()[0] - len(worker.fault_rows)
+    states = np.random.default_rng(44278).integers(1 << 64, size=(17, 4), dtype=np.uint64)
+    want = _rows(oracle, 2, states, None, 0, 17 * 256, outputs, 0, True)
+    # Two workers get eight blocks each, enough for several decisions
+    # on the same task before the team and its table budget change.
+    for team, first, count, extra in ((2, 0, 4096, 0), (4, 0, 4096, 0), (1, 113, 97, -1),
+                                      (2, 257, 2048, 1), (4, 1, 1024, 0), (1, 0, 4096, -1),
+                                      (4, 113, 4096, 0), (2, 1, 4096, 1)):
+        got = np.empty((count, outputs), np.uint8)
+        worker.rows(states, first, first + count, None, got, (1 << 19) + extra, False, None, team)
+        np.testing.assert_array_equal(got, want[first:first + count])
 
 
 def test_the_rows_follow_the_law(version):
@@ -1270,6 +1294,16 @@ def test_a_call_takes_the_threads_that_its_work_pays_for():
     assert pace.team(1 << 20, 4) == 4               # 40 ms
     assert pace.team(1 << 20, 1) == 1
     assert pace.team(8 * 256, 64) == 1              # 82 us
+    # One thread took 850 us extra to build its states. The others can
+    # build theirs in parallel and still save a third on this call.
+    startup = engine._Pace(1000)
+    startup.add(256, 256_000 + 850_000, 1)
+    startup.add(256, 256_000, 1)
+    assert startup.team(2048, 4) == 4
+    assert startup.team(1024, 4) == 1
+    assert startup.missed > 0
+    assert startup.team(1024, 4) == 4
+    assert startup.missed == 0
     many = engine._Pace(1000)
     many.add(256, 10**8, 1)                         # the states of one thread take 0.1 s
     many.add(256, 256 * 40, 1)

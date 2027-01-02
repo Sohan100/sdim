@@ -309,7 +309,6 @@ public:
     }
     uint64_t steps() const { return total_; }
 
-private:
     void look() {
         steps_ = 0;
         if (!stops_) return;
@@ -320,6 +319,8 @@ private:
             throw nb::python_error();
         }
     }
+
+private:
     std::atomic<uint64_t>* stops_ = nullptr;
     uint64_t seen_ = 0, steps_ = 0, total_ = 0;
 };
@@ -887,7 +888,7 @@ struct WorkerBase {
     // that for the others.
     virtual void block(const Input& in, int64_t b, int first, int last, int64_t left, size_t width, void* out, void* more) = 0;
     virtual void law(const uint32_t* digits, const uint32_t* shifts, double* out) = 0;
-    virtual void limit(size_t numbers, bool tight) = 0;
+    virtual void limit(size_t numbers, bool tight, size_t team) = 0;
     virtual uint64_t steps() const = 0;
     virtual size_t memory() const = 0;
     virtual void watch(std::atomic<uint64_t>* stops) = 0;
@@ -915,7 +916,8 @@ public:
     void watch(std::atomic<uint64_t>* stops) override { watch_.start(stops); }
     // With `tight` the worker holds at most `numbers` beyond its two buffers: the nodes that several shots of a block
     // need, up to `kept_`, and saved vectors in the rest.
-    void limit(size_t numbers, bool tight) override {
+    void limit(size_t numbers, bool tight, size_t team) override {
+        team_ = team;
         if (tight && !p_.levels.empty()) {
             const size_t full = 2 * v_.length(p_.width), first = needs(0);
             size_t kept = std::max({numbers > 8 * full ? numbers - 8 * full : 0, numbers / 2, std::min(numbers, first)});
@@ -935,6 +937,7 @@ public:
             reset_counts();
             window_ = 4 * kShots;
         }
+        if (numbers != cap_ || tight != tight_) on_overflow_ = p_.levels.size();
         cap_ = numbers;
         tight_ = tight;
         if (mode_ == Tables::replay) mode_ = Tables::grow;
@@ -969,7 +972,7 @@ public:
             draws_.resize(L * kShots);
             k_.fill(lanes, draws_.data(), draws_.size());
             together(first, last);
-        } else if (draws_.resize(kShots); !known(lanes, first, last, left)) {
+        } else if (draws_.resize(kShots); L && !known(lanes, first, last, left)) {
             if (held() > cap_) clear();
             int32_t node[kShots];
             const size_t shared = std::min(shared_, L);
@@ -1000,6 +1003,9 @@ public:
         }
         write(first, last, 0, width, static_cast<Out*>(out));
         if (width < p_.outputs.size()) write(first, last, width, p_.outputs.size() - width, static_cast<Out*>(more));
+        // A run of cache hits need not turn any vectors. Check for
+        // interrupts every 16 blocks even on this path.
+        if (left > 0 && ((left - 1) / kShots) % 16 == 15) watch_.look();
     }
 
     // The law of the outputs for given faults, over all coins and outcomes: out has q^outputs numbers, the last
@@ -1180,6 +1186,7 @@ private:
         return at;
     }
     void forget_entries() {
+        on_overflow_ = p_.levels.size();
         for (auto* a : {&start_of_, &starts_, &owner_}) a->clear();
         entry_.clear();
     }
@@ -1210,7 +1217,9 @@ private:
             const size_t stride = some ? v.words : 0;
             k_.fill(lanes, draws_.data(), kShots);
             uint64_t* out = &outcome_[static_cast<size_t>(l) * kWords];
-            for (int s = first; (s = k_.follow(entry_.data(), key, stride, draws_.data(), at, s, last, out)) < last;) {
+            int s = k_.follow(entry_.data(), key, stride, draws_.data(), at, first, last, out);
+            if (s == last) continue;  // No state or entry was made.
+            do {
                 if (mode_ == Tables::probe) {
                     mode_ = Tables::paused;
                     outcome_.assign(outcome_.size(), 0);
@@ -1228,9 +1237,14 @@ private:
                 }
                 entry_[j].t = threshold_[node];
                 entry_[j].to[m] = to;
-            }
+                s = k_.follow(entry_.data(), key, stride, draws_.data(), at, s, last, out);
+            } while (s < last);
             made_[l] += node_state_.size() - before;
             if (entry_.size() > kKnown || held() > cap_) {
+                if (mode_ == Tables::grow && on_overflow_ < p_.levels.size() && held() > cap_) {
+                    shared_ = on_overflow_;
+                    window_ *= 8;
+                }
                 reset_counts();
                 mode_ = Tables::off;
                 forget_entries();
@@ -1243,19 +1257,31 @@ private:
             return true;
         }
         visits_ += static_cast<uint64_t>(last - first);
-        if (visits_ >= window_) {
-            // Keep tables that could last to the end of this call. A
-            // caller can replay its shots and use all those entries again.
+        if (visits_ >= (team_ > 1 ? window_ / 2 : window_)) {
+            // A worker on its own can keep all the entries that last
+            // to the end of this call. Several workers can fill the same
+            // budget over successive calls of only a block per task.
             // Project the last block's growth, allowing for it to halve.
             const double blocks = 0.5 * static_cast<double>(left) / kShots;
-            const bool short_space = blocks * static_cast<double>(held() - held_before) > static_cast<double>(cap_ - held());
-            const bool short_table = blocks * static_cast<double>(entry_.size() - entries_before) >
-                                     static_cast<double>(kKnown - entry_.size());
+            // Each thread builds tables of its own. Estimate the size
+            // of the whole team's tables when deciding what to share.
+            const bool short_space = static_cast<double>(held()) + blocks * static_cast<double>(held() - held_before) >
+                                     static_cast<double>(cap_ / team_);
+            const double new_entries = blocks * static_cast<double>(entry_.size() - entries_before);
+            const bool short_table = static_cast<double>(entry_.size()) + new_entries > static_cast<double>(kKnown / team_);
             // With spare space a small state can be remembered even when
             // its fast table is full. Large vectors cost more to retain.
-            const bool full = short_space || (short_table && v_.length(p_.width) > 32);
-            const size_t cut = mode_ == Tables::grow && full && held() > 2 * kKnown
-                                   ? sparse_tail(short_space) : p_.levels.size();
+            const bool full =
+                (left > 0 || team_ > 1) && (short_space || (short_table && v_.length(p_.width) > 32));
+            size_t cut = p_.levels.size();
+            if (mode_ == Tables::grow && held() > (team_ > 1 ? kKnown : 2 * kKnown)) {
+                if (full) cut = sparse_tail(short_space);
+                // Short calls can fill the same cache over many draws.
+                // Remember the sparse levels seen while it filled. Use
+                // that split only if the state storage actually runs out.
+                if (!full && visits_ >= 4 * kShots && on_overflow_ >= p_.levels.size() && held() > held_before)
+                    on_overflow_ = sparse_tail(true);
+            }
             reset_counts();
             if (cut < p_.levels.size()) {
                 // Allow the prefix to fill before shortening it again.
@@ -1763,10 +1789,19 @@ private:
                     for (int i = std::max(0, first - s); i < 8 && s + i < last; i++) {
                         const size_t to = static_cast<size_t>(s + i - first) * width + j;
                         const uint8_t* bytes = kSpread[x >> (8 * i) & 255].data();
-                        if (m == 8 || (width < 8 && to + 8 <= end))
+                        if (m == 8 || (width < 8 && to + 8 <= end)) {
                             std::memcpy(out + to, bytes, 8);
-                        else
-                            std::copy(bytes, bytes + m, out + to);
+                        } else if (m >= 4) {
+                            // At the end of a row, two overlapping stores
+                            // write exactly its last four to seven bytes.
+                            std::memcpy(out + to, bytes, 4);
+                            std::memcpy(out + to + (m - 4), bytes + (m - 4), 4);
+                        } else if (m >= 2) {
+                            std::memcpy(out + to, bytes, 2);
+                            out[to + m - 1] = bytes[m - 1];
+                        } else {
+                            out[to] = bytes[0];
+                        }
                     }
                 }
             }
@@ -1778,7 +1813,7 @@ private:
     Watch watch_;
     Vectors v_;
     uint64_t q_;
-    size_t cap_ = size_t(1) << 21;
+    size_t cap_ = size_t(1) << 21, team_ = 1;
     bool tight_ = false;
     size_t kept_ = 0, spare_ = 0, saved_ = 0, used_ = 0;
     vector<vector<double>> slot_;
@@ -1798,7 +1833,7 @@ private:
     uint64_t visits_ = 0, window_ = 4 * kShots;
     vector<uint64_t> made_, one_threshold_;
     vector<double> one_norm_;
-    size_t shared_ = ~size_t(0);
+    size_t shared_ = ~size_t(0), on_overflow_ = ~size_t(0);
     vector<Entry> entry_;
     vector<int32_t> start_of_, starts_, owner_;  // of each state, and of each run of entries
     Tables mode_ = Tables::off;
@@ -1905,7 +1940,12 @@ public:
         if (!ok) throw nb::value_error("MagicStateEngine.rows: the arrays do not fit");
         const int64_t from = first / kShots, count = last > first ? (last - 1) / kShots - from + 1 : 0;
         const int64_t team = std::clamp<int64_t>(threads, 1, std::max<int64_t>(count, 1));
-        const int64_t tasks = team > 1 ? std::min(count, 4 * team) : 1;
+        // Give a worker enough consecutive blocks to learn which
+        // states recur before it returns to the pool. Keep extra tasks
+        // for load balancing on long runs.
+        int64_t tasks = team > 1 ? std::min(count, 4 * team) : 1;
+        if (team > 1 && count >= 8 * team && !tight && program_.q == 2 && !program_.levels.empty())
+            tasks = std::clamp<int64_t>(count / 32, team, tasks);
         // Only a thread with the GIL takes the lock, so a fork of the process never finds it held.
         vector<std::unique_ptr<WorkerBase>> workers(static_cast<size_t>(team));
         for (auto& w : workers) w = idle();
@@ -1927,7 +1967,7 @@ public:
                 for (int k = 0; k < 2; k++)
                     at[k] = data[k] ? data[k] + static_cast<size_t>(a - first) * unit * width[k] : nullptr;
                 const int64_t start = clock_ns();
-                run(worker, walk, in, after.data(), a, b, at, width, unit, cache, tight);
+                run(worker, walk, in, after.data(), a, b, at, width, unit, cache, tight, static_cast<size_t>(team));
                 spent += clock_ns() - start;
                 const std::lock_guard<std::mutex> guard(pool);
                 workers.push_back(std::move(worker));  // of a size that it had
@@ -2004,13 +2044,14 @@ public:
     }
 
     void run(std::unique_ptr<WorkerBase>& worker, const sdim_faults::FaultWalk* walk, Input in, const uint64_t* after,
-             int64_t first, int64_t last, char* const* data, const size_t* width, size_t unit, size_t cache, bool tight) {
+             int64_t first, int64_t last, char* const* data, const size_t* width, size_t unit, size_t cache, bool tight,
+             size_t team = 1) {
         const auto R = static_cast<size_t>(program_.num_rows());
         uint64_t state[4];
         vector<uint64_t> planes_of(walk && program_.q == 2 ? R * kWords : 0);
         vector<uint32_t> digits_of(walk && program_.q != 2 ? R * kShots : 0);
         if (!worker) worker = fresh();
-        worker->limit(cache, tight);
+        worker->limit(cache, tight, team);
         worker->watch(&stops_);
         const uint64_t before = worker->steps();
         for (int64_t s = first; s < last;) {

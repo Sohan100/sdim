@@ -1161,7 +1161,7 @@ class _Pace:
         if alone < _TEAM_LEAST:
             return 1
         # What a thread meets first, and the rarer states.
-        build = 0.0 if fresh else 3 * max(0.0, self.spent - self.shots * self.shot)
+        build = 0.0 if fresh else max(0.0, self.spent - self.shots * self.shot)
 
         def time(n, build):
             return (alone + max(0, n - max(1, self.warm)) * build) / n + _TEAM_START + _TEAM_THREAD * n
@@ -1367,17 +1367,24 @@ class StateSampler:
             if done == end:
                 return
             threads = pace.team(end - done, threads, fresh)
-            if threads == 1 or pace.shot * (end - done) <= _TEAM_MOST:
+            # For a short qubit job, estimate the time on each worker.
+            # One native call then lets the workers see their full share
+            # of the cache work. Each checks for signals within 16 blocks.
+            limit = _TEAM_MOST
+            if self.dimension == 2 and end - done <= threads * 64 * _SHOTS:
+                limit *= threads
+            if threads == 1 or pace.shot * (end - done) <= limit:
                 pace.add(end - done, draw(done, end, threads), threads)
                 return
         if threads == 1 and end <= 64 * _SHOTS and not isinstance(engine, Engine):
             pace.add(end - start, draw(start, end), 1)      # which sees a signal itself
             return
         spent = []
-        # One native worker can use the full 64 blocks before returning
-        # to Python. It polls for signals while building states, and sees
-        # how many shots can still use each table in this call.
-        size = (64 if paced and threads == 1 else max(1, min(64, -(-(high - low) // (4 * threads))))) * _SHOTS
+        # Keep a worker's qubit blocks together up to the same 64-block
+        # limit as a short call. It can then estimate the reuse of the
+        # states it builds. The native loop polls even on cache hits.
+        parts = threads if paced and self.dimension == 2 and not tight else 4 * threads
+        size = max(1, min(64, -(-(high - low) // parts))) * _SHOTS
         cuts = [done, *range((done // size + 1) * size, end, size), end]
 
         def task(i):
